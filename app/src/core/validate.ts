@@ -10,6 +10,7 @@ import { ERODE_MODES } from "./erode.ts";
 import { MAX_RUN_DIM, runsDims } from "./territory.ts";
 import { DH_MAX_M, elevUnitM, upliftOn } from "./elev.ts";
 import { DEFAULT_BBOX, type BBox, type Meta, type PaintRuns } from "./types.ts";
+import { snapOk } from "./snap.ts";
 
 export interface Issue { path: string; msg: string }
 export interface ValidateResult { ok: boolean; fatal: Issue[]; warnings: Issue[] }
@@ -96,6 +97,9 @@ export function validateWorld(w: unknown): ValidateResult {
     if (v != null && !(isFinite(+(v as number)) && +(v as number) > 0))
       W(`meta.${k}`, `须为正数（现为 ${JSON.stringify(v)}），将按默认值处理`);
   }
+
+  if (o.terrainSnap != null && !snapOk(o.terrainSnap))
+    W("terrainSnap", "母图快照的数据对不上（按没有处理：地形初稿是「母图快照」的图会变成整幅平原）");
 
   const checkTimed = (path: string, m: Record<string, unknown>) => {
     for (const k of ["since", "until"]) if (m[k] != null && !isNum(m[k])) W(`${path}.${k}`, "不是数字，时段过滤将失准");

@@ -9,6 +9,7 @@ import { kmPerDeg } from "./geo.ts";
 import { SCALE_PROFILES, scaleProfile } from "./scale.ts";
 import type { FieldGeom } from "./elev.ts";
 import type { Gen2MesoField } from "./gen2.ts";
+import type { SnapField } from "./snap.ts";
 import { DEFAULT_BBOX, type BBox, type Edge, type Meta, type TerrainOverride, type WorldNode } from "./types.ts";
 
 /* cells 存**复合串**（"地貌" 或 "地貌/生态"；旧 8 类 id 是其兼容子集）。seedTerrain 产 canonical 复合、
@@ -16,7 +17,9 @@ import { DEFAULT_BBOX, type BBox, type Edge, type Meta, type TerrainOverride, ty
 export interface Grid { bb: BBox; step: number; cols: number; rows: number; cells: string[][];
   /** v2 图的中尺度场（core/gen2.gen2Meso，同一张图、同一几何）：有它，底稿地类、连续基底与起伏取它。
       只经 buildGridCells 挂上——cells 的底稿随它变，按 Grid 实例记忆的基底、水面与起伏也只认新实例 */
-  meso?: Gen2MesoField }
+  meso?: Gen2MesoField;
+  /** 母图快照在这张网格上的展开（core/snap.snapField）：有它，底稿地类取它、没改过地貌的陆格高程取它。同样只经 buildGridCells 挂上 */
+  snap?: SnapField }
 
 /* 地形网格的格边度数——**格边即最小笔刷**（笔刷只能整格地涂），也是涂改块与寻路格的粒度。
    缺 `meta.gridN` 走自动档（见下），写了就照写、只钳到各自域内。
@@ -105,14 +108,20 @@ function mesoCells(cls: Uint8Array, cols: number, rows: number): string[][] {
   return base;
 }
 
-/** @param meso v2 图同一几何上的中尺度场：给了就以它重判的地类为底稿、并挂在返回的 Grid 上（非 v2 图忽略） */
-export function buildGridCells(meta: Meta | undefined, overrides: TerrainOverride[] | undefined, yearNow: number, meso?: Gen2MesoField): Grid {
+/**
+ * @param meso v2 图同一几何上的中尺度场：给了就以它重判的地类为底稿、并挂在返回的 Grid 上（非 v2 图忽略）
+ * @param snap 母图快照在同一几何上的展开：meta.terrain === "snapshot" 的图以它为底稿并挂在返回的 Grid 上；这种图不给它＝整幅平原
+ */
+export function buildGridCells(meta: Meta | undefined, overrides: TerrainOverride[] | undefined, yearNow: number, meso?: Gen2MesoField, snap?: SnapField | null): Grid {
   const m = meta || {};
   const { bb, step, cols, rows } = gridGeom(m);
   const mk = `${bb.lonMin},${bb.latMin},${bb.lonMax},${bb.latMax}|${step}|${cols}x${rows}|${m.terrain || ""}|${(m.genSeed as number) ?? ""}|${m.genStyle || ""}|${m.genVer ?? ""}|${m.genLand ?? ""}|${m.genMtn ?? ""}|${m.genIsl ?? ""}|${m.worldModel || ""}|${m.planetRadiusKm ?? ""}|${m.kmPerDeg ?? ""}`;
   const ms = meso && isGen2(m) ? meso : undefined;
+  const sn = m.terrain === "snapshot" && snap && snap.cols === cols && snap.rows === rows ? snap : undefined;
   let cells: string[][];
-  if (ms) {
+  if (m.terrain === "snapshot") {
+    cells = sn ? sn.cells.map(row => row.slice()) : Array.from({ length: rows }, () => new Array<string>(cols).fill("plain"));
+  } else if (ms) {
     cells = mesoCells(ms.cls, cols, rows).map(row => row.slice());
   } else if (seedMemo && seedMemo.key === mk) {
     cells = seedMemo.base.map(row => row.slice());
@@ -137,7 +146,7 @@ export function buildGridCells(meta: Meta | undefined, overrides: TerrainOverrid
     if (!rc) return;
     for (let r = rc.r0; r <= rc.r1; r++) for (let c = rc.c0; c <= rc.c1; c++) cells[r][c] = ot;
   });
-  return ms ? { bb, step, cols, rows, cells, meso: ms } : { bb, step, cols, rows, cells };
+  return sn ? { bb, step, cols, rows, cells, snap: sn } : ms ? { bb, step, cols, rows, cells, meso: ms } : { bb, step, cols, rows, cells };
 }
 
 /** 涂改章覆盖的格矩形（闭区间、已裁进图幅；一格都罩不住＝null）。`step` 缺省＝本图格边＝单格章（点所在格），

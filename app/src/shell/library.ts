@@ -535,8 +535,11 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
     if (!ctx.lib) { alert("图库不可用，无法生成战术图。"); return false; }
     /* 只读闸放在库级创建之前：子图先 create 再回写父图，只挡后一步＝#ro=1&gentac= 的链接一点开就往读者图库塞图 */
     if (readOnlySig.peek()) { showToast("这是只读分享的地图，不能从它生成战术图　可先「↓ 存入我的图库」"); return false; }
+    /* v2 母图：先向 host 要战场那一块的嵌套解，出母图快照；给不出（侵蚀关着、中尺度不可用）就照旧物化地貌章 */
+    const snap = await host.snapSource(ev, dia || 60);
+    if (snap === "busy") { showToast("这张图的侵蚀计算还没完成，等它算完再生成战术图"); return false; }
     const world = createTacticalWorld(worldSig.peek()!, ev, dia || 60,
-      { parentMapId: ctx.mapId, yearNow: yearSig.peek(), today: today(), erode });
+      { parentMapId: ctx.mapId, yearNow: yearSig.peek(), today: today(), erode, meso: ctx.grid?.meso, snap });
     let newId: string | null = null, link: NonNullable<WorldNode["tacmap"]> | null = null;
     if (ctx.source === "folder" && ctx.folderDir) {
       const fn = await folderCreate(ctx.folderDir, world, (f, p) => { fcachePatch(ctx.fcache, ctx.folderDir!.name, f, p); });

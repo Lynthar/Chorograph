@@ -9,7 +9,7 @@
      谷线走，旧档（relief>0）读数会移动；战略图与其战术烘焙在同一位置的起伏也从逐位一致降为
      近似一致（侵蚀依赖网格分辨率，噪声输入仍同锚）。 */
 import { hash2 as sinHash2 } from "./noise.ts";
-import { baseElev, buildSurface, dhOf, DH_EPS, elevBilinear, elevUnitM, landformRel, waterMask, waterSurface, LAND_FLOOR, SHORE_E, SHORE_LAND, WATER_CEIL, WATER_EPS, type ElevField, type FieldGeom } from "./elev.ts";
+import { baseElev, buildSurface, dhOf, DH_EPS, elevBilinear, elevUnitM, landformRel, snapDh, waterMask, waterSurface, LAND_FLOOR, SHORE_E, SHORE_LAND, WATER_CEIL, WATER_EPS, type ElevField, type FieldGeom } from "./elev.ts";
 import { gnoise, makeRelief, mountainness, type ReliefSampler, RELIEF_CARVE_K, RELIEF_MESO_CELLS, RELIEF_GATE_HI, RELIEF_GATE_LO, RELIEF_LAMBDA_KM, RELIEF_M,
   RELIEF_ROUGH_HI, RELIEF_ROUGH_LO, RELIEF_STRIKE, RELIEF_W, RELIEF_E0, RELIEF_E1, RIDGED_MEAN, RIDGED_MEAN3, reliefSeedOf } from "./relief.ts";
 import { kmPerDegXY } from "./geo.ts";
@@ -271,6 +271,7 @@ export function erodeGate(meta: Meta | undefined, hov: HeightOverride[] | undefi
   const m = meta || {};
   if (erodeMode(m) === "none") return false;   // 关闭档：门恒关（与 erodeInput 同判）
   if (Math.max(0, Math.min(1, +(m.relief as number) || 0)) > 0) return true;
+  if (snapDh(m, grid)) return true;   // 母图快照＝一层高程涂改（与 erodeInput 同判）
   for (const o of hov || []) {
     if (!activeAt(o, yearNow)) continue;
     const dh = dhOf(o, m); if (!dh) continue;
@@ -289,8 +290,9 @@ export function erodeInput(meta: Meta | undefined, hov: HeightOverride[] | undef
   const amp = Math.max(0, Math.min(1, +(m.relief as number) || 0));
   const { bb, step, cols, rows } = grid;
   /* 涂改先栅到粗格（几何走 stampRect，与 buildGridCells / buildElevField 的盖章同一份） */
-  const hovGrid = new Float32Array(rows * cols);
+  const hovGrid = new Float32Array(rows * cols), sd = snapDh(m, grid);
   let hasHov = false;
+  if (sd) { hovGrid.set(sd); hasHov = true; }   // 母图快照垫底，用户的涂改叠在它上面
   for (const o of hov || []) {
     if (!activeAt(o, yearNow)) continue;
     const dh = dhOf(o, m); if (!dh) continue;
@@ -323,7 +325,7 @@ const lfMemo = new WeakMap<Grid, Float32Array | null>();
 function landformDelta(m: Meta, grid: Grid): Float32Array | null {
   const hit = lfMemo.get(grid);
   if (hit !== undefined) return hit;
-  const g0 = buildGridCells(m, [], 0, grid.meso);   // 不带涂改的底稿：带中尺度的图按同一份中尺度场判
+  const g0 = buildGridCells(m, [], 0, grid.meso, grid.snap);   // 不带涂改的底稿：带中尺度的图按同一份中尺度场判
   let out: Float32Array | null = null;
   if (g0.cells.some((row, r) => row.some((t, c) => t !== grid.cells[r][c]))) {
     const b1 = baseElev(m, grid), b0 = baseElev(m, g0), water = waterMask(grid), d = new Float32Array(b1.length);

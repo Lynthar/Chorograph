@@ -239,6 +239,8 @@ const GEN2_ANCHORS: Record<string, Anchor> = {
   ISL_AMP: none("陆地度（群岛的海岸噪声幅度）"),
   DEFAULT_AREA_KM2: phys("km²（缺省图幅的名义面积）"),
   BACKARC_P: none("概率"),
+  MARSH_MAX_M: phys("m"),
+  COAST_MAX_M: phys("m"),
   PEAK_KNEE_M: phys("m"),
   PEAK_SOFT_M: phys("m"),
   STEADY_TOL: none("相对容差"),

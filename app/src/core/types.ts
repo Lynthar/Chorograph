@@ -2,7 +2,7 @@
    所有对象可带可选 since/until（时间为基底）：战略图存年份，战术图存日戳 T。 */
 
 export type WorldModel = "sphere" | "flat";
-export type TerrainMode = "auto" | "plain" | "island" | "sample";
+export type TerrainMode = "auto" | "plain" | "island" | "sample" | "snapshot";
 export type GenStyle = "continent" | "archipelago" | "mono" | "multi" | "isles";
 /** 气候档（meta.climate）：定陆地配色、林线与雪线（constants.CLIMATE · render/material.climLook），缺键＝出厂配色与雪线、无林线、不随纬度 */
 export type Climate = "polar" | "boreal" | "temperate" | "subtropical" | "tropical" | "arid";
@@ -230,6 +230,15 @@ export interface Unit extends Timed {
   [k: string]: unknown;
 }
 
+/**
+ * 母图快照：从战略图生成战术图时存下的地形底稿（core/snap 编解码；写进去之后不许原地改，按对象引用记忆）。
+ * - bb / step / cols / rows：类别栅格的范围、格边（度）与行列数，行自南起
+ * - names / runs：类别表（复合地类串）与行程 [类号, 长度, …]，行主序连续
+ * - sea：names 里代表海的那个水类的下标（−1＝没有海）；别的水类是湖
+ * - hstep / hcols / hrows / h：基底高程样点的间距（度）、行列数与 base64 的 Float32LE（米）；样点在格心、原点同 bb，水域上的样点存水面
+ */
+export interface TerrainSnap { bb: BBox; step: number; cols: number; rows: number; names: string[]; sea: number; runs: number[]; hstep: number; hcols: number; hrows: number; h: string }
+
 export interface World {
   meta: Meta;
   factions: Faction[];
@@ -244,6 +253,7 @@ export interface World {
   units: Unit[];
   assets?: Asset[];                     // 自定义印章资产（可选键，缺省不落盘——同 heightOverrides）
   climateZones?: ClimateZone[];         // 气候分区（core/climzone；可选键，缺省不落盘；只进观感）
+  terrainSnap?: TerrainSnap;            // 母图快照（见 TerrainSnap；meta.terrain === "snapshot" 的图读它；可选键，缺省不落盘）
   genRiverOff?: number[];               // 删掉或改过的生成河经过的格（升序格号，按这张图的地形网格）：重抽时过半的格落在这里的河不画；生成参数换了就清
   [k: string]: unknown;
 }

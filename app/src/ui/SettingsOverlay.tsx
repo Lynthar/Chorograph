@@ -83,7 +83,7 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
      静默换成随机种子的程序化地形（真实存档踩到，同 sw_relief 首项抹值之症） */
   // 纯新建的缺省随图种：战术战场取空白平原（自动生成按图幅取形，任何战场都是一座环海孤岛）
   const terrOf = (tac: boolean): string => base
-    ? (["auto", "plain", "island", "sample"].includes(base.terrain as string) ? base.terrain as string : "sample")
+    ? (["auto", "plain", "island", "sample", "snapshot"].includes(base.terrain as string) ? base.terrain as string : "sample")
     : (tac ? "plain" : "auto");
   const [terr, setTerr] = useState<string>(() => terrOf(tacNew));
   const pickKind = (tac: boolean): void => { setTacNew(tac); setTerr(terrOf(tac)); };
@@ -291,6 +291,7 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
       const mm = w.meta, rk = genRiverKey(mm), tk = genTerrKey(mm);
       mm.名称 = q<HTMLInputElement>("#sw_name").value.trim() || "未命名世界";
       mm.terrain = (((box.current!.querySelector('[name=sw_terr]:checked') as HTMLInputElement | null)?.value) || "auto") as TerrainMode;
+      if (mm.terrain !== "snapshot") delete w.terrainSnap;   // 改选别的地形初稿＝不要母图快照了（撤销能拿回来）
       if (mm.terrain === "auto") {
         mm.genSeed = Math.max(1, parseInt(q<HTMLInputElement>("#sw_genseed").value, 10) || randSeed(gen2On));
         const g = readGen();
@@ -524,6 +525,7 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
         <label><input type="radio" name="sw_terr" value="plain" checked={terr === "plain"} onChange={() => setTerr("plain")} /> 空白平原</label>
         {terr === "sample" && <label><input type="radio" name="sw_terr" value="sample" checked onChange={() => setTerr("sample")} /> 示例大陆</label>}
         {terr === "island" && <label><input type="radio" name="sw_terr" value="island" checked onChange={() => setTerr("island")} /> 四海环岛</label>}
+        {terr === "snapshot" && <label title="生成这张战术图时从母图取来的地形；改选别的项并应用＝不再用它"><input type="radio" name="sw_terr" value="snapshot" checked onChange={() => setTerr("snapshot")} /> 母图快照</label>}
         <span class="sub" title="「自动生成」按种子程序化生成海岸线、山川与生态；编辑模式可继续涂改，涂改过的格子（terrainOverrides）始终压在初稿之上">只是底子，之后可继续涂改</span>
       </div>
       <div class="setrow" id="swGenRow" style={{ display: terr === "auto" ? "flex" : "none" }}><label>生成参数</label>

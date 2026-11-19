@@ -1023,14 +1023,20 @@ const WATER_CLS = LF_IDX.water * ECOS.length, SALT_CLS = LF_IDX.plain * ECOS.len
 /** 地类判定里与高程无关的逐格判据（位，buildFine 定）：宏观与中尺度两次判定共用，高程与起伏各取各的 */
 const CF_COAST = 1, CF_SALT = 2, CF_MARSH = 4, CF_DESERT = 8, CF_GRASS = 16, CF_FOREST = 32;
 /** 林线（米）：森林只长在它以下 */
-const treeOf = (p: Gen2Params, lat: number): number => { const al = lat < 0 ? -lat : lat; return p.sphere ? Math.max(0, 4000 - 70 * Math.max(0, al - 20)) : 2400; };
+export const treeOf = (p: Gen2Params, lat: number): number => { const al = lat < 0 ? -lat : lat; return p.sphere ? Math.max(0, 4000 - 70 * Math.max(0, al - 20)) : 2400; };
+/** 高山 / 山地 / 丘陵的判据（米）：只看高程与周围一个宏观格内的起伏；都不是＝null（平原或沿海，另看判据位）。战术图的母图快照按细地形重判地貌也用它 */
+export function uplandOf(e: number, rl: number): "alpine" | "mountain" | "hill" | null {
+  return e >= 3000 ? "alpine" : e >= 1500 || (rl >= 1800 && e >= 900) ? "mountain" : e >= 600 || rl >= 1000 ? "hill" : null;
+}
+/** 沼泽只在这个高程（米）以下的平原与沿海；沿海只在这个高程以下（classOf 同用） */
+export const MARSH_MAX_M = 250, COAST_MAX_M = 120;
 /** 陆格的复合类号：e＝地面高程、rl＝周围一个宏观格内的起伏（米）、f＝判据位 */
 function classOf(e: number, rl: number, f: number, tree: number): number {
-  let lf = e >= 3000 ? LF_IDX.alpine : e >= 1500 || (rl >= 1800 && e >= 900) ? LF_IDX.mountain : e >= 600 || rl >= 1000 ? LF_IDX.hill
-    : (f & CF_COAST) && e < 120 ? LF_IDX.coast : LF_IDX.plain;
+  const up = uplandOf(e, rl);
+  let lf = up ? LF_IDX[up] : (f & CF_COAST) && e < COAST_MAX_M ? LF_IDX.coast : LF_IDX.plain;
   let eco = 0;
   if (f & CF_SALT) { lf = LF_IDX.plain; eco = 5; }   // 盐滩：干的内流盆底，平的
-  else if ((lf === LF_IDX.plain || lf === LF_IDX.coast) && e < 250 && (f & CF_MARSH)) eco = 3;
+  else if ((lf === LF_IDX.plain || lf === LF_IDX.coast) && e < MARSH_MAX_M && (f & CF_MARSH)) eco = 3;
   else if (f & CF_DESERT) eco = 4;
   else if (f & CF_GRASS) eco = 2;
   else if ((f & CF_FOREST) && e < tree) eco = 1;

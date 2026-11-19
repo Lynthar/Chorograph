@@ -4,7 +4,7 @@
    于是连续 N 步对象编辑只多存 N 份小对象域 + 1 份地形串，不再是 N 份整档。
    接口与快照式完全一致；stats() 仅诊断/测试用。
    terrKey：判定两份世界的"地形是否相同"——撤销/重做时地形没变就不必重建网格（秒回）。 */
-import type { Meta, World } from "../core/types.ts";
+import type { Meta, TerrainSnap, World } from "../core/types.ts";
 
 export const UNDO_MAX = 60;
 
@@ -22,18 +22,19 @@ export function terrKey(w: World): string {
 /** 地形域键（体积大头且多数编辑步不动）；其余键全归对象域 */
 const TERR_KEYS: readonly string[] = ["terrainOverrides", "heightOverrides", "upliftOverrides", "baseOverrides", "upliftDraft"];
 
-interface Snap { t: string; o: string }
+/** s＝母图快照，按引用带着、不进串：它不可变且大（上百 KB），串进去每步撤销多存一份，还原出来的新对象又让按引用记的展开全部重算 */
+interface Snap { t: string; o: string; s?: TerrainSnap }
 
 /** 拆域串化；地形串与栈顶相等则复用栈顶那份（键的有无按原样保留＝与整档串化同语义） */
 function encode(w: World, prev: Snap | undefined): Snap {
   const tObj: Record<string, unknown> = {}, oObj: Record<string, unknown> = {};
-  for (const k of Object.keys(w)) ((TERR_KEYS.includes(k) ? tObj : oObj) as Record<string, unknown>)[k] = (w as unknown as Record<string, unknown>)[k];
+  for (const k of Object.keys(w)) if (k !== "terrainSnap") ((TERR_KEYS.includes(k) ? tObj : oObj) as Record<string, unknown>)[k] = (w as unknown as Record<string, unknown>)[k];
   let t = JSON.stringify(tObj);
   if (prev && prev.t === t) t = prev.t;
-  return { t, o: JSON.stringify(oObj) };
+  return w.terrainSnap ? { t, o: JSON.stringify(oObj), s: w.terrainSnap } : { t, o: JSON.stringify(oObj) };
 }
 function decode(s: Snap): World {
-  return { ...JSON.parse(s.o), ...JSON.parse(s.t) } as World;
+  return { ...JSON.parse(s.o), ...JSON.parse(s.t), ...(s.s ? { terrainSnap: s.s } : {}) } as World;
 }
 
 export interface History {
@@ -79,7 +80,7 @@ export function createHistory(max = UNDO_MAX): History {
     revert(cur) {
       const s = undo.pop();
       if (!s) return null;
-      try { const c = encode(cur, s); if (c.t === s.t && c.o === s.o) return null; } catch { /* 串不出来＝按改过处理 */ }
+      try { const c = encode(cur, s); if (c.t === s.t && c.o === s.o && c.s === s.s) return null; } catch { /* 串不出来＝按改过处理 */ }
       return decode(s);
     },
     canUndo: () => undo.length > 0,

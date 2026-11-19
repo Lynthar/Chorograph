@@ -2,6 +2,8 @@
    全部经 ctx 共享态工作；rebuild 同步把寻路上下文送进 Worker（官道格按当年连线重算）。 */
 import { buildGridCells, gridGeom, overrideDiff, roadCellSet, type Grid } from "../core/grid.ts";
 import { isGen2, mesoKey, riverParams, type Gen2MesoField, type GenRiver, type UpliftCells } from "../core/gen2.ts";
+import { snapField } from "../core/snap.ts";
+import { snapInput, type SnapSource } from "../core/tactical.ts";
 import { genRiverEdgesOf } from "../core/world.ts";
 import { buildElevField, buildSurface, coarseField, fieldPlusDelta, dropWeights, upliftCells, type ElevField, type RuleField, type Surface } from "../core/elev.ts";
 import { erodeBasis, erodeGate, erodeInput, erodeKey, hovSig, ultraInput, upscaleOf, workNest, type ErodeInput, erodeMode } from "../core/erode.ts";
@@ -50,6 +52,11 @@ export interface Host {
   syncTiles(): void;
   /** 眼下这一轮重算（中尺度、工作档、精修、全图的块）换上屏之后兑现；没有在算的立即兑现。算不出的也兑现——停在当下那份，不悬着 */
   settled(): Promise<void>;
+  /**
+   * 生成战术图要的母图快照来源：战场范围按固定倍率做一遍嵌套解（走分块车道），连同屏上的网格与水面交回。
+   * @returns "busy"＝这张图的地形还在算，等算完再要；null＝这张图给不出快照（不是 v2、侵蚀关着、中尺度不可用或车道没结果），调用方照旧物化地貌章
+   */
+  snapSource(ev: { lon: number; lat: number }, dia: number): Promise<SnapSource | null | "busy">;
 }
 
 export function createHost(ctx: ShellCtx): Host {
@@ -492,9 +499,10 @@ export function createHost(ctx: ShellCtx): Host {
     const mk = isGen2(ctx.meta) ? mesoKey(ctx.meta, geom) : "", sgF = meso && meso.key === mk ? meso.f : undefined;
     if (gk !== gridKey) { grids = []; gridKey = gk; }
     /** 这份地貌涂改配这份中尺度场的类型网格：留着的直接取（同一实例＝按实例记忆的派生量全免算），没有才建 */
+    const snf = w ? snapField(w.terrainSnap, geom) : null;   // 母图快照的展开（按快照对象与几何记忆）：没有或坏的＝null
     const gridOf = (o: TerrainOverride[] | null, f: Gen2MesoField | undefined): Grid => {
-      let e = grids.find(x => x.ov === o && x.g.meso === f);
-      if (!e) { grids.push(e = { ov: o, g: buildGridCells(ctx.meta, o || [], yearSig.value, f) }); gridOvs.set(e.g, o); }
+      let e = grids.find(x => x.ov === o && x.g.meso === f && (x.g.snap || null) === (ctx.meta.terrain === "snapshot" ? snf : null));
+      if (!e) { grids.push(e = { ov: o, g: buildGridCells(ctx.meta, o || [], yearSig.value, f, snf) }); gridOvs.set(e.g, o); }
       return e.g;
     };
     /* 侵蚀看到的三轴涂改（core/erode.erodeBasis）：手动档＝上次侵蚀时的那份，其余档就是现状（下面带 E 的量与屏上的同一份） */
@@ -615,5 +623,24 @@ export function createHost(ctx: ShellCtx): Host {
   }
   function syncTiles(): void { tiles.setView(viewBB(), ctx.view.degPerPx); }
   const settled = (): Promise<void> => unsettled ? new Promise(r => { waiters.push(r); }) : Promise.resolve();
-  return { resize, cssSize, pxSize, viewBB, cosk, cam, setView, dppRange, rebuild: () => rebuild(), rebuildIfNeeded, syncTiles, settled };
+  async function snapSource(ev: { lon: number; lat: number }, dia: number): Promise<SnapSource | null | "busy"> {
+    const g = ctx.grid, eg = pendGrid;
+    if (!g || !isGen2(ctx.meta)) return null;
+    if (unsettled) return "busy";
+    /* 屏上那份工作档出自的输入：全路径重建同拍记下的原料（早退支不动它们，所以还是侵蚀看到的那一份） */
+    const ns = eg && eg.meso ? nestOf.get(eg.meso) : undefined;
+    if (!work || !workBase || workEg !== eg || !eg || !ns || !sfNow) return null;
+    const inp0 = erodeInput(ctx.meta, pendHovs, eg, pendYear);
+    if (!inp0) return null;
+    const inp = workNest(inp0, ns), token = buildN;
+    const f = await ctx.routeClient.erodeTile(snapInput(ctx.meta, inp, inp.nest ? { ...ns, work: { data: work.data, sx: inp.nest.sx } } : ns, ev, dia));
+    if (token !== buildN || ctx.grid !== g) return "busy";   // 等的这一会儿图又变了
+    if (!f) return null;
+    /* 手动档下还没收进底图的涂改：屏上是「解 + (现在的粗格场 − 解出自的粗格场)」，快照照样带上这份差 */
+    let delta: Float32Array | null = null;
+    const now = sfNow.field;
+    if (now !== workBase) { delta = new Float32Array(now.length); let any = false; for (let i = 0; i < now.length; i++) if ((delta[i] = now[i] - workBase[i]) !== 0) any = true; if (!any) delta = null; }
+    return { field: f, grid: g, wsurf: ctx.wsurf!, delta };
+  }
+  return { resize, cssSize, pxSize, viewBB, cosk, cam, setView, dppRange, rebuild: () => rebuild(), rebuildIfNeeded, syncTiles, settled, snapSource };
 }

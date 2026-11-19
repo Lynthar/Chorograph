@@ -543,7 +543,10 @@ function baseFields(meta: Meta | undefined, grid: Grid): BaseFields {
   }
   let seed: Uint8Array | null = null;   // v2：生成器的海格（没被涂成别的）作海的种子——整球图与「图幅外＝陆地」下碰图幅边判不出海
   if (v2) { seed = new Uint8Array(n); for (let i = 0; i < n; i++) if (v2.sea[i] && water[i]) seed[i] = 1; }
-  const { ws, bodies } = waterSurfaceOf(t, water, cols, rows, m.outside === "land", seed, grid.meso ? grid.meso.basin : null);
+  /* 母图快照：哪片水是海由快照定（没被涂成别的的海格作种子），碰图幅边不算——战术图切到一半的湖仍是湖 */
+  const sn = grid.snap;
+  if (sn) { seed = new Uint8Array(n); for (let i = 0; i < n; i++) if (sn.sea[i] && water[i]) seed[i] = 1; }
+  const { ws, bodies } = waterSurfaceOf(t, water, cols, rows, m.outside === "land" || !!sn, seed, grid.meso ? grid.meso.basin : null);
   const b = new Float32Array(n), d = new Float32Array(n);
   for (let i = 0; i < n; i++) { b[i] = water[i] ? ws[i] : t[i]; d[i] = water[i] ? Infinity : 0; }
   chamferMin(b, cols, rows, gLand * dxKm, gLand * dyKm, gLand * ddKm);   // 陆地：水格作源（海=0，湖=湖面），坡不超山前坡
@@ -607,7 +610,9 @@ export function buildSurface(meta: Meta | undefined, hov: HeightOverride[] | und
   const { cols, rows } = grid, n = cols * rows;
   const { base, wsurf: ws0, bodies } = baseFields(m, grid), water = waterMask(grid);
   const rel = reliefField(m, grid), f = rel.slice();   // 涂改逐笔叠在记忆的「基底+起伏」上
+  const sd = snapDh(m, grid);
   let stamped = false;
+  if (sd) { for (let i = 0; i < n; i++) f[i] += sd[i]; stamped = true; }   // 母图快照：垫在用户涂改之下的一层
   (hov || []).forEach(o => {
     if (!activeAt(o, yearNow)) return;
     const dh = dhOf(o, m); if (!dh) return;
@@ -616,7 +621,7 @@ export function buildSurface(meta: Meta | undefined, hov: HeightOverride[] | und
     for (let r = rc.r0; r <= rc.r1; r++) for (let c = rc.c0; c <= rc.c1; c++) f[r * cols + c] += dh;
     stamped = true;
   });
-  if (!(amp > 0 || (hov && hov.length))) return { field: f, wsurf: ws0, low: null };   // 全关路径零改动
+  if (!(amp > 0 || (hov && hov.length) || sd)) return { field: f, wsurf: ws0, low: null };   // 全关路径零改动
   const rim = stamped ? rimCells(grid) : null, dRim = rim ? new Float32Array(rim.length) : null;
   if (rim) for (let k = 0; k < rim.length; k++) dRim![k] = f[rim[k]] - rel[rim[k]];   // 岸格的涂改合计（钳之前取）
   let low: Float32Array | null = null, deep: number[] | null = null;
@@ -711,6 +716,27 @@ export function landformRel(grid: Grid): Float32Array | null {
   return out;
 }
 const reliefMemo = new WeakMap<Grid, Float32Array>();
+const snapMemo = new WeakMap<Grid, Float32Array | null>();
+/**
+ * 母图快照折成的逐格高程增量（按 Grid 记忆；没有快照、或一格都用不上＝null）：快照范围内、地貌没被涂改换掉的陆格，
+ * 增量＝快照的基底高程 − 这一格的「类型基底 + 起伏」。屏上的场与侵蚀输入都把它当成垫在用户涂改之下的一层高程涂改——
+ * 地板、湖面跟岸、侵蚀对雕体的处理因此全走现有路径；用地貌笔把地貌换掉的格不再有它，回到那种地貌的类型高度。
+ */
+export function snapDh(meta: Meta | undefined, grid: Grid): Float32Array | null {
+  const sn = grid.snap;
+  if (!sn) return null;
+  const hit = snapMemo.get(grid);
+  if (hit !== undefined) return hit;
+  const m = meta || {}, { cols, rows, cells } = grid, rel = reliefField(m, grid), water = waterMask(grid), U = elevUnitM(m);
+  let out: Float32Array | null = null;
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    const i = r * cols + c;
+    if (!sn.has[i] || water[i] || (cells[r][c] !== sn.cells[r][c] && terrainProps(cells[r][c]).lf !== terrainProps(sn.cells[r][c]).lf)) continue;
+    (out ||= new Float32Array(cols * rows))[i] = sn.m[i] / U - rel[i];
+  }
+  snapMemo.set(grid, out);
+  return out;
+}
 /** 基底 + 起伏（涂改之前的场，按 Grid 记忆）；relief=0 ＝ 基底逐位拷贝 */
 function reliefField(m: Meta, grid: Grid): Float32Array {
   const hit = reliefMemo.get(grid);

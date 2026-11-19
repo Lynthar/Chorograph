@@ -100,8 +100,12 @@ export function tilePlan(inp: ErodeInput, budget: number, minSx: number): TilePl
   const sxW = upscaleOf(cols, rows, inp.cap, inp.axisMax);
   const sx = Math.min(TILE_MAX_X, Math.floor(Math.sqrt(budget / Math.max(1, landCells))));
   if (!tiles.length || sx <= minSx) return null;
-  const effW = Math.min(inp.acrit, cols * rows * sxW * sxW / 64);   // 工作档实际生效的阈值（同 erodeField 的封顶）
-  return { geom: { lonMin: bb.lonMin, latMin: bb.latMin, pstep: step, P, sx, step: step / sx, nx, ny, cols, rows }, tiles, sxW, acrit: effW * (sx / sxW) * (sx / sxW) };
+  return { geom: { lonMin: bb.lonMin, latMin: bb.latMin, pstep: step, P, sx, step: step / sx, nx, ny, cols, rows }, tiles, sxW, acrit: tileAcrit(inp, sxW, sx) };
+}
+/** sx 倍的窗口单用的绝对集水阈值（细格数）：工作档实际生效的阈值按面积比折过去 */
+export function tileAcrit(inp: ErodeInput, sxW: number, sx: number): number {
+  const effW = Math.min(inp.acrit, inp.cols * inp.rows * sxW * sxW / 64);   // 工作档实际生效的阈值（同 erodeField 的封顶）
+  return effW * (sx / sxW) * (sx / sxW);
 }
 
 /** 粗级切割量裁到窗口并按 CARVE_Q 量化：双线性支撑域外留一格；在图幅边上照全图同样钳边 */
@@ -120,7 +124,9 @@ function cropCarve(cv: CoarseCarve, lonMin: number, latMin: number, lonMax: numb
     nest＝这份输入出自的外层解（带中尺度的图）：给了就是嵌套解的单——解的窗口外扩 NEST_MARGIN，单的裁剪再外扩 NEST_PAD、带外层裁剪（nest.work 给了再带工作档裁片），
     不带 win、mesoEnv 与工作档单自己的全图裁剪 */
 export function tileInput(inp: ErodeInput, plan: TilePlan, carve: CoarseCarve | null, i: number, nest?: NestSrc | null, keyOnly = false): ErodeInput {
-  const g = plan.geom, { c0, r0, c1, r1 } = tileCells(g, i), M = nest ? NEST_MARGIN : TILE_MARGIN, X = nest ? NEST_MARGIN + NEST_PAD : M;
+  const g = plan.geom, { c0, r0, c1, r1 } = tileCells(g, i);
+  if (nest) return nestWindow(inp, nest, c0, r0, c1, r1, g.sx, plan.acrit, plan.sxW, keyOnly);
+  const M = TILE_MARGIN, X = M;
   const a0 = Math.max(0, c0 - X), a1 = Math.min(g.cols, c1 + X), b0 = Math.max(0, r0 - X), b1 = Math.min(g.rows, r1 + X);
   const w = a1 - a0, h = b1 - b0;
   const sub = <T extends Float32Array | Uint8Array>(a: T): T => {
@@ -131,13 +137,6 @@ export function tileInput(inp: ErodeInput, plan: TilePlan, carve: CoarseCarve | 
   const lonMin = g.lonMin + a0 * g.pstep, latMin = g.latMin + b0 * g.pstep, lonMax = g.lonMin + a1 * g.pstep, latMax = g.latMin + b1 * g.pstep;
   /* 涂改换了地貌的格的起伏权重按窗裁；窗里一格都没有就不带——这一块的键与输出照旧（一笔地貌只换碰到它的块） */
   const relW = inp.lfRel ? sub(inp.lfRel) : null, rel = relW && relW.some(v => v >= 0) ? { lfRel: relW } : {};
-  if (nest) {
-    const { mesoEnv: _m, lfDelta: _l, win: _w, lfRel: _r, ...rest } = inp;
-    const wa0 = Math.max(0, c0 - M), wa1 = Math.min(g.cols, c1 + M), wb0 = Math.max(0, r0 - M), wb1 = Math.min(g.rows, r1 + M);
-    return { ...rest, bb: { lonMin, latMin, lonMax, latMax }, cols: w, rows: h, elev0: sub(inp.elev0), water: sub(inp.water), wsurf: sub(inp.wsurf), hovGrid: sub(inp.hovGrid),
-      cap: w * h * g.sx * g.sx, axisMax: g.sx, acrit: plan.acrit, bandS: g.sx / plan.sxW, ...(inp.basin ? { basin: sub(inp.basin) } : {}), ...rel,
-      nest: nestCrop(nest, wa0, wa1, wb0, wb1, a0, a1, b0, b1, g.sx, g.lonMin, g.latMin, g.pstep, !keyOnly) };
-  }
   const sc = inp.sphere ? [(inp.bb.lonMin + inp.bb.lonMax) / 2, (inp.bb.latMin + inp.bb.latMax) / 2] as const : null;
   const { lfRel: _r, ...whole } = inp;
   return { ...whole, ...rel, bb: { lonMin, latMin, lonMax, latMax }, cols: w, rows: h,
@@ -145,6 +144,32 @@ export function tileInput(inp: ErodeInput, plan: TilePlan, carve: CoarseCarve | 
     cap: w * h * g.sx * g.sx, axisMax: g.sx, acrit: plan.acrit, bandS: g.sx / plan.sxW, ...(inp.mesoEnv ? { mesoEnv: sub(inp.mesoEnv) } : {}), ...(inp.basin ? { basin: sub(inp.basin) } : {}),
     ...(inp.lfDelta ? { lfDelta: sub(inp.lfDelta) } : {}),
     win: { carve: carve ? cropCarve(carve, lonMin, latMin, lonMax, latMax) : null, refS: 1, sc, coast: true } };
+}
+
+/**
+ * 父格矩形 [c0, c1) × [r0, r1) 的嵌套解单（带中尺度的图；矩形不必是块，战术图的母图快照拿战场范围来要）。
+ * 解的窗口＝矩形外扩 NEST_MARGIN，单的裁剪再外扩 NEST_PAD，都钳到图幅；带外层裁剪（nest.work 给了再带工作档裁片），不带 win、mesoEnv 与工作档单自己的全图裁剪。
+ * @param sx 倍率（整数）
+ * @param acrit 这一倍率下的绝对集水阈值（tileAcrit）
+ * @param sxW 工作档的倍率
+ * @param keyOnly true＝只为算键：静态场不裁，这样的单发不得
+ */
+export function nestWindow(inp: ErodeInput, nest: NestSrc, c0: number, r0: number, c1: number, r1: number, sx: number, acrit: number, sxW: number, keyOnly = false): ErodeInput {
+  const M = NEST_MARGIN, X = NEST_MARGIN + NEST_PAD, { cols, rows, step } = inp;
+  const a0 = Math.max(0, c0 - X), a1 = Math.min(cols, c1 + X), b0 = Math.max(0, r0 - X), b1 = Math.min(rows, r1 + X);
+  const w = a1 - a0, h = b1 - b0;
+  const sub = <T extends Float32Array | Uint8Array>(a: T): T => {
+    const o = new (a.constructor as new (n: number) => T)(w * h);
+    for (let r = 0; r < h; r++) o.set(a.subarray((b0 + r) * cols + a0, (b0 + r) * cols + a1), r * w);
+    return o;
+  };
+  const lonMin = inp.bb.lonMin + a0 * step, latMin = inp.bb.latMin + b0 * step, lonMax = inp.bb.lonMin + a1 * step, latMax = inp.bb.latMin + b1 * step;
+  const relW = inp.lfRel ? sub(inp.lfRel) : null, rel = relW && relW.some(v => v >= 0) ? { lfRel: relW } : {};
+  const { mesoEnv: _m, lfDelta: _l, win: _w, lfRel: _r, ...rest } = inp;
+  const wa0 = Math.max(0, c0 - M), wa1 = Math.min(cols, c1 + M), wb0 = Math.max(0, r0 - M), wb1 = Math.min(rows, r1 + M);
+  return { ...rest, bb: { lonMin, latMin, lonMax, latMax }, cols: w, rows: h, elev0: sub(inp.elev0), water: sub(inp.water), wsurf: sub(inp.wsurf), hovGrid: sub(inp.hovGrid),
+    cap: w * h * sx * sx, axisMax: sx, acrit, bandS: sx / sxW, ...(inp.basin ? { basin: sub(inp.basin) } : {}), ...rel,
+    nest: nestCrop(nest, wa0, wa1, wb0, wb1, a0, a1, b0, b1, sx, inp.bb.lonMin, inp.bb.latMin, step, !keyOnly) };
 }
 
 /** 块缓存的键：窗口单的内容键（含窗口位置与裁过的切割量）＋块代号 */
