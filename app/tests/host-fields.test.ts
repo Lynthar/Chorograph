@@ -647,6 +647,21 @@ describe("规则场只认工作档，精修档只进画面（host 高程场记�
     assert.equal(gridVerSig.peek(), ver0 + 2, "原地改涂改数组也认得出");
   });
 
+  it("手动档下直接切到另一张行数更少的图（从战略图开战术图）：上一张图的解整份丢掉，新图照常算完", async () => {
+    const { ctx } = mkCtx(), host = createHost(ctx);
+    landWorld(ctx, W({ erode: "base" }), "big", 3050);
+    host.rebuildIfNeeded();
+    await flush(); await tick(240, 6); await tick(6000);
+    const bigRows = ctx.grid!.rows;
+    landWorld(ctx, W({ erode: "base", bbox: { lonMin: 100, lonMax: 100.1, latMin: 30, latMax: 30.05 } }), "small", 3050);
+    assert.doesNotThrow(() => host.rebuildIfNeeded());
+    assert.ok(ctx.grid!.rows < bigRows, `新图 ${ctx.grid!.rows} 行，原图 ${bigRows} 行`);
+    await flush(); await tick(240, 6); await tick(6000);
+    let done = false;
+    void host.settled().then(() => { done = true; });
+    await flush();
+    assert.ok(done && ctx.ruleField!.rows % ctx.grid!.rows === 0, "新图的工作档落地");
+  });
   it("改图幅（开着的图换了网格几何）：同一次重建里报给外壳盖加载页，算完才落定；开图、几何没变的重建、不用算的图都不报；撤销回去同样报", async () => {
     const { ctx, seen } = mkCtx();
     let n = 0;

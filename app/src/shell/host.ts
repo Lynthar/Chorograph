@@ -148,6 +148,7 @@ export function createHost(ctx: ShellCtx): Host {
   function dropOf(from: Grid | null): Float32Array | null {
     const g = ctx.grid;
     if (!from || !g || from === g || erodeMode(ctx.meta) !== "base") return null;
+    if (from.cols !== g.cols || from.rows !== g.rows) return null;   // 换了图或改了图幅：上一份解本来就要整份丢掉；逐格比两张不同几何的格会越界
     if (dropMemo && dropMemo.a === from && dropMemo.b === g) return dropMemo.m;
     const oa = gridOvs.get(from), ob = gridOvs.get(g);
     const m = oa === ob ? null : dropWeights(ctx.meta, from, g, from.meso === g.meso ? null : overrideDiff(oa || undefined, ob || undefined, g, yearSig.value));
