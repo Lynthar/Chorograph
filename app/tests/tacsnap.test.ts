@@ -12,6 +12,8 @@ import { snapField, snapOk } from "../src/core/snap.ts";
 import { createTacticalWorld, snapInput, SNAP_SX } from "../src/core/tactical.ts";
 import { terrainProps } from "../src/core/constants.ts";
 import { validateWorld } from "../src/core/validate.ts";
+import { genRiverEdgesOf } from "../src/core/world.ts";
+import { ROUTE_CORRIDOR_KM } from "../src/core/rivroute.ts";
 import type { Meta, World, WorldNode } from "../src/core/types.ts";
 
 const META: Meta = { 名称: "母图", terrain: "auto", genVer: 2, genSeed: 7, genStyle: "multi", worldModel: "sphere", planetRadiusKm: 6371, gridN: 265, relief: 0.7,
@@ -105,5 +107,67 @@ describe("母图快照：生成战术图时的那一单与产出", () => {
       const c = Math.floor((invLon(o.lon) - grid.bb.lonMin) / grid.step), r = Math.floor((o.lat - grid.bb.latMin) / grid.step);
       assert.strictEqual(o.t, grid.cells[r][c], `章 ${o.lon},${o.lat}`);
     }
+  });
+});
+
+/* 带河的机位：母图中尺度的河里，挑一条够长、中点离图边够远的，战场摆在它的中点上 */
+const rivEdges = genRiverEdgesOf(META, R.rivers, undefined);
+const rivPick = rivEdges.find(e => { const p = e.pts![e.pts!.length >> 1]; return e.pts!.length >= 8 && p[0] > 93 && p[0] < 103 && p[1] > 31 && p[1] < 37; })!;
+const mid = rivPick.pts![rivPick.pts!.length >> 1], ev2: WorldNode = { id: "ev2", 名称: "河边", type: "event", lon: +mid[0].toFixed(4), lat: +mid[1].toFixed(4), year: 0 };
+const src2: World = { ...src, edges: rivEdges }, field2 = nestedField(snapInput(META, inp, nest, ev2, DIA));
+const bake2 = (): World => createTacticalWorld(src2, ev2, DIA, { today: "2026-11-22", meso: R, snap: { field: field2, grid, wsurf } });
+const kid = bake2(), kg = gridGeom(kid.meta), kmd = kmPerDeg(kid.meta), cosc2 = lonCos(META, ev2.lat);
+const kidRivers = kid.edges.filter(e => e.type === "river" && Array.isArray(e.pts));
+/** 折线上每隔半格取一点，只留图幅里的 */
+const along = (pts: [number, number][]): [number, number][] => {
+  const o: [number, number][] = [];
+  for (let k = 1; k < pts.length; k++) {
+    const a = pts[k - 1], b = pts[k], m = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / kg.step * 2));
+    for (let t = k === 1 ? 0 : 1; t <= m; t++) { const x = a[0] + (b[0] - a[0]) * t / m, y = a[1] + (b[1] - a[1]) * t / m; if (x > kg.bb.lonMin && x < kg.bb.lonMax && y > kg.bb.latMin && y < kg.bb.latMax) o.push([x, y]); }
+  }
+  return o;
+};
+const cellAt = (p: [number, number]): number => Math.min(kg.rows - 1, Math.floor((p[1] - kg.bb.latMin) / kg.step)) * kg.cols + Math.min(kg.cols - 1, Math.floor((p[0] - kg.bb.lonMin) / kg.step));
+
+describe("母图快照：带过来的河在快照基底上重走", () => {
+  it("河道存进快照；河的折线换成重走出来的，不带曲流强度，逐点宽与点数对得上，过得了校验", () => {
+    const s = kid.terrainSnap!;
+    assert.ok(snapOk(s) && s.riv && s.riv.n.length >= 1, "快照里没有河道");
+    assert.ok(Math.abs(s.riv!.cellM - kg.step * kmd * 1000) < 1e-6);
+    assert.ok(kidRivers.length >= 1);
+    for (const e of kidRivers) { assert.strictEqual(e.mz, undefined); assert.strictEqual(e.gen, undefined); if (e.ws) assert.strictEqual(e.ws.length, e.pts!.length); }
+    const v = validateWorld(kid);
+    assert.ok(v.ok && v.warnings.every(w => !w.path.startsWith("edges") && w.path !== "terrainSnap"), JSON.stringify(v.warnings.slice(0, 3)));
+    assert.ok(JSON.stringify(s).length < 500_000, `快照 ${JSON.stringify(s).length} 字节`);
+    assert.deepStrictEqual(bake2(), kid, "同样的输入出同样的子图");
+  });
+  it("重走出来的河离母图那条不远：图幅里的每一点到原折线不过走廊的宽度（汇进干流的支流多一段接到干流的路）", () => {
+    const orig = rivEdges.map(e => along(e.pts!.map(p => [ev2.lon + (p[0] - ev2.lon) * cosc2, p[1]] as [number, number]))).filter(L => L.length);
+    let worst = 0;
+    for (const e of kidRivers) for (const p of along(e.pts!).filter((_, k) => k % 4 === 0)) {
+      let d = Infinity;
+      for (const L of orig) for (const o of L) { const v = Math.hypot(p[0] - o[0], p[1] - o[1]); if (v < d) d = v; }
+      if (d > worst) worst = d;
+    }
+    assert.ok(worst * kmd <= 2 * ROUTE_CORRIDOR_KM, `最远 ${(worst * kmd).toFixed(2)} km`);
+    assert.ok(kidRivers.some(e => e.pts!.length > rivPick.pts!.length), "折线还是母图那几个点");
+  });
+  it("屏上的粗格场：沿每条河走，河一直在谷底格里，高程只降不升", () => {
+    const sf2 = snapField(kid.terrainSnap, kg)!, g2 = buildGridCells(kid.meta, [], 0, undefined, sf2), f2 = buildSurface(kid.meta, [], g2, 0).field, w2 = waterMask(g2), U2 = elevUnitM(kid.meta);
+    let checked = 0;
+    for (const e of kidRivers) {
+      let lo = Infinity, adv = 0;
+      for (const p of along(e.pts!)) {
+        const i = cellAt(p);
+        if (w2[i]) continue;
+        assert.ok(sf2.chan![i] < Infinity, "河线压到了谷底之外的格");
+        const z = f2[i] * U2;
+        if (z - lo > adv) adv = z - lo;
+        if (z < lo) lo = z;
+        checked++;
+      }
+      assert.ok(adv < 1, `逆坡 ${adv.toFixed(2)} m`);
+    }
+    assert.ok(checked > 100, `量到 ${checked} 点`);
   });
 });

@@ -1,0 +1,239 @@
+/* 母图快照的河道：把母图带过来的河在快照基底上重走一遍，定出每条的谷底线。
+   只在生成战术图那一刻跑一次（core/tactical），结果存进快照；刻谷与展开在 core/snap。 */
+import { carveChannel, chanCells, rimFloor, SNAP_VALLEY_SLOPE } from "./snap.ts";
+
+/** 重走时离原折线最远多少公里（母图半格：再远就不是母图画的那条河了） */
+export const ROUTE_CORRIDOR_KM = 3.3;
+/** 支流末端离另一条河的原折线这么近才算汇入（公里） */
+const JOIN_KM = 0.35;
+/** 谷底半宽的下限（米）：再窄的河也刻出这么宽的平底 */
+export const VALLEY_FLOOR_M = 150;
+/** 入水的河在水边比水面高出的量（米） */
+const MOUTH_LIFT_M = 0.5;
+/** 挑起点时填洼高程差在这之内算一样低，取离原折线端点近的（米） */
+const START_TIE_M = 0.5;
+
+/** 一条带过来的河：pts 是格坐标（x 向东、y 向北，以格为单位），ws 逐点水面宽（米，可缺），widthM 整条的宽（米，没有填 0） */
+export interface RouteRiver { pts: [number, number][]; ws?: number[]; widthM: number }
+/** 重走出来的一段：src＝rivers 的下标；V＝逐顶点 [x, y, 谷底高程 m, 谷底半宽 m]（格坐标，自上游向下游）；w＝逐顶点水面宽（米） */
+export interface Routed { src: number; V: Float32Array; w: Float32Array }
+
+interface Job {
+  src: number; w: number;
+  /** 原折线在图幅内的一段，按一格一个取样：位置与它在整条折线上的参数（0..1） */
+  xs: number[]; ys: number[]; ts: number[];
+  /** 汇入的那一段在 jobs 里的下标（−1＝不汇入别的河） */
+  recv: number;
+  path: number[];
+  done: boolean;
+}
+
+/**
+ * 重走河道并沿河刻通。两头照母图那条河（出入图幅的边、入的那片水、汇入的那条河），中间只在原折线两侧 ROUTE_CORRIDOR_KM 之内沿低处走；
+ * 走不通的照原折线。谷底线沿程只降不升。
+ * @param z 逐格高程（米）：陆格是地面，水格是水面。**原地改**——刻过的谷留在里面
+ * @param wat 1＝水格
+ * @returns 每段一条，干流在前；图幅内不足两格的段不出
+ */
+export function routeRivers(cols: number, rows: number, cellKm: number, z: Float32Array, wat: Uint8Array, rivers: RouteRiver[]): Routed[] {
+  const n = cols * rows, cellM = cellKm * 1000;
+  const cellOf = (x: number, y: number): number => Math.max(0, Math.min(rows - 1, Math.floor(y))) * cols + Math.max(0, Math.min(cols - 1, Math.floor(x)));
+  const dTo = (i: number, x: number, y: number): number => { const r = (i / cols) | 0, dx = i - r * cols + 0.5 - x, dy = r + 0.5 - y; return Math.sqrt(dx * dx + dy * dy); };
+  const lens = rivers.map(rv => { const L = new Float64Array(rv.pts.length); for (let i = 1; i < L.length; i++) { const dx = rv.pts[i][0] - rv.pts[i - 1][0], dy = rv.pts[i][1] - rv.pts[i - 1][1]; L[i] = L[i - 1] + Math.sqrt(dx * dx + dy * dy); } return L; });
+  /* 水面宽沿原折线按弧长插值 */
+  const widthAt = (src: number, t: number): number => {
+    const rv = rivers[src], ws = rv.ws, L = lens[src];
+    if (!ws || ws.length !== rv.pts.length) return rv.widthM;
+    const s = t * L[L.length - 1];
+    let k = 1; while (k < L.length - 1 && L[k] < s) k++;
+    const u = L[k] > L[k - 1] ? (s - L[k - 1]) / (L[k] - L[k - 1]) : 0;
+    return ws[k - 1] + (ws[k] - ws[k - 1]) * Math.max(0, Math.min(1, u));
+  };
+
+  let jobs: Job[] = [];
+  rivers.forEach((rv, src) => {
+    const P = rv.pts, L = lens[src], tot = L[L.length - 1];
+    if (!(tot > 0)) return;
+    let cur: Job | null = null;
+    for (let i = 1; i < P.length; i++) {
+      const a = P[i - 1], b = P[i], len = L[i] - L[i - 1];
+      if (Math.max(a[0], b[0]) < 0 || Math.min(a[0], b[0]) > cols || Math.max(a[1], b[1]) < 0 || Math.min(a[1], b[1]) > rows) { cur = null; continue; }
+      const m = Math.max(1, Math.ceil(len));
+      for (let k = i === 1 ? 0 : 1; k <= m; k++) {
+        const u = k / m, x = a[0] + (b[0] - a[0]) * u, y = a[1] + (b[1] - a[1]) * u;
+        if (x < 0 || x > cols || y < 0 || y > rows) { cur = null; continue; }
+        if (!cur) jobs.push(cur = { src, w: 0, xs: [], ys: [], ts: [], recv: -1, path: [], done: false });
+        cur.xs.push(x); cur.ys.push(y); cur.ts.push((L[i - 1] + len * u) / tot);
+      }
+    }
+  });
+  jobs = jobs.filter(J => J.xs.length >= 2);
+  for (const J of jobs) J.w = Math.max(widthAt(J.src, J.ts[0]), widthAt(J.src, J.ts[J.ts.length - 1]), rivers[J.src].widthM);
+  jobs.sort((a, b) => b.w - a.w || b.xs.length - a.xs.length || a.src - b.src || a.ts[0] - b.ts[0]);
+  if (!jobs.length) return [];
+  const endIn = (J: Job): boolean => J.ts[J.ts.length - 1] >= 1 - 1e-9, startIn = (J: Job): boolean => J.ts[0] <= 1e-9;
+  const lastCell = (J: Job): number => cellOf(J.xs[J.xs.length - 1], J.ys[J.ys.length - 1]);
+  /* 汇入谁：末端是折线真正的终点、落在陆上，旁边有别的河的原折线经过——取最宽的那条 */
+  jobs.forEach((J, a) => {
+    if (!endIn(J) || wat[lastCell(J)]) return;
+    const lx = J.xs[J.xs.length - 1], ly = J.ys[J.ys.length - 1], lim = JOIN_KM / cellKm;
+    let bw = -1, bd = Infinity;
+    jobs.forEach((K, b) => {
+      if (K.src === J.src) return;
+      let d = Infinity;
+      for (let k = 0; k < K.xs.length; k++) { const dx = K.xs[k] - lx, dy = K.ys[k] - ly, v = Math.sqrt(dx * dx + dy * dy); if (v < d) d = v; }
+      if (d < lim && (K.w > bw || (K.w === bw && d < bd))) { bw = K.w; bd = d; J.recv = b; }
+    });
+  });
+
+  const ring: number[] = [];
+  for (let c = 0; c < cols; c++) { ring.push(c); if (rows > 1) ring.push((rows - 1) * cols + c); }
+  for (let r = 1; r < rows - 1; r++) { ring.push(r * cols); if (cols > 1) ring.push(r * cols + cols - 1); }
+  const rcv = new Int32Array(n), fill = new Float32Array(n), seen = new Uint8Array(n), seed = new Uint8Array(n), ok = new Uint8Array(n), dist = new Float32Array(n);
+  const hk = new Float64Array(n), hv = new Int32Array(n);
+  let hn = 0;
+  const less = (a: number, b: number): boolean => hk[a] < hk[b] || (hk[a] === hk[b] && hv[a] < hv[b]);
+  const swap = (a: number, b: number): void => { const k = hk[a], v = hv[a]; hk[a] = hk[b]; hv[a] = hv[b]; hk[b] = k; hv[b] = v; };
+  const push = (key: number, v: number): void => { let i = hn++; hk[i] = key; hv[i] = v; while (i > 0) { const p = (i - 1) >> 1; if (!less(i, p)) break; swap(i, p); i = p; } };
+  const pop = (): number => {
+    const v = hv[0]; hn--;
+    if (hn > 0) { hk[0] = hk[hn]; hv[0] = hv[hn]; let i = 0; for (;;) { const l = 2 * i + 1, r = l + 1; let m = i; if (l < hn && less(l, m)) m = l; if (r < hn && less(r, m)) m = r; if (m === i) break; swap(i, m); i = m; } }
+    return v;
+  };
+  /* 走廊：到引导格的倒角距离（两趟，权 1 与 √2）不超过 lim 格 */
+  const corridor = (guide: number[], lim: number): void => {
+    const D = Math.SQRT2;
+    dist.fill(1e9);
+    for (const i of guide) dist[i] = 0;
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+      const i = r * cols + c; let v = dist[i];
+      if (c > 0 && dist[i - 1] + 1 < v) v = dist[i - 1] + 1;
+      if (r > 0) { if (dist[i - cols] + 1 < v) v = dist[i - cols] + 1; if (c > 0 && dist[i - cols - 1] + D < v) v = dist[i - cols - 1] + D; if (c < cols - 1 && dist[i - cols + 1] + D < v) v = dist[i - cols + 1] + D; }
+      dist[i] = v;
+    }
+    for (let r = rows - 1; r >= 0; r--) for (let c = cols - 1; c >= 0; c--) {
+      const i = r * cols + c; let v = dist[i];
+      if (c < cols - 1 && dist[i + 1] + 1 < v) v = dist[i + 1] + 1;
+      if (r < rows - 1) { if (dist[i + cols] + 1 < v) v = dist[i + cols] + 1; if (c < cols - 1 && dist[i + cols + 1] + D < v) v = dist[i + cols + 1] + D; if (c > 0 && dist[i + cols - 1] + D < v) v = dist[i + cols - 1] + D; }
+      dist[i] = v;
+    }
+    for (let i = 0; i < n; i++) ok[i] = dist[i] <= lim ? 1 : 0;
+  };
+  /* 一片水（四邻连通）的全部格 */
+  const bodyOf = (i0: number): number[] => {
+    const out = [i0], mark = new Uint8Array(n); mark[i0] = 1;
+    for (let q = 0; q < out.length; q++) {
+      const i = out[q], r = (i / cols) | 0, c = i - r * cols;
+      for (let k = 0; k < 4; k++) {
+        const j = k === 0 ? (c > 0 ? i - 1 : -1) : k === 1 ? (c < cols - 1 ? i + 1 : -1) : k === 2 ? (r > 0 ? i - cols : -1) : (r < rows - 1 ? i + cols : -1);
+        if (j >= 0 && wat[j] && !mark[j]) { mark[j] = 1; out.push(j); }
+      }
+    }
+    return out;
+  };
+  /* 候选格里填洼高程最低的（差不多低的取离 (x, y) 近的）；出口与洪泛没到的格不算 */
+  const pick = (cands: number[], x: number, y: number): number => {
+    let best = -1, bd = 0;
+    for (const i of cands) {
+      if (seed[i] || rcv[i] < 0) continue;
+      const d = dTo(i, x, y);
+      if (best < 0 || fill[i] < fill[best] - START_TIE_M || (fill[i] < fill[best] + START_TIE_M && d < bd)) { best = i; bd = d; }
+    }
+    return best;
+  };
+  /* 在走廊里从下游出口往上洪泛（八邻，先走低的格），再从起点顺流向取路径；走不通＝null */
+  const route = (J: Job): number[] | null => {
+    const N = J.xs.length, oc: number[] = [], fx = J.xs[0], fy = J.ys[0], lx = J.xs[N - 1], ly = J.ys[N - 1], lC = lastCell(J), fC = cellOf(fx, fy);
+    for (let k = 0; k < N; k++) { const i = cellOf(J.xs[k], J.ys[k]); if (!oc.length || oc[oc.length - 1] !== i) oc.push(i); }
+    const guide = oc.slice(), R = J.recv >= 0 ? jobs[J.recv] : null;
+    if (R) {   // 干流重走后可能挪出支流的走廊：从支流末端到干流新河道最近的一格连一段，走廊接得上
+      let bi = -1, bd = Infinity;
+      for (const i of R.path) { const d = dTo(i, lx, ly); if (d < bd) { bd = d; bi = i; } }
+      if (bi >= 0) { const r = (bi / cols) | 0, tx = bi - r * cols + 0.5, ty = r + 0.5, m = Math.max(1, Math.ceil(bd * 2)); for (let t = 1; t <= m; t++) guide.push(cellOf(lx + (tx - lx) * t / m, ly + (ty - ly) * t / m)); }
+    }
+    corridor(guide, ROUTE_CORRIDOR_KM / cellKm);
+    seed.fill(0);
+    const nearLast = (i: number): boolean => dTo(i, lx, ly) < dTo(i, fx, fy);
+    let any = false;
+    if (!endIn(J)) { for (const i of ring) if (!wat[i] && ok[i] && nearLast(i)) { seed[i] = 1; any = true; } }
+    else if (wat[lC]) { for (const i of bodyOf(lC)) seed[i] = 1; any = true; }
+    else if (R) { for (const i of R.path) { seed[i] = 1; any = true; } }
+    if (!any) seed[lC] = 1;
+    rcv.fill(-1); seen.fill(0); hn = 0;
+    for (let i = 0; i < n; i++) if (seed[i]) { seen[i] = 1; rcv[i] = i; fill[i] = z[i]; push(z[i], i); }
+    while (hn > 0) {
+      const i = pop(), r = (i / cols) | 0, c = i - r * cols;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const y = r + dy, x = c + dx;
+        if ((!dx && !dy) || y < 0 || x < 0 || y >= rows || x >= cols) continue;
+        const j = y * cols + x;
+        if (seen[j] || !ok[j]) continue;
+        seen[j] = 1; rcv[j] = i; fill[j] = z[j] > fill[i] ? z[j] : fill[i]; push(z[j], j);
+      }
+    }
+    let st = fC;
+    if (!startIn(J)) { const b = pick(ring.filter(i => !wat[i] && ok[i] && !nearLast(i)), fx, fy); if (b >= 0) st = b; }
+    else if (wat[fC]) {   // 从湖里流出来：起点取那片湖在走廊里最低的岸格
+      let k0 = 0; while (k0 < N - 1 && wat[cellOf(J.xs[k0], J.ys[k0])]) k0++;
+      const shore = new Set<number>();
+      for (const i of bodyOf(fC)) { const r = (i / cols) | 0, c = i - r * cols; for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const y = r + dy, x = c + dx; if (y >= 0 && x >= 0 && y < rows && x < cols && !wat[y * cols + x] && ok[y * cols + x]) shore.add(y * cols + x); } }
+      const b = pick([...shore], J.xs[k0], J.ys[k0]); if (b >= 0) st = b;
+    }
+    if (rcv[st] < 0) return null;
+    const path = [st];
+    for (let cur = st; rcv[cur] !== cur;) { cur = rcv[cur]; path.push(cur); }
+    return path.length >= 2 ? path : null;
+  };
+  /* 先走完全部的路（汇入的排在受水的后面），刻谷放到后面：每条都在没刻过的基底上找路 */
+  const order: number[] = [];
+  for (let left = jobs.length; left > 0;) {
+    let k = jobs.findIndex(J => !J.done && (J.recv < 0 || jobs[J.recv].done));
+    if (k < 0) { k = jobs.findIndex(J => !J.done); jobs[k].recv = -1; }   // 互相汇入：最宽的那条当它不汇入
+    const J = jobs[k], p = route(J);
+    if (p) J.path = p;
+    else { J.path = []; for (let q = 0; q < J.xs.length; q++) { const i = cellOf(J.xs[q], J.ys[q]); if (!J.path.length || J.path[J.path.length - 1] !== i) J.path.push(i); } }
+    J.done = true; order.push(k); left--;
+  }
+
+  const rim = rimFloor(z, wat, cols, rows), thal = new Float32Array(n).fill(Infinity), near = new Float32Array(n).fill(Infinity), out: Routed[] = [];
+  let zmax = -Infinity;
+  for (let i = 0; i < n; i++) if (!wat[i] && z[i] > zmax) zmax = z[i];
+  for (const k of order) {
+    const J = jobs[k], P = J.path, N = P.length;
+    if (N < 2) continue;
+    /* 路径格心顺一顺：五点滑动平均两遍，两头不动 */
+    let X = P.map(i => i % cols + 0.5), Y = P.map(i => ((i / cols) | 0) + 0.5);
+    for (let pass = 0; pass < 2; pass++) {
+      const A = X.slice(), B = Y.slice();
+      for (let q = 1; q < N - 1; q++) { let sx = 0, sy = 0, m = 0; for (let j = Math.max(0, q - 2); j <= Math.min(N - 1, q + 2); j++) { sx += X[j]; sy += Y[j]; m++; } A[q] = sx / m; B[q] = sy / m; }
+      X = A; Y = B;
+    }
+    const t0 = J.ts[0], t1 = J.ts[J.ts.length - 1], W = X.map((_, q) => widthAt(J.src, t0 + (t1 - t0) * q / (N - 1)));
+    /* 出入图幅的那一头往外伸半格：河画到图廓，不停在边格的格心 */
+    const outward = (i: number, x: number, y: number): [number, number] | null => {
+      const r = (i / cols) | 0, c = i - r * cols;
+      return c === 0 ? [-0.5, y] : c === cols - 1 ? [cols + 0.5, y] : r === 0 ? [x, -0.5] : r === rows - 1 ? [x, rows + 0.5] : null;
+    };
+    const head = startIn(J) ? null : outward(P[0], X[0], Y[0]), tail = endIn(J) ? null : outward(P[N - 1], X[N - 1], Y[N - 1]);
+    if (head) { X.unshift(head[0]); Y.unshift(head[1]); W.unshift(W[0]); }
+    if (tail) { X.push(tail[0]); Y.push(tail[1]); W.push(W[W.length - 1]); }
+    const nv = X.length, V = new Float32Array(nv * 4);
+    for (let q = 0; q < nv; q++) { V[q * 4] = X[q]; V[q * 4 + 1] = Y[q]; V[q * 4 + 3] = Math.max(VALLEY_FLOOR_M, W[q] / 2); }
+    /* 谷底线：沿程只降不升；入水的不低于水面之上一点，汇入的不低于受水那条在汇合处的谷底 */
+    const last = P[N - 1], lr = (last / cols) | 0, lc = last - lr * cols;
+    let lowB = -Infinity;
+    if (wat[last]) lowB = z[last] + MOUTH_LIFT_M;
+    else if (J.recv >= 0) { let v = Infinity; for (let y = Math.max(0, lr - 2); y <= Math.min(rows - 1, lr + 2); y++) for (let x = Math.max(0, lc - 2); x <= Math.min(cols - 1, lc + 2); x++) if (thal[y * cols + x] < v) v = thal[y * cols + x]; if (v < Infinity) lowB = v; }
+    const cs = chanCells(V, cols, rows);
+    let run = Infinity, q = 0, firstOk = -1;
+    for (let v = 0; v < nv; v++) {
+      for (; q < cs.i.length && cs.k[q] <= v; q++) { const i = cs.i[q]; if (!wat[i] && z[i] < run) run = z[i]; }
+      if (run < Infinity) { V[v * 4 + 2] = Math.max(lowB, run); if (firstOk < 0) firstOk = v; }
+    }
+    if (firstOk < 0) continue;   // 整段都在水里
+    for (let v = 0; v < firstOk; v++) V[v * 4 + 2] = V[firstOk * 4 + 2];
+    carveChannel(z, cols, rows, cellM, SNAP_VALLEY_SLOPE, V, wat, rim, thal, near, zmax);
+    out.push({ src: J.src, V, w: Float32Array.from(W) });
+  }
+  return out;
+}

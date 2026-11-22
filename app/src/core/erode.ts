@@ -9,7 +9,7 @@
      谷线走，旧档（relief>0）读数会移动；战略图与其战术烘焙在同一位置的起伏也从逐位一致降为
      近似一致（侵蚀依赖网格分辨率，噪声输入仍同锚）。 */
 import { hash2 as sinHash2 } from "./noise.ts";
-import { baseElev, buildSurface, dhOf, DH_EPS, elevBilinear, elevUnitM, landformRel, snapDh, waterMask, waterSurface, LAND_FLOOR, SHORE_E, SHORE_LAND, WATER_CEIL, WATER_EPS, type ElevField, type FieldGeom } from "./elev.ts";
+import { baseElev, baseMountainness, buildSurface, dhOf, DH_EPS, elevBilinear, elevUnitM, landformRel, snapChan, snapDh, waterMask, waterSurface, LAND_FLOOR, SHORE_E, SHORE_LAND, WATER_CEIL, WATER_EPS, type ElevField, type FieldGeom } from "./elev.ts";
 import { gnoise, makeRelief, mountainness, type ReliefSampler, RELIEF_CARVE_K, RELIEF_MESO_CELLS, RELIEF_GATE_HI, RELIEF_GATE_LO, RELIEF_LAMBDA_KM, RELIEF_M,
   RELIEF_ROUGH_HI, RELIEF_ROUGH_LO, RELIEF_STRIKE, RELIEF_W, RELIEF_E0, RELIEF_E1, RIDGED_MEAN, RIDGED_MEAN3, reliefSeedOf } from "./relief.ts";
 import { kmPerDegXY } from "./geo.ts";
@@ -115,6 +115,14 @@ export interface ErodeInput {
   /** 带中尺度的图上地貌涂改换掉地貌的格的起伏权重（粗格，core/elev.landformRel：−1＝没换）：嵌套解收尾的细节权重在这些格上改取它（细级侵蚀不读，靠 lfDelta 认涂改）。
       只在有换掉的格时挂、只在有它时进 erodeKey；窗口单必须按窗裁，窗里没有换掉的格就不带（不带＝那一块的键与输出照旧） */
   lfRel?: Float32Array;
+  /** 母图快照的图（hovGrid 里垫着 core/elev.snapDh）：粗格的山地度，按类型基底（core/elev.baseMountainness）。有它＝类型基面不扭不羽、
+      起伏取 amp × 它、雕体起伏只认 hovUser——照「基面 + 涂改」重算山地度，起伏与 snapDh 里扣掉的那份不同幅，起始场就不是快照。只在有它时进 erodeKey */
+  snapEnv?: Float32Array;
+  /** 快照图上用户自己的高程涂改（粗格；hovGrid 除掉快照那一层）：没涂过不挂。只在有它时进 erodeKey */
+  hovUser?: Float32Array;
+  /** 快照里河道的谷底格（粗格，抽象单位；Infinity＝不是谷底；core/elev.snapChan）：这些格是侵蚀的基准面、钉在谷底高程上——不钉，
+      粗级与细级把谷底重新刻乱，河又不在谷底、河面在宽度上也不平。只在有它时进 erodeKey */
+  chan?: Float32Array;
 }
 /** 粗级切割量（侵蚀后 − 侵蚀前，水域 0）与它的网格几何：只由参照细格定，同一份图的各档、各窗口共用 */
 export interface CoarseCarve { data: Float32Array; geo: FieldGeom }
@@ -259,6 +267,7 @@ export function erodeKey(inp: ErodeInput): string {
   if (inp.nest) for (const a of nestKeyParts(inp.nest)) mixA(a);   // 同理只在嵌套解的块单上追加
   if (inp.lfRel) mixA(new Uint32Array(inp.lfRel.buffer, inp.lfRel.byteOffset, inp.lfRel.length));   // 同理只在涂改换了地貌的中尺度单上追加
   if (!inp.nest && inp.hovGrid.some(v => v < -DH_EPS)) mixA(new Uint32Array([HOV_EALGO]));   // 同理只在带负高程涂改的细级侵蚀单上追加
+  for (const a of [inp.snapEnv, inp.hovUser, inp.chan]) if (a) mixA(new Uint32Array(a.buffer, a.byteOffset, a.length));   // 同理只在母图快照的单上追加
   return ERODE_VER + "-" + (a >>> 0).toString(36) + "-" + (b >>> 0).toString(36);
 }
 
@@ -291,14 +300,15 @@ export function erodeInput(meta: Meta | undefined, hov: HeightOverride[] | undef
   const { bb, step, cols, rows } = grid;
   /* 涂改先栅到粗格（几何走 stampRect，与 buildGridCells / buildElevField 的盖章同一份） */
   const hovGrid = new Float32Array(rows * cols), sd = snapDh(m, grid);
-  let hasHov = false;
+  let hasHov = false, hovU: Float32Array | null = null;
   if (sd) { hovGrid.set(sd); hasHov = true; }   // 母图快照垫底，用户的涂改叠在它上面
   for (const o of hov || []) {
     if (!activeAt(o, yearNow)) continue;
     const dh = dhOf(o, m); if (!dh) continue;
     const rc = stampRect(o, grid);
     if (!rc) continue;
-    for (let r = rc.r0; r <= rc.r1; r++) for (let c = rc.c0; c <= rc.c1; c++) hovGrid[r * cols + c] += dh;
+    if (sd && !hovU) hovU = new Float32Array(rows * cols);
+    for (let r = rc.r0; r <= rc.r1; r++) for (let c = rc.c0; c <= rc.c1; c++) { hovGrid[r * cols + c] += dh; if (hovU) hovU[r * cols + c] += dh; }
     hasHov = true;
   }
   if (amp <= 0 && !hasHov) return null;
@@ -315,8 +325,13 @@ export function erodeInput(meta: Meta | undefined, hov: HeightOverride[] | undef
   /* 中尺度图：只在地貌涂改换掉了地貌时挂增量（涂出来的闭合洼地靠它不被细级填洼填平）与起伏权重；没涂过的图两样都不挂，键与输出照旧 */
   const rel = menv ? landformRel(grid) : null;
   const lfd = (menv ? !!rel : cg && carveLam(cg.cstep * Math.sqrt(kmx * kmy)) > 0) ? landformDelta(m, grid) : null;
+  /* 母图快照：山地度按类型基底；河道跟着用户在那一格上的涂改走（涂高了河道也高，不在雕出来的山里留一道缝） */
+  const sc = sd ? snapChan(m, grid) : null;
+  let chan = sc;
+  if (sc && hovU) { chan = new Float32Array(sc.length); for (let i = 0; i < sc.length; i++) chan[i] = sc[i] + hovU[i]; }
   return { bb, step, cols, rows, elev0, water, wsurf, amp, seed: reliefSeedOf(m), sphere: m.worldModel !== "flat", kmx, kmy, hovGrid,
-    cap, axisMax: 8, acrit: ACRIT_CELLS, bandS: 1, unitM: elevUnitM(m), ...(menv ? { mesoEnv: menv } : {}), ...(bas ? { basin: bas } : {}), ...(lfd ? { lfDelta: lfd } : {}), ...(rel ? { lfRel: rel } : {}) };
+    cap, axisMax: 8, acrit: ACRIT_CELLS, bandS: 1, unitM: elevUnitM(m), ...(menv ? { mesoEnv: menv } : {}), ...(bas ? { basin: bas } : {}), ...(lfd ? { lfDelta: lfd } : {}), ...(rel ? { lfRel: rel } : {}),
+    ...(sd ? { snapEnv: baseMountainness(m, grid) } : {}), ...(hovU ? { hovUser: hovU } : {}), ...(chan ? { chan } : {}) };
 }
 
 /* 按 Grid 实例记忆（同一 Grid 只配一份 meta，同 core/elev 的派生场）：高程笔每笔复用 Grid＝不重算 */
@@ -651,11 +666,11 @@ function erodeSetup(inp: ErodeInput) {
       （含雕体）× meta.relief；雕体路＝往上雕的 dh 自带（与 meta.relief 解耦＝纯手雕图 relief=0 也有真形；往下涂的不给——
       涂低的平原按涂改幅度加山的起伏，读数就不在涂的高度上）。dstT 有则逐格记「类型路主导」（粗级物理扩散的门）。 */
   /** 类型基面（陆地那一支：域扭曲 + 帐篷羽化，不含雕痕与起伏）：子格海岸线按它与水面的等值线定（见 ErodeWindow.coast） */
-  const menv = inp.mesoEnv;
+  const menv = inp.mesoEnv, senv = inp.snapEnv, hovU = inp.hovUser;
   const lfd = inp.lfDelta;
-  /* dLf 有则把地貌涂改增量按与基面同一落点写进 dLf[i]（中尺度图不扭，直接取） */
-  const landBase: (lon: number, lat: number, dLf?: Float32Array | null, i?: number) => number = menv
-    ? (lon, lat, dLf, i) => { if (dLf) dLf[i!] = elevBilinear(lfd!, geo, lon, lat); return elevBilinear(elev0, geo, lon, lat); }   // 中尺度图：谷网就是基底，扭与羽都会把它挪开、磨钝
+  /* dLf 有则把地貌涂改增量按与基面同一落点写进 dLf[i]（中尺度图与快照图不扭，直接取） */
+  const landBase: (lon: number, lat: number, dLf?: Float32Array | null, i?: number) => number = menv || senv
+    ? (lon, lat, dLf, i) => { if (dLf) dLf[i!] = elevBilinear(lfd!, geo, lon, lat); return elevBilinear(elev0, geo, lon, lat); }   // 中尺度图：谷网就是基底，扭与羽都会把它挪开、磨钝；快照图：扭了基面与 snapDh 对不上
     : (lon, lat, dLf, i) => {
     const sl = lon + wA1 * gnoise(lon * fw1, lat * fw1, seed + 101) + wA2 * gnoise(lon * fw2, lat * fw2, seed + 303);
     const sa = lat + wA1 * gnoise(lon * fw1 + 53.7, lat * fw1 + 17.3, seed + 202) + wA2 * gnoise(lon * fw2 + 11.9, lat * fw2 + 41.2, seed + 404);
@@ -671,7 +686,8 @@ function erodeSetup(inp: ErodeInput) {
     if (dstHb) dstHb[i] = isWater ? 0 : hb;   // 水格侵蚀时站在判据线上，不带涂改
     let e = b + hb;
     if (!isWater) {
-      const mT = amp > 0 ? amp * (menv ? elevBilinear(menv, geo, lon, lat) : mountainness(e)) : 0, mC = hb < -DH_EPS ? 0 : Math.min(1, Math.abs(hb) * RELIEF_CARVE_K), m = Math.max(mT, mC);
+      const env = menv || senv, hc = senv ? (hovU ? elevBilinear(hovU, geo, lon, lat) : 0) : hb;   // 快照图：快照那一层不是雕体，只有用户自己涂的才算
+      const mT = amp > 0 ? amp * (env ? elevBilinear(env, geo, lon, lat) : mountainness(e)) : 0, mC = hc < -DH_EPS ? 0 : Math.min(1, Math.abs(hc) * RELIEF_CARVE_K), m = Math.max(mT, mC);
       if (m > 0) e += relief(lon, lat, m) * reliefU;
       if (dstT) dstT[i] = amp > 0 && mT >= mC ? 1 : 0;
     }
@@ -713,6 +729,22 @@ function carveOf(inp: ErodeInput, S: ReturnType<typeof erodeSetup>): CoarseCarve
       if (wc[i]) hc[i] = wsurf[pr * cols + pc] + SHORE_LAND;   // 基准面＝渲染端的水陆判据线；切割量在水格恒 0
     }
   }
+  /* 快照里的河道：罩着谷底格的粗级格也是基准面，钉在那几格里最低的谷底上（切割量在这些格恒 0） */
+  let levC = wc;
+  if (inp.chan) {
+    const ch = inp.chan, q = cstep / step;
+    levC = Uint8Array.from(wc);
+    for (let r = 0; r < CR; r++) {
+      const y0 = Math.max(0, Math.floor(r * q + 1e-9)), y1 = Math.min(rows - 1, Math.ceil((r + 1) * q - 1e-9) - 1);
+      for (let c = 0; c < CC; c++) {
+        const i = r * CC + c, x0 = Math.max(0, Math.floor(c * q + 1e-9)), x1 = Math.min(cols - 1, Math.ceil((c + 1) * q - 1e-9) - 1);
+        if (wc[i]) continue;
+        let lo = Infinity;
+        for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (ch[y * cols + x] < lo) lo = ch[y * cols + x];
+        if (lo < Infinity) { levC[i] = 1; hc[i] = lo; }
+      }
+    }
+  }
   h0.set(hc);
   const cKm = cstep * Math.sqrt(kmx * kmy), dPhys = 4 * COARSE_D_KM2 / (cKm * cKm);
   let dcell: Float64Array | null = null;
@@ -722,7 +754,7 @@ function carveOf(inp: ErodeInput, S: ReturnType<typeof erodeSetup>): CoarseCarve
   }
   let keep: Uint8Array | null = null, ref: Float32Array | null = null;
   if (hbc || lfc) {
-    keep = carvedBasins(bc, hbc, lfc, wc, CC, CR, inp.unitM);
+    keep = carvedBasins(bc, hbc, lfc, levC, CC, CR, inp.unitM);
     /* 涂改（高程涂改＋地貌涂改的基面增量）作参照面、抵掉 λ 份扩散：否则窄雕刻与地貌笔堆的山中心剩一半。
        谷网的数值低通仍按格——改按物理值在细粗格上刻出沿格轴的直谷、在地类台阶边刻出粗格间距的珠串 */
     const lam = dcell ? 0 : carveLam(cKm);
@@ -732,7 +764,7 @@ function carveOf(inp: ErodeInput, S: ReturnType<typeof erodeSetup>): CoarseCarve
       for (let i = 0; i < nc; i++) ref[i] *= lam;
     }
   }
-  streamPower({ h: hc, wat: wc, FC: CC, FR: CR, fstep: cstep, kmx, kmy, acritKm2, dcell, keep, ...(ref ? { ref } : {}) }, COARSE_ITERS, COARSE_DIFF, 0, true);
+  streamPower({ h: hc, wat: levC, FC: CC, FR: CR, fstep: cstep, kmx, kmy, acritKm2, dcell, keep, ...(ref ? { ref } : {}) }, COARSE_ITERS, COARSE_DIFF, 0, true);
   for (let i = 0; i < nc; i++) hc[i] -= h0[i];
   return { data: hc, geo: { bb, step: cstep, cols: CC, rows: CR } };
 }
@@ -811,6 +843,20 @@ export function erodeField(inp: ErodeInput): ElevField {
       }
     }
   }
+  /* 快照里的河道：谷底格里的陆地细格是基准面，钉在谷底高程上 */
+  let pin: Uint8Array | null = null;
+  if (inp.chan) {
+    const ch = inp.chan;
+    for (let r = 0; r < FR; r++) {
+      const pr = Math.min(rows - 1, (r / sx) | 0);
+      for (let c = 0; c < FC; c++) {
+        const i = r * FC + c, v = ch[pr * cols + Math.min(cols - 1, (c / sx) | 0)];
+        if (!(v < Infinity) || wat[i]) continue;
+        if (!pin) { pin = new Uint8Array(n); if (lev === wat) lev = Uint8Array.from(wat); }
+        pin[i] = 1; lev[i] = 1; h[i] = v;
+      }
+    }
+  }
   const keep = hbf || lff ? carvedBasins(base, hbf, lff, lev, FC, FR, inp.unitM) : null;
   streamPower({ h, wat: lev, FC, FR, fstep, kmx, kmy, acritKm2, keep, ...(inp.mesoEnv ? { ref: base } : {}) }, ITERS, DIFF, POST_DIFF, false);
   for (let i = 0; i < n; i++) if (wat[i]) h[i] = bed[i];
@@ -828,7 +874,7 @@ export function erodeField(inp: ErodeInput): ElevField {
       const lat = bb.latMin + (r + 0.5) * fstep;
       for (let c = 0; c < FC; c++) {
         const i = r * FC + c;
-        if (wat[i]) continue;
+        if (wat[i] || (pin && pin[i])) continue;   // 钉住的谷底格不加细节：加了谷底线就不再只降不升
         const gx = (h2[i + (c < FC - 1 ? 1 : 0)] - h2[i - (c > 0 ? 1 : 0)]) * 0.5;
         const gy = (h2[(r < FR - 1 ? r + 1 : r) * FC + c] - h2[(r > 0 ? r - 1 : r) * FC + c]) * 0.5;
         /* 坡度键 ×bandS：gx/gy 是「每细格的高差」，精修档的格更小＝同一面真坡读出来的键更小；

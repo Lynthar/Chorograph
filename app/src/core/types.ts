@@ -236,8 +236,16 @@ export interface Unit extends Timed {
  * - names / runs：类别表（复合地类串）与行程 [类号, 长度, …]，行主序连续
  * - sea：names 里代表海的那个水类的下标（−1＝没有海）；别的水类是湖
  * - hstep / hcols / hrows / h：基底高程样点的间距（度）、行列数与 base64 的 Float32LE（米）；样点在格心、原点同 bb，水域上的样点存水面
+ * - riv：带过来的河在这份底稿上的河道（见 SnapRiv）；没有河＝缺键
  */
-export interface TerrainSnap { bb: BBox; step: number; cols: number; rows: number; names: string[]; sea: number; runs: number[]; hstep: number; hcols: number; hrows: number; h: string }
+export interface TerrainSnap { bb: BBox; step: number; cols: number; rows: number; names: string[]; sea: number; runs: number[]; hstep: number; hcols: number; hrows: number; h: string; riv?: SnapRiv }
+/**
+ * 快照里的河道：展开时沿它刻出河谷，侵蚀把它压过的格当基准面。
+ * - n：各条河道的顶点数（自上游向下游）
+ * - d：全部顶点连排的 base64 Float32LE，每点 [x, y, 谷底高程 m, 谷底半宽 m]；x / y 自 bb 西南角起、以 step 为单位
+ * - cellM：快照一格的边长（米）；slope：谷坡（米/米）
+ */
+export interface SnapRiv { n: number[]; d: string; cellM: number; slope: number }
 
 export interface World {
   meta: Meta;

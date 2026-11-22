@@ -12,13 +12,14 @@
    只是出生点不再产出球面。尺寸红线「直径或对角线 ≤200km」按两者都不得超读＝方图边长 ≤140km
    （对角线 198km），140 同时是工程甜点：1400×1400=196 万格恰保住全域 4K 精修 ≥2×。 */
 import { kmPerDeg, lonCos } from "./geo.ts";
-import { segIntersectsRect } from "./geometry.ts";
+import { rdp, segIntersectsRect } from "./geometry.ts";
 import { climateAt } from "./climzone.ts";
 import { autoGridN, buildGridCells, gridGeom, type Grid } from "./grid.ts";
 import { terrainProps } from "./constants.ts";
-import { elevUnitM, waterMask, type ElevField } from "./elev.ts";
+import { buildSurface, elevUnitM, waterMask, type ElevField } from "./elev.ts";
 import { COAST_MAX_M, MARSH_MAX_M, gen2Macro, gen2Params, isGen2, treeOf, uplandOf, type Gen2MesoField } from "./gen2.ts";
-import { packSnap } from "./snap.ts";
+import { packRiv, packSnap, snapField } from "./snap.ts";
+import { routeRivers } from "./rivroute.ts";
 import { activeAt, ownerAt, paintLayersAt } from "./time.ts";
 import { paintStep, resamplePaintRuns } from "./territory.ts";
 import { calOf, fmtYear, yearSpanT } from "./calendar.ts";
@@ -26,7 +27,7 @@ import { erodeMode, upscaleOf, type ErodeInput, type ErodeMode } from "./erode.t
 import { nestWindow, tileAcrit } from "./tiles.ts";
 import type { NestSrc } from "./nested.ts";
 import { reliefSeedOf } from "./relief.ts";
-import type { BaseOverrides, BBox, CalendarCfg, GenStyle, HeightOverride, Meta, PaintLayer, TerrainMode, TerrainOverride, TerrainSnap, World, WorldNode } from "./types.ts";
+import type { BaseOverrides, BBox, CalendarCfg, Edge, GenStyle, HeightOverride, Meta, PaintLayer, TerrainMode, TerrainOverride, TerrainSnap, World, WorldNode } from "./types.ts";
 
 const clone = <T>(o: T): T => JSON.parse(JSON.stringify(o));
 
@@ -250,6 +251,39 @@ function bakeSnap(m: Meta, S: SnapSource, meta: Meta, invLon: (lon: number) => n
   return packSnap(bb, step, cols, rows, names, SEA, cls, hstep, hcols, hrows, hm);
 }
 
+/** 重走出来的河线抽稀的容差（格）：离弦不到它的顶点不要——河道本身一格一个顶点地存在快照里，这里只管画的那条线 */
+const SNAP_RIVER_SIMPLIFY_CELLS = 0.2;
+/**
+ * 把带过来的河在快照基底上重走（core/rivroute）：河的折线换成重走出来的，河道存进快照。没有可走的河＝null。
+ * 一条河在图幅里断成几段的，每段各成一条；不再带曲流强度（河已经沿着谷底走，再合成弯道就出了河谷）。
+ * @param s0 还没有河道的快照  @param edges 子图的连线（坐标已是子图的）
+ */
+function snapRivers(meta: Meta, s0: TerrainSnap, edges: Edge[]): { snap: TerrainSnap; edges: Edge[] } | null {
+  const idx: number[] = [];
+  edges.forEach((e, k) => { if (e.type === "river" && Array.isArray(e.pts) && e.pts.length >= 2) idx.push(k); });
+  const cg = gridGeom(meta), sf = idx.length ? snapField(s0, cg) : null;
+  if (!sf) return null;
+  const g = buildGridCells(meta, [], 0, undefined, sf), S = buildSurface(meta, [], g, 0), wat = waterMask(g), U = elevUnitM(meta), z = new Float32Array(cg.cols * cg.rows);
+  for (let i = 0; i < z.length; i++) z[i] = wat[i] ? S.wsurf[i] * U : sf.m[i];
+  const { lonMin, latMin } = cg.bb, step = cg.step, cellKm = step * kmPerDeg(meta);
+  const routed = routeRivers(cg.cols, cg.rows, cellKm, z, wat, idx.map(k => ({
+    pts: edges[k].pts!.map(p => [(p[0] - lonMin) / step, (p[1] - latMin) / step] as [number, number]), ws: edges[k].ws, widthM: +(edges[k].widthM as number) || 0 })));
+  if (!routed.length) return null;
+  const out = edges.slice(), used = new Map<number, number>();
+  for (const r of routed) {
+    const k = idx[r.src], e0 = edges[k], nth = used.get(k) || 0, nv = r.V.length >> 2;
+    used.set(k, nth + 1);
+    const P: [number, number][] = [];
+    for (let q = 0; q < nv; q++) P.push([r.V[q * 4], r.V[q * 4 + 1]]);
+    const at = new Map(P.map((p, q) => [p, q])), kept = rdp(P, SNAP_RIVER_SIMPLIFY_CELLS);
+    const e: Edge = { ...clone(e0), pts: kept.map(p => [+(lonMin + p[0] * step).toFixed(5), +(latMin + p[1] * step).toFixed(5)]) };
+    delete e.mz;
+    if (e0.ws) e.ws = kept.map(p => Math.max(1, Math.round(r.w[at.get(p)!]))); else delete e.ws;
+    if (nth) out.push(e); else out[k] = e;
+  }
+  return { snap: { ...s0, riv: packRiv(routed.map(r => r.V), cellKm * 1000) }, edges: out };
+}
+
 /** 母图快照的嵌套解倍率：固定，不跟本机内存走（母图放大到底时屏上的块，内存够的机器上也是这一档） */
 export const SNAP_SX = 8;
 /**
@@ -414,7 +448,11 @@ export function createTacticalWorld(src: World, ev: WorldNode, dia: number, opts
 
   const out: World = { meta, factions, nodes, edges, decor, terrainOverrides, units: [] };
   if (heightOverrides.length) out.heightOverrides = heightOverrides;
-  if (sn) out.terrainSnap = bakeSnap(m, sn, meta, invLon);
+  if (sn) {
+    const s0 = bakeSnap(m, sn, meta, invLon), rr = snapRivers(meta, s0, edges);
+    out.terrainSnap = rr ? rr.snap : s0;
+    if (rr) out.edges = rr.edges;
+  }
   else if (m.terrain === "snapshot" && src.terrainSnap) out.terrainSnap = src.terrainSnap;   // 母图自己就是快照图：底稿按经纬取，同一份接着用
   /* 手动档的子图继承母图「哪些涂改收进了侵蚀」：自动档母图＝全收；手动档母图＝它记的那份照样烘一遍（没记就不带，子图照缺键读）。
      不带过来，母图上还没侵蚀的手画山在子图上被刻出谷网。画抬升不随图（战术图不读它） */

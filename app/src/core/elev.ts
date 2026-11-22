@@ -737,6 +737,36 @@ export function snapDh(meta: Meta | undefined, grid: Grid): Float32Array | null 
   snapMemo.set(grid, out);
   return out;
 }
+const chanMemo = new WeakMap<Grid, Float32Array | null>(), envMemo = new WeakMap<Grid, Float32Array>();
+/**
+ * 快照里的河道在这张网格上的谷底格高程（抽象单位；不是谷底的格是 Infinity；按 Grid 记忆，一格都没有＝null）。
+ * 只给 snapDh 给了增量的格：地貌被涂改换掉的格回到类型高度，那里不再有谷底。
+ */
+export function snapChan(meta: Meta | undefined, grid: Grid): Float32Array | null {
+  const sn = grid.snap, dh = sn && sn.chan ? snapDh(meta, grid) : null;
+  if (!sn || !sn.chan || !dh) return null;
+  const hit = chanMemo.get(grid);
+  if (hit !== undefined) return hit;
+  const { cols, rows, cells } = grid, water = waterMask(grid), U = elevUnitM(meta || {});
+  let out: Float32Array | null = null;
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    const i = r * cols + c;
+    if (!(sn.chan[i] < Infinity) || !sn.has[i] || water[i] || (cells[r][c] !== sn.cells[r][c] && terrainProps(cells[r][c]).lf !== terrainProps(sn.cells[r][c]).lf)) continue;
+    (out ||= new Float32Array(cols * rows).fill(Infinity))[i] = sn.chan[i] / U;
+  }
+  chanMemo.set(grid, out);
+  return out;
+}
+/** 逐格的山地度，按类型基底（按 Grid 记忆）：粗格场给起伏、snapDh 扣起伏都按它，快照图的侵蚀也得用同一份 */
+export function baseMountainness(meta: Meta | undefined, grid: Grid): Float32Array {
+  let out = envMemo.get(grid);
+  if (out) return out;
+  const base = baseElev(meta, grid);
+  out = new Float32Array(base.length);
+  for (let i = 0; i < out.length; i++) out[i] = mountainness(base[i]);
+  envMemo.set(grid, out);
+  return out;
+}
 /** 基底 + 起伏（涂改之前的场，按 Grid 记忆）；relief=0 ＝ 基底逐位拷贝 */
 function reliefField(m: Meta, grid: Grid): Float32Array {
   const hit = reliefMemo.get(grid);

@@ -1,7 +1,7 @@
-/* 母图快照（World.terrainSnap）：从战略图生成的战术图带着的地形底稿——类别栅格（行程编码）与基底高程样点（Float32 米）。
+/* 母图快照（World.terrainSnap）：从战略图生成的战术图带着的地形底稿——类别栅格（行程编码）、基底高程样点（Float32 米）与河道。
    这里管存档形态与网格分辨率的展开；写端在 core/tactical，读端在 core/grid（底稿地类）与 core/elev（高程）。 */
 import { canonComposite, terrainProps } from "./constants.ts";
-import type { BBox, TerrainSnap } from "./types.ts";
+import type { BBox, SnapRiv, TerrainSnap } from "./types.ts";
 
 /** 栅格边长上限（格）：与地形网格的 2048 轴封顶同值，再大的是坏档 */
 export const SNAP_MAX_DIM = 2048;
@@ -9,6 +9,12 @@ export const SNAP_MAX_DIM = 2048;
 const SNAP_MAX_NAMES = 256;
 /** 挨着水的陆格钳到水面之上的范围（格）与每远一格抬高的量（米） */
 const SHORE_CLAMP_CELLS = 3, SHORE_CLAMP_M = 2;
+/** 谷坡（米/米）：河谷在谷底之外按它回到原地面。存进快照，改它只影响之后生成的图 */
+export const SNAP_VALLEY_SLOPE = 0.15;
+/** 刻谷最远够到离河道多少米（比它深的谷只修到这么远）与对应的格数封顶 */
+const SNAP_VALLEY_REACH_M = 3000, SNAP_DISC_MAX = 256;
+/** 河道的条数与顶点总数上限：超了是坏档 */
+const SNAP_RIV_MAX_N = 4096, SNAP_RIV_MAX_PTS = 400_000;
 
 /**
  * 快照在一张地形网格上的展开。数组都是共享只读的，按 (快照对象, 网格几何) 记忆。
@@ -16,13 +22,22 @@ const SHORE_CLAMP_CELLS = 3, SHORE_CLAMP_M = 2;
  * - has：这一格在快照范围内（1）
  * - m：陆格的基底高程（米）；水格与范围外的格不用
  * - sea：这一格是海（1）——战术图切到一半的湖靠它不被当成海
+ * - chan：谷底格（离河道不到谷底半宽的陆格）的高程（米），别的格是 Infinity；没有河道＝null。这些格的 m 就是它
  */
-export interface SnapField { cols: number; rows: number; cells: string[][]; has: Uint8Array; m: Float32Array; sea: Uint8Array }
+export interface SnapField { cols: number; rows: number; cells: string[][]; has: Uint8Array; m: Float32Array; sea: Uint8Array; chan: Float32Array | null }
 
 const b64ToBytes = (s: string): Uint8Array => { const bin = atob(s), o = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) o[i] = bin.charCodeAt(i); return o; };
 const bytesToB64 = (a: Uint8Array): string => { let s = ""; for (let i = 0; i < a.length; i += 0x8000) s += String.fromCharCode(...a.subarray(i, i + 0x8000)); return btoa(s); };
 const dimOk = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= SNAP_MAX_DIM;
 const posOk = (v: unknown): v is number => typeof v === "number" && isFinite(v) && v > 0;
+const rivOk = (v: unknown): v is SnapRiv => {
+  if (!v || typeof v !== "object") return false;
+  const t = v as Record<string, unknown>;
+  if (!Array.isArray(t.n) || t.n.length > SNAP_RIV_MAX_N || !posOk(t.cellM) || !posOk(t.slope) || typeof t.d !== "string") return false;
+  let tot = 0;
+  for (const k of t.n) { if (!Number.isInteger(k) || k < 2) return false; tot += k; }
+  return tot <= SNAP_RIV_MAX_PTS && t.d.length === 4 * Math.ceil(tot * 16 / 3);
+};
 
 /** 存档里的快照能不能用：形状、尺寸上限、行程总长与样点字节数都对得上才算。坏的一律当没有 */
 export function snapOk(s: unknown): s is TerrainSnap {
@@ -40,6 +55,7 @@ export function snapOk(s: unknown): s is TerrainSnap {
     n += len;
   }
   if (n !== t.cols * t.rows) return false;
+  if (t.riv != null && !rivOk(t.riv)) return false;
   return typeof t.h === "string" && t.h.length === 4 * Math.ceil(t.hcols * t.hrows * 4 / 3);
 }
 
@@ -57,6 +73,139 @@ export function packSnap(bb: BBox, step: number, cols: number, rows: number, nam
   return { bb: { ...bb }, step, cols, rows, names: names.slice(), sea, runs, hstep, hcols, hrows, h: bytesToB64(b) };
 }
 
+/**
+ * 打包河道（TerrainSnap.riv）。
+ * @param chans 每条一个数组，逐顶点 [x, y, 谷底高程 m, 谷底半宽 m]，自上游向下游；x / y 是快照的格坐标
+ * @param cellM 快照一格的边长（米）
+ */
+export function packRiv(chans: Float32Array[], cellM: number): SnapRiv {
+  const tot = chans.reduce((a, c) => a + c.length, 0), b = new Uint8Array(tot * 4), dv = new DataView(b.buffer);
+  let o = 0;
+  for (const c of chans) for (let i = 0; i < c.length; i++, o += 4) dv.setFloat32(o, c[i], true);
+  return { n: chans.map(c => c.length >> 2), d: bytesToB64(b), cellM, slope: SNAP_VALLEY_SLOPE };
+}
+/** 解出各条河道的顶点；带非数或离谱值的那一条整条不要 */
+function unpackRiv(v: SnapRiv): Float32Array[] {
+  const b = b64ToBytes(v.d), dv = new DataView(b.buffer, b.byteOffset, b.byteLength), out: Float32Array[] = [];
+  let o = 0;
+  for (const k of v.n) {
+    const a = new Float32Array(k * 4);
+    let ok = true;
+    for (let i = 0; i < a.length; i++, o += 4) { a[i] = dv.getFloat32(o, true); if (!(a[i] > -1e6 && a[i] < 1e6)) ok = false; }
+    if (ok) out.push(a);
+  }
+  return out;
+}
+
+/**
+ * 岸格的下限：八邻有水的陆格不低于它挨着的那片水的岸格里最低的一格（别的格是 −Infinity；没有水＝null）。
+ * 刻谷过了这条线，湖的最低岸格就被刻低，湖面跟着往下掉。
+ * @param m 陆格的高程（米）  @param wat 1＝水格
+ */
+export function rimFloor(m: Float32Array, wat: Uint8Array, cols: number, rows: number): Float32Array | null {
+  const n = cols * rows, lab = new Int32Array(n).fill(-1), st: number[] = [];
+  let nb = 0;
+  for (let s0 = 0; s0 < n; s0++) {
+    if (!wat[s0] || lab[s0] >= 0) continue;
+    lab[s0] = nb; st.push(s0);
+    while (st.length) {
+      const i = st.pop()!, r = (i / cols) | 0, c = i - r * cols;
+      for (let k = 0; k < 4; k++) {
+        const j = k === 0 ? (c > 0 ? i - 1 : -1) : k === 1 ? (c < cols - 1 ? i + 1 : -1) : k === 2 ? (r > 0 ? i - cols : -1) : (r < rows - 1 ? i + cols : -1);
+        if (j >= 0 && wat[j] && lab[j] < 0) { lab[j] = nb; st.push(j); }
+      }
+    }
+    nb++;
+  }
+  if (!nb) return null;
+  const lo = new Float32Array(nb).fill(Infinity), out = new Float32Array(n).fill(-Infinity);
+  const around = (i: number, fn: (b: number) => void): void => {
+    const r = (i / cols) | 0, c = i - r * cols;
+    for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+      const y = r + dr, x = c + dc;
+      if ((dr || dc) && y >= 0 && x >= 0 && y < rows && x < cols && lab[y * cols + x] >= 0) fn(lab[y * cols + x]);
+    }
+  };
+  for (let i = 0; i < n; i++) if (!wat[i]) around(i, b => { if (m[i] < lo[b]) lo[b] = m[i]; });
+  for (let i = 0; i < n; i++) if (!wat[i]) around(i, b => { if (lo[b] > out[i]) out[i] = lo[b]; });
+  return out;
+}
+
+/** 河道压过的格（自上游向下游，相邻两格不重复）与每格所在线段的终点顶点号；图幅外的不算 */
+export function chanCells(V: Float32Array, cols: number, rows: number): { i: number[]; k: number[] } {
+  const ci: number[] = [], ck: number[] = [];
+  const put = (x: number, y: number, k: number): void => {
+    const c = Math.floor(x), r = Math.floor(y);
+    if (c < 0 || r < 0 || c >= cols || r >= rows) return;
+    const i = r * cols + c;
+    if (ci.length && ci[ci.length - 1] === i) return;
+    ci.push(i); ck.push(k);
+  };
+  put(V[0], V[1], 0);
+  for (let k = 1; k < V.length >> 2; k++) {
+    const ax = V[k * 4 - 4], ay = V[k * 4 - 3], dx = V[k * 4] - ax, dy = V[k * 4 + 1] - ay, m = Math.max(1, Math.ceil(Math.sqrt(dx * dx + dy * dy) * 2));
+    for (let t = 1; t <= m; t++) put(ax + dx * t / m, ay + dy * t / m, k);
+  }
+  return { i: ci, k: ck };
+}
+
+const discMemo = new Map<number, { dx: Int16Array; dy: Int16Array; d: Float32Array }>();
+/** 半径 R 格的圆盘里各格的偏移与距离（格），由近到远 */
+function disc(R: number): { dx: Int16Array; dy: Int16Array; d: Float32Array } {
+  let t = discMemo.get(R);
+  if (t) return t;
+  const a: [number, number, number][] = [];
+  for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) { const q = dx * dx + dy * dy; if (q <= R * R) a.push([q, dy, dx]); }
+  a.sort((p, q) => p[0] - q[0] || p[1] - q[1] || p[2] - q[2]);
+  t = { dx: Int16Array.from(a, v => v[2]), dy: Int16Array.from(a, v => v[1]), d: Float32Array.from(a, v => Math.sqrt(v[0])) };
+  discMemo.set(R, t);
+  return t;
+}
+
+/**
+ * 沿一条河道刻谷，原地改 m。河道压过的格取谷底高程；离河道不到谷底半宽的格是谷底，取最近那个河道格的谷底高程（只降不升）；
+ * 再往外按谷坡回到原地面（只降不升）。几条河道要按同一个次序逐条调，chan 与 near 在它们之间共用。
+ * @param V 顶点 [x, y, 谷底高程 m, 谷底半宽 m]，x / y 是这张网格的格坐标；河道压过的格取所在线段终点顶点的谷底高程
+ * @param skip 1＝不动的格（水格、快照范围外）
+ * @param rim 岸格的下限（rimFloor）：谷底与谷坡都不低于它
+ * @param chan 谷底格的高程写进它（Infinity＝不是谷底）；调完之后这些格的 m 就是它
+ * @param near 各格到最近河道格的距离（格；初值 Infinity）
+ * @param zmax 陆格的最高高程：谷坡升过它就不必再往外找
+ */
+export function carveChannel(m: Float32Array, cols: number, rows: number, cellM: number, slope: number, V: Float32Array, skip: Uint8Array,
+  rim: Float32Array | null, chan: Float32Array, near: Float32Array, zmax: number): void {
+  if (V.length < 8) return;
+  const cs = chanCells(V, cols, rows), R = Math.max(1, Math.min(SNAP_DISC_MAX, Math.ceil(SNAP_VALLEY_REACH_M / cellM))), D = disc(R), nd = D.d.length;
+  /* 一个河道格周围的格：fn(格号, 距离)，由近到远，到 lim 格为止 */
+  const around = (i: number, lim: number, fn: (j: number, d: number) => void): void => {
+    const r0 = (i / cols) | 0, c0 = i - r0 * cols;
+    for (let o = 0; o < nd && D.d[o] <= lim; o++) {
+      const x = c0 + D.dx[o], y = r0 + D.dy[o];
+      if (x >= 0 && y >= 0 && x < cols && y < rows && !skip[y * cols + x]) fn(y * cols + x, D.d[o]);
+    }
+  };
+  const zOf = (q: number): number => { const z = V[cs.k[q] * 4 + 2], i = cs.i[q]; return rim && z < rim[i] ? rim[i] : z; };
+  for (let q = 0; q < cs.i.length; q++) if (!skip[cs.i[q]]) {   // 谷底格归最近的河道格（一样近取低的）
+    const z = zOf(q);
+    around(cs.i[q], V[cs.k[q] * 4 + 3] / cellM, (j, d) => {
+      const t = rim && z < rim[j] ? rim[j] : z;
+      if (d < near[j] || (d === near[j] && t < chan[j])) { near[j] = d; chan[j] = t; }
+    });
+  }
+  for (let q = 0; q < cs.i.length; q++) if (!skip[cs.i[q]]) {   // 谷坡：只落在不是谷底的格上
+    const z = zOf(q), hw = V[cs.k[q] * 4 + 3];
+    around(cs.i[q], (hw + (zmax - z) / slope) / cellM, (j, d) => {
+      if (near[j] < Infinity) return;
+      let t = z + slope * (d * cellM - hw);
+      if (rim && t < rim[j]) t = rim[j];
+      if (t < m[j]) m[j] = t;
+    });
+  }
+  for (let q = 0; q < cs.i.length; q++) if (!skip[cs.i[q]]) around(cs.i[q], V[cs.k[q] * 4 + 3] / cellM, (j, d) => {   // 谷底只降不升；河道格本身就是谷底线
+    if (d === 0 || chan[j] < m[j]) m[j] = chan[j]; else chan[j] = m[j];
+  });
+}
+
 const cr = (p0: number, p1: number, p2: number, p3: number, t: number): number =>
   0.5 * (2 * p1 + (p2 - p0) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t + (3 * p1 - p0 - 3 * p2 + p3) * t * t * t);
 
@@ -64,7 +213,7 @@ const memo = new WeakMap<TerrainSnap, { key: string; f: SnapField }>();
 /**
  * 把快照展开到一张地形网格上。坏档与空缺都返回 null（调用方按没有快照处理）。
  * 高程按样点双三次取（出界沿用边缘样点）；离水 SHORE_CLAMP_CELLS 格之内的陆格钳到那片水面之上——
- * 样点比格粗，不钳的话岸边会有陆格低于水面，湖面跟着岸往下掉。
+ * 样点比格粗，不钳的话岸边会有陆格低于水面，湖面跟着岸往下掉。有河道的再沿河道刻谷（carveChannel）。
  */
 export function snapField(s: TerrainSnap | undefined | null, g: { bb: BBox; step: number; cols: number; rows: number }): SnapField | null {
   if (!s) return null;
@@ -119,7 +268,24 @@ export function snapField(s: TerrainSnap | undefined | null, g: { bb: BBox; step
     }
     front = next;
   }
-  const f: SnapField = { cols, rows, cells, has, m, sea };
+  let chan: Float32Array | null = null;
+  const V = s.riv ? unpackRiv(s.riv) : [];
+  if (V.length) {
+    const k = s.step / g.step, ox = (s.bb.lonMin - g.bb.lonMin) / g.step, oy = (s.bb.latMin - g.bb.latMin) / g.step, skip = new Uint8Array(n);
+    let zmax = -Infinity, any = false;
+    for (let i = 0; i < n; i++) { if (isW[i] || !has[i]) skip[i] = 1; else if (m[i] > zmax) zmax = m[i]; }
+    const rim = rimFloor(m, isW, cols, rows);
+    const near = new Float32Array(n).fill(Infinity);
+    chan = new Float32Array(n).fill(Infinity);
+    for (const v of V) {
+      const t = new Float32Array(v.length);
+      for (let j = 0; j < v.length; j += 4) { t[j] = ox + v[j] * k; t[j + 1] = oy + v[j + 1] * k; t[j + 2] = v[j + 2]; t[j + 3] = v[j + 3]; }
+      carveChannel(m, cols, rows, s.riv!.cellM / k, s.riv!.slope, t, skip, rim, chan, near, zmax);
+    }
+    for (let i = 0; i < n && !any; i++) if (chan[i] < Infinity) any = true;
+    if (!any) chan = null;
+  }
+  const f: SnapField = { cols, rows, cells, has, m, sea, chan };
   memo.set(s, { key, f });
   return f;
 }
