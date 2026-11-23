@@ -19,7 +19,7 @@ import { terrainProps } from "./constants.ts";
 import { buildSurface, elevUnitM, waterMask, type ElevField } from "./elev.ts";
 import { COAST_MAX_M, MARSH_MAX_M, gen2Macro, gen2Params, isGen2, treeOf, uplandOf, type Gen2MesoField } from "./gen2.ts";
 import { packRiv, packSnap, snapField } from "./snap.ts";
-import { routeRivers } from "./rivroute.ts";
+import { routeRivers, vnoise } from "./rivroute.ts";
 import { activeAt, ownerAt, paintLayersAt } from "./time.ts";
 import { paintStep, resamplePaintRuns } from "./territory.ts";
 import { calOf, fmtYear, yearSpanT } from "./calendar.ts";
@@ -79,7 +79,7 @@ export function blankTacticalWorld(s: BlankTacSpec, today: string): World {
     mapKind: "tactical", worldModel: "flat", kmPerDeg: kmdeg,
     terrain: s.terrain || "plain", battleYear: s.battleYear,
     tacSpan: yearSpanT(cs, s.battleYear),
-    view: { lon0: s.lon, lat0: lat, degPerPx0: Math.max(0.0004, (bbox.lonMax - bbox.lonMin) / 900) },
+    view: { lon0: s.lon, lat0: lat, degPerPx0: (bbox.lonMax - bbox.lonMin) / 900 },
     bbox, 版本: "0.6", 更新: today
   };
   if (s.calendar) meta.calendar = s.calendar;             // 历法创建时定死（改 kind 会重释一切已存日戳）
@@ -116,24 +116,14 @@ export interface SnapSource { field: ElevField; grid: Grid; wsurf: Float32Array;
 
 /** 快照的基底高程样点间距（子图格）：母图的嵌套解约 0.8 km 一个样点，四格一个不丢东西 */
 const SNAP_H_CELLS = 4;
-/* 岸线与地类边界的取样扭曲，[幅度, 波长, 种子]，单位是母图的格。母图一格只有一个水陆标志、一种生态：
-   照原样取，子图上的边界是压在半格线上的直线。岸线取温和的四档；地类边界细档给足，成犬牙交错的一带 */
+/* 取样扭曲 [幅度, 波长, 种子]，单位是母图的格。母图一格只有一个水陆标志、一种生态，照原样取，子图上的边界压在半格线上成直线：
+   岸线取温和的四档，地类边界细档给足。高程与岸线同取一份（warpS，以战场中心为零点，战役所在的那一点不挪）——
+   谷跟着弯，母图河网节点之间的直骨架不照样露在子图上，岸边的地面也对得上岸线 */
 const SNAP_SHORE_WARP = [[0.3, 3, 11], [0.15, 1.2, 12], [0.072, 0.5, 13], [0.036, 0.2, 14]] as const;
 const SNAP_CLASS_WARP = [[0.5, 3, 31], [0.35, 1.2, 32], [0.25, 0.5, 33], [0.18, 0.2, 34], [0.12, 0.08, 35]] as const;
 /** 水体的芯：没扭曲的位置上陆占比不到它。水＝从芯沿四邻穿过岸值为负的格能到的那些（扭曲甩出去的零星水斑不算） */
 const SNAP_CORE_LAND = 0.25;
 
-/* 值噪声（−1..1，整数哈希 + 三次平滑）：只给快照的取样扭曲用 */
-const hash2 = (x: number, y: number, s: number): number => {
-  let h = (Math.imul(x, 374761393) ^ Math.imul(y, 668265263) ^ Math.imul(s, 1274126177)) | 0;
-  h = Math.imul(h ^ (h >>> 13), 1103515245);
-  return ((h ^ (h >>> 16)) >>> 0) / 4294967295 * 2 - 1;
-};
-const vnoise = (x: number, y: number, s: number): number => {
-  const x0 = Math.floor(x), y0 = Math.floor(y), tx = x - x0, ty = y - y0, sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty);
-  const a = hash2(x0, y0, s), b = hash2(x0 + 1, y0, s), c = hash2(x0, y0 + 1, s), d = hash2(x0 + 1, y0 + 1, s);
-  return (a + (b - a) * sx) * (1 - sy) + (c + (d - c) * sx) * sy;
-};
 const catmull = (p0: number, p1: number, p2: number, p3: number, t: number): number =>
   0.5 * (2 * p1 + (p2 - p0) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t + (3 * p1 - p0 - 3 * p2 + p3) * t * t * t);
 
@@ -142,9 +132,10 @@ const catmull = (p0: number, p1: number, p2: number, p3: number, t: number): num
  * 地貌按细地形的高程与母图的起伏重判，生态取母图那一带权重最大的。
  * @param m 母图的 meta（v2）
  * @param meta 子图的 meta（网格已盖章）
- * @param invLon 子图平面经度 → 母图经度
+ * @param invLon 子图平面经度 → 母图经度；fwdLon 是它的逆
+ * @returns snap＝快照；shift＝母图上一点（子图坐标）在这份扭曲过的底稿上落在哪（子图坐标）——带过来的河先经它挪到位再重走
  */
-function bakeSnap(m: Meta, S: SnapSource, meta: Meta, invLon: (lon: number) => number): TerrainSnap {
+function bakeSnap(m: Meta, S: SnapSource, meta: Meta, invLon: (lon: number) => number, fwdLon: (lon: number) => number): { snap: TerrainSnap; shift: (lon: number, lat: number) => [number, number] } {
   const P = S.grid, F = S.field, pw = waterMask(P), U = elevUnitM(m), cg = gridGeom(meta), { cols, rows, step } = cg, n = cols * rows;
   const pc = (c: number): number => c < 0 ? 0 : c >= P.cols ? P.cols - 1 : c, pr = (r: number): number => r < 0 ? 0 : r >= P.rows ? P.rows - 1 : r;
   const fxOf = (lon: number): number => (invLon(lon) - P.bb.lonMin) / P.step - 0.5, fyOf = (lat: number): number => (lat - P.bb.latMin) / P.step - 0.5;
@@ -161,6 +152,8 @@ function bakeSnap(m: Meta, S: SnapSource, meta: Meta, invLon: (lon: number) => n
     for (const [a, L, sd] of W) { gx += a * vnoise(fx / L, fy / L, sd); gy += a * vnoise(fx / L, fy / L, sd + 50); }
     return [gx, gy];
   };
+  const f0x = fxOf((cg.bb.lonMin + cg.bb.lonMax) / 2), f0y = fyOf((cg.bb.latMin + cg.bb.latMax) / 2), w0 = warp(f0x, f0y, SNAP_SHORE_WARP);
+  const warpS = (fx: number, fy: number): [number, number] => { const g = warp(fx, fy, SNAP_SHORE_WARP); g[0] -= w0[0] - f0x; g[1] -= w0[1] - f0y; return g; };
   /* 四角的母图格号与双线性权重（写进共用的两个小数组） */
   const ks = new Int32Array(4), ws = new Float64Array(4);
   const corners = (fx: number, fy: number): void => {
@@ -184,13 +177,15 @@ function bakeSnap(m: Meta, S: SnapSource, meta: Meta, invLon: (lon: number) => n
     if (S.delta) { corners(fx, fy); e += S.delta[ks[0]] * ws[0] + S.delta[ks[1]] * ws[1] + S.delta[ks[2]] * ws[2] + S.delta[ks[3]] * ws[3]; }
     return e * U;
   };
+  /* 母图格坐标上的一点（已扭曲）的高程 */
+  const elevAt = (g: [number, number]): number => elevM(P.bb.lonMin + (g[0] + 0.5) * P.step, P.bb.latMin + (g[1] + 0.5) * P.step, g[0], g[1]);
   /* 第一趟：岸值为负的格是「可能是水」，记下它挨着的水面；陆占比够低的是水体的芯 */
   const cand = new Uint8Array(n), isW = new Uint8Array(n), wl = new Float32Array(n), stack: number[] = [];
   for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
     const i = r * cols + c, fx = fxOf(cg.bb.lonMin + (c + 0.5) * step), fy = fyOf(cg.bb.latMin + (r + 0.5) * step);
     const k0 = pr(Math.round(fy)) * P.cols + pc(Math.round(fx));
     if (!mixed(mixW, k0, true)) { if (pw[k0]) { cand[i] = isW[i] = 1; wl[i] = S.wsurf[k0]; stack.push(i); } continue; }
-    const [l0, v0] = shore(fx, fy), [gx, gy] = warp(fx, fy, SNAP_SHORE_WARP), [l1, v1] = shore(gx, gy);
+    const [l0, v0] = shore(fx, fy), [gx, gy] = warpS(fx, fy), [l1, v1] = shore(gx, gy);
     if (l1 < 0.5) { cand[i] = 1; wl[i] = v1 === v1 ? v1 : v0 === v0 ? v0 : 0; if (l0 < SNAP_CORE_LAND) { isW[i] = 1; stack.push(i); } }
   }
   while (stack.length) {
@@ -219,7 +214,7 @@ function bakeSnap(m: Meta, S: SnapSource, meta: Meta, invLon: (lon: number) => n
     for (let c = 0; c < cols; c++) {
       const i = r * cols + c;
       if (isW[i]) { cls[i] = wl[i] > 0 ? LAKE : SEA; continue; }
-      const lon = cg.bb.lonMin + (c + 0.5) * step, fx = fxOf(lon), e = elevM(invLon(lon), lat, fx, fy);
+      const lon = cg.bb.lonMin + (c + 0.5) * step, fx = fxOf(lon), e = elevAt(warpS(fx, fy));
       const k0 = pr(Math.round(fy)) * P.cols + pc(Math.round(fx));
       let rl = 0, lsum = 0, coast = 0; eco.clear();
       for (let pass = mixed(mixC, k0, false) ? 0 : 1; pass < 2 && !(lsum > 0); pass++) {   // 扭曲后的位置四角全是水时退回原位
@@ -245,10 +240,15 @@ function bakeSnap(m: Meta, S: SnapSource, meta: Meta, invLon: (lon: number) => n
   for (let r = 0; r < hrows; r++) for (let c = 0; c < hcols; c++) {
     const lon = cg.bb.lonMin + (c + 0.5) * hstep, lat = cg.bb.latMin + (r + 0.5) * hstep;
     const ci = Math.min(rows - 1, Math.floor((r + 0.5) * SNAP_H_CELLS)) * cols + Math.min(cols - 1, Math.floor((c + 0.5) * SNAP_H_CELLS));
-    hm[r * hcols + c] = isW[ci] ? wl[ci] * U : elevM(invLon(lon), lat, fxOf(lon), fyOf(lat));
+    hm[r * hcols + c] = isW[ci] ? wl[ci] * U : elevAt(warpS(fxOf(lon), fyOf(lat)));
   }
   const bb: BBox = { lonMin: cg.bb.lonMin, latMin: cg.bb.latMin, lonMax: cg.bb.lonMin + cols * step, latMax: cg.bb.latMin + rows * step };
-  return packSnap(bb, step, cols, rows, names, SEA, cls, hstep, hcols, hrows, hm);
+  /* 取样点 f 取的是母图的 f + w(f)，母图的一点 q 因此落在 q − w(q) 附近（扭曲比波长小一个量级，一阶就够） */
+  const shift = (lon: number, lat: number): [number, number] => {
+    const fx = fxOf(lon), fy = fyOf(lat), g = warpS(fx, fy);
+    return [fwdLon(P.bb.lonMin + (2 * fx - g[0] + 0.5) * P.step), P.bb.latMin + (2 * fy - g[1] + 0.5) * P.step];
+  };
+  return { snap: packSnap(bb, step, cols, rows, names, SEA, cls, hstep, hcols, hrows, hm), shift };
 }
 
 /** 重走出来的河线抽稀的容差（格）：离弦不到它的顶点不要——河道本身一格一个顶点地存在快照里，这里只管画的那条线 */
@@ -256,9 +256,9 @@ const SNAP_RIVER_SIMPLIFY_CELLS = 0.2;
 /**
  * 把带过来的河在快照基底上重走（core/rivroute）：河的折线换成重走出来的，河道存进快照。没有可走的河＝null。
  * 一条河在图幅里断成几段的，每段各成一条；不再带曲流强度（河已经沿着谷底走，再合成弯道就出了河谷）。
- * @param s0 还没有河道的快照  @param edges 子图的连线（坐标已是子图的）
+ * @param s0 还没有河道的快照  @param edges 子图的连线（坐标已是子图的）  @param shift 原折线上的点先经它挪到扭曲过的底稿上（bakeSnap 给的）
  */
-function snapRivers(meta: Meta, s0: TerrainSnap, edges: Edge[]): { snap: TerrainSnap; edges: Edge[] } | null {
+function snapRivers(meta: Meta, s0: TerrainSnap, edges: Edge[], shift: (lon: number, lat: number) => [number, number]): { snap: TerrainSnap; edges: Edge[] } | null {
   const idx: number[] = [];
   edges.forEach((e, k) => { if (e.type === "river" && Array.isArray(e.pts) && e.pts.length >= 2) idx.push(k); });
   const cg = gridGeom(meta), sf = idx.length ? snapField(s0, cg) : null;
@@ -267,7 +267,7 @@ function snapRivers(meta: Meta, s0: TerrainSnap, edges: Edge[]): { snap: Terrain
   for (let i = 0; i < z.length; i++) z[i] = wat[i] ? S.wsurf[i] * U : sf.m[i];
   const { lonMin, latMin } = cg.bb, step = cg.step, cellKm = step * kmPerDeg(meta);
   const routed = routeRivers(cg.cols, cg.rows, cellKm, z, wat, idx.map(k => ({
-    pts: edges[k].pts!.map(p => [(p[0] - lonMin) / step, (p[1] - latMin) / step] as [number, number]), ws: edges[k].ws, widthM: +(edges[k].widthM as number) || 0 })));
+    pts: edges[k].pts!.map(p => { const q = shift(p[0], p[1]); return [(q[0] - lonMin) / step, (q[1] - latMin) / step] as [number, number]; }), ws: edges[k].ws, widthM: +(edges[k].widthM as number) || 0 })));
   if (!routed.length) return null;
   const out = edges.slice(), used = new Map<number, number>();
   for (const r of routed) {
@@ -412,7 +412,7 @@ export function createTacticalWorld(src: World, ev: WorldNode, dia: number, opts
     terrain: sn ? "snapshot" : bake ? "plain" : (m.terrain || "sample"), battleYear: yr, calendar: cal,   // 物化后底稿即涂改快照,不再吃生成器
     tacSpan: yearSpanT(cs, yr),
     parent: { map: opts.parentMapId || undefined, mapName: m.名称 || "", event: ev.id, eventName: ev.名称 || "" },
-    view: { lon0: ev.lon, lat0: ev.lat, degPerPx0: Math.max(0.0004, (bbox.lonMax - bbox.lonMin) / 900) },
+    view: { lon0: ev.lon, lat0: ev.lat, degPerPx0: (bbox.lonMax - bbox.lonMin) / 900 },
     bbox, 版本: "0.6", 更新: opts.today || ""
   };
   if (m.relief != null) meta.relief = m.relief;           // 地势起伏与高程标定随图继承
@@ -449,7 +449,7 @@ export function createTacticalWorld(src: World, ev: WorldNode, dia: number, opts
   const out: World = { meta, factions, nodes, edges, decor, terrainOverrides, units: [] };
   if (heightOverrides.length) out.heightOverrides = heightOverrides;
   if (sn) {
-    const s0 = bakeSnap(m, sn, meta, invLon), rr = snapRivers(meta, s0, edges);
+    const bk = bakeSnap(m, sn, meta, invLon, lon => ev.lon + (lon - ev.lon) * cosc), s0: TerrainSnap = { ...bk.snap, v: 2 }, rr = snapRivers(meta, s0, edges, bk.shift);
     out.terrainSnap = rr ? rr.snap : s0;
     if (rr) out.edges = rr.edges;
   }

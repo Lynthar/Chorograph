@@ -13,7 +13,8 @@ import { activeAt } from "./time.ts";
 import { stampRect, type Grid } from "./grid.ts";
 import { gen2Fine, isGen2, type UpliftCells } from "./gen2.ts";
 import { scaleProfile } from "./scale.ts";
-import { ECO_ORDER, LANDFORM_ORDER, NO_WATER, SHORE_E, SHORE_LAND, WATER_EPS } from "./constants.ts";
+import { ECO_ORDER, LANDFORM, LANDFORM_ORDER, NO_WATER, SHORE_E, SHORE_LAND, WATER_EPS } from "./constants.ts";
+import { snapBase } from "./snap.ts";
 import type { BBox, HeightOverride, Meta, UpliftOverride } from "./types.ts";
 
 /* 起伏/涂改后的钳制：陆地不跌成海滩之下、水面不浮出海（类型才是真源，观感须与类型自洽）。
@@ -556,8 +557,32 @@ function baseFields(meta: Meta | undefined, grid: Grid): BaseFields {
   chamferMin(d, cols, rows, dxKm, dyKm, ddKm);                           // 水：到最近陆格的距离 km
   for (let i = 0; i < n; i++) if (water[i]) b[i] = Math.max(t[i], ws[i] - 0.35, ws[i] + SHORE_E - gSea * d[i]);
   else if (b[i] < ws[i]) b[i] = ws[i];                                   // 模糊后的陆地不许跌破身旁的水面（钳制参照系之约）
+  /* 第二版的母图快照：换掉地貌的格的类型基面按「周围都是平原」另算、不低于平原——快照里的地类只是画面，它们的类型高度不往涂上去的地貌里渗 */
+  const sw = snapSwap(grid);
+  if (sw) {
+    const alt = baseFields(m, { bb, step, cols, rows, cells: cells.map((row, r) => row.map((t, c) => (sw[r * cols + c] || water[r * cols + c] ? t : "plain"))) }).base;
+    for (let i = 0; i < n; i++) if (sw[i]) b[i] = Math.max(LANDFORM.plain.elev, alt[i]);
+  }
   const out = { base: b, wsurf: ws, bodies };
   baseMemo.set(grid, out);
+  return out;
+}
+const swapMemo = new WeakMap<Grid, Uint8Array | null>();
+/** 第二版快照图上地貌被涂改换掉的陆格（1；按 Grid 记忆，一格都没有、或不是第二版＝null） */
+function snapSwap(grid: Grid): Uint8Array | null {
+  const sn = grid.snap;
+  if (!sn || !sn.v2) return null;
+  const hit = swapMemo.get(grid);
+  if (hit !== undefined) return hit;
+  const { cols, rows, cells } = grid;
+  let out: Uint8Array | null = null;
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    const i = r * cols + c, a = cells[r][c], b = sn.cells[r][c];
+    if (!sn.has[i] || a === b) continue;
+    const lf = terrainProps(a).lf;
+    if (lf !== "water" && lf !== terrainProps(b).lf) (out ||= new Uint8Array(cols * rows))[i] = 1;
+  }
+  swapMemo.set(grid, out);
   return out;
 }
 const rimMemo = new WeakMap<Grid, Int32Array>();
@@ -611,16 +636,19 @@ export function buildSurface(meta: Meta | undefined, hov: HeightOverride[] | und
   const { base, wsurf: ws0, bodies } = baseFields(m, grid), water = waterMask(grid);
   const rel = reliefField(m, grid), f = rel.slice();   // 涂改逐笔叠在记忆的「基底+起伏」上
   const sd = snapDh(m, grid);
-  let stamped = false;
+  let stamped = false, pu: Float32Array | null = null;
   if (sd) { for (let i = 0; i < n; i++) f[i] += sd[i]; stamped = true; }   // 母图快照：垫在用户涂改之下的一层
   (hov || []).forEach(o => {
     if (!activeAt(o, yearNow)) return;
     const dh = dhOf(o, m); if (!dh) return;
     const rc = stampRect(o, grid);
     if (!rc) return;
-    for (let r = rc.r0; r <= rc.r1; r++) for (let c = rc.c0; c <= rc.c1; c++) f[r * cols + c] += dh;
+    if (sd && grid.snap!.ord && !pu) pu = new Float32Array(n);
+    for (let r = rc.r0; r <= rc.r1; r++) for (let c = rc.c0; c <= rc.c1; c++) { f[r * cols + c] += dh; if (pu) pu[r * cols + c] += dh; }
     stamped = true;
   });
+  const adj = pu ? floorPaint(m, grid, pu) : null;
+  if (adj) for (let i = 0; i < n; i++) f[i] += adj[i];
   if (!(amp > 0 || (hov && hov.length) || sd)) return { field: f, wsurf: ws0, low: null };   // 全关路径零改动
   const rim = stamped ? rimCells(grid) : null, dRim = rim ? new Float32Array(rim.length) : null;
   if (rim) for (let k = 0; k < rim.length; k++) dRim![k] = f[rim[k]] - rel[rim[k]];   // 岸格的涂改合计（钳之前取）
@@ -721,6 +749,8 @@ const snapMemo = new WeakMap<Grid, Float32Array | null>();
  * 母图快照折成的逐格高程增量（按 Grid 记忆；没有快照、或一格都用不上＝null）：快照范围内、地貌没被涂改换掉的陆格，
  * 增量＝快照的基底高程 − 这一格的「类型基底 + 起伏」。屏上的场与侵蚀输入都把它当成垫在用户涂改之下的一层高程涂改——
  * 地板、湖面跟岸、侵蚀对雕体的处理因此全走现有路径；用地貌笔把地貌换掉的格不再有它，回到那种地貌的类型高度。
+ * 第二版的快照（SnapField.v2）换掉地貌的格改以当地基准面为底：那里的类型基面按周围都是平原算（baseFields），整体垫到基准面上——
+ * 平原落在基准面上，丘陵、山地从它上面按基面的坡升起来；谷底格换了地貌仍取谷底高程。
  */
 export function snapDh(meta: Meta | undefined, grid: Grid): Float32Array | null {
   const sn = grid.snap;
@@ -728,11 +758,15 @@ export function snapDh(meta: Meta | undefined, grid: Grid): Float32Array | null 
   const hit = snapMemo.get(grid);
   if (hit !== undefined) return hit;
   const m = meta || {}, { cols, rows, cells } = grid, rel = reliefField(m, grid), water = waterMask(grid), U = elevUnitM(m);
-  let out: Float32Array | null = null;
+  const sw = snapSwap(grid);
+  let out: Float32Array | null = null, lvl: Float32Array | null = null;
   for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
     const i = r * cols + c;
-    if (!sn.has[i] || water[i] || (cells[r][c] !== sn.cells[r][c] && terrainProps(cells[r][c]).lf !== terrainProps(sn.cells[r][c]).lf)) continue;
-    (out ||= new Float32Array(cols * rows))[i] = sn.m[i] / U - rel[i];
+    if (!sn.has[i] || water[i]) continue;
+    if (!sn.v2 && cells[r][c] !== sn.cells[r][c] && terrainProps(cells[r][c]).lf !== terrainProps(sn.cells[r][c]).lf) continue;
+    out ||= new Float32Array(cols * rows);
+    if (sw && sw[i] && !(sn.chan && sn.chan[i] < Infinity)) { lvl ||= snapBase(sn)!; out[i] = lvl[i] / U - LANDFORM.plain.elev; }
+    else out[i] = sn.m[i] / U - rel[i];
   }
   snapMemo.set(grid, out);
   return out;
@@ -740,7 +774,7 @@ export function snapDh(meta: Meta | undefined, grid: Grid): Float32Array | null 
 const chanMemo = new WeakMap<Grid, Float32Array | null>(), envMemo = new WeakMap<Grid, Float32Array>();
 /**
  * 快照里的河道在这张网格上的谷底格高程（抽象单位；不是谷底的格是 Infinity；按 Grid 记忆，一格都没有＝null）。
- * 只给 snapDh 给了增量的格：地貌被涂改换掉的格回到类型高度，那里不再有谷底。
+ * 只给 snapDh 给了增量的格：第一版的快照上地貌被涂改换掉的格回到类型高度，那里不再有谷底；第二版换了地貌仍是谷底。
  */
 export function snapChan(meta: Meta | undefined, grid: Grid): Float32Array | null {
   const sn = grid.snap, dh = sn && sn.chan ? snapDh(meta, grid) : null;
@@ -751,10 +785,43 @@ export function snapChan(meta: Meta | undefined, grid: Grid): Float32Array | nul
   let out: Float32Array | null = null;
   for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
     const i = r * cols + c;
-    if (!(sn.chan[i] < Infinity) || !sn.has[i] || water[i] || (cells[r][c] !== sn.cells[r][c] && terrainProps(cells[r][c]).lf !== terrainProps(sn.cells[r][c]).lf)) continue;
+    if (!(sn.chan[i] < Infinity) || !sn.has[i] || water[i] || (!sn.v2 && cells[r][c] !== sn.cells[r][c] && terrainProps(cells[r][c]).lf !== terrainProps(sn.cells[r][c]).lf)) continue;
     (out ||= new Float32Array(cols * rows).fill(Infinity))[i] = sn.chan[i] / U;
   }
   chanMemo.set(grid, out);
+  return out;
+}
+/**
+ * 第二版快照图上，用户在谷底格上的高程涂改按河道限一遍，河不上坡：沿每条河道自上游向下游，一点抬不过它上游那一点，
+ * 挖不过下游那一点原来的谷底；汇入别的河道的，受水那一点抬不过支流的末端。同一个河道顶点名下的谷底格取同一个增量（横截面取平），
+ * 没涂到的顶点不动。屏上的场（buildSurface）与侵蚀输入（erodeInput）都要过它，漏一处＝谷底在等待窗与侵蚀落地之间跳一下。
+ * @param p 用户涂改的逐格合计（抽象单位）
+ * @returns 逐格要加回去的差（限过的 − 涂的；只在谷底格上非零）；没有谷底格被涂到＝null
+ */
+export function floorPaint(meta: Meta | undefined, grid: Grid, p: Float32Array): Float32Array | null {
+  const sn = grid.snap, sc = sn && sn.ord && sn.vz && sn.vn && sn.vj ? snapChan(meta, grid) : null;
+  if (!sn || !sc) return null;
+  const ord = sn.ord!, vn = sn.vn!, vj = sn.vj!, U = elevUnitM(meta || {}), nv = sn.vz!.length, sum = new Float64Array(nv), cnt = new Int32Array(nv);
+  let any = false;
+  for (let i = 0; i < p.length; i++) { const v = ord[i]; if (v < 0 || !(sc[i] < Infinity)) continue; cnt[v]++; if (p[i]) { sum[v] += p[i]; any = true; } }
+  if (!any) return null;
+  /* Z：原谷底线沿程只降不升的那一份（岸格的下限会让存的谷底线略有起伏）；d：各顶点限过的增量；cap：支流末端给受水顶点的上限 */
+  const Z = new Float64Array(nv), d = new Float32Array(nv), cap = new Float64Array(nv).fill(Infinity), at = new Int32Array(vn.length);
+  for (let q = 0, a = 0; q < vn.length; a += vn[q++]) { at[q] = a; for (let k = a, lo = Infinity; k < a + vn[q]; k++) { lo = Math.min(lo, sn.vz![k] / U); Z[k] = lo; } }
+  for (let q = vn.length - 1; q >= 0; q--) {   // 支流排在受水的后面，倒着走＝先支流
+    const a = at[q], b = a + vn[q], j = vj[q];
+    let up = Infinity;
+    for (let k = a; k < b; k++) {
+      const lo = k + 1 < b ? Z[k + 1] : j >= 0 ? Math.min(Z[k], Z[j]) : Z[k];
+      let z = Math.max(Z[k] + (cnt[k] ? sum[k] / cnt[k] : 0), lo);
+      if (z > up) z = up;
+      if (z > cap[k] && z > Z[k]) z = Math.max(Z[k], cap[k]);
+      d[k] = z - Z[k]; up = z;
+    }
+    if (j >= 0 && up < cap[j]) cap[j] = up;
+  }
+  const out = new Float32Array(p.length);
+  for (let i = 0; i < p.length; i++) { const v = ord[i]; if (v >= 0 && sc[i] < Infinity) out[i] = d[v] - p[i]; }
   return out;
 }
 /** 逐格的山地度，按类型基底（按 Grid 记忆）：粗格场给起伏、snapDh 扣起伏都按它，快照图的侵蚀也得用同一份 */

@@ -56,6 +56,8 @@ describe("母图快照：生成战术图时的那一单与产出", () => {
   it("子图：地形初稿是母图快照，不带地貌章与高程涂改，过得了校验", () => {
     assert.strictEqual(child.meta.terrain, "snapshot");
     assert.ok(snapOk(child.terrainSnap));
+    assert.strictEqual(child.terrainSnap!.v, 2, "新生成的快照按第二版读");
+    for (const d of [DIA, 20]) { const k = d === DIA ? child : createTacticalWorld(src, ev, d, { today: "2026-11-19" }), b = k.meta.bbox!; assert.ok(Math.abs(k.meta.view!.degPerPx0! - (b.lonMax - b.lonMin) / 900) < 1e-12, `${d} km 的初始缩放不是整幅`); }
     assert.deepStrictEqual([child.terrainOverrides.length, child.heightOverrides], [0, undefined]);
     assert.deepStrictEqual([cg.cols, cg.rows], [400, 400]);
     const s = child.terrainSnap!;
@@ -64,10 +66,18 @@ describe("母图快照：生成战术图时的那一单与产出", () => {
     assert.ok(JSON.stringify(s).length < 500_000, `快照 ${JSON.stringify(s).length} 字节`);
     assert.deepStrictEqual(bake().terrainSnap, s, "同样的输入出同样的快照");
   });
-  it("陆上的高程跟着母图的嵌套解：离水的格中位差不过几米", () => {
+  it("陆上的高程取自母图的嵌套解，取样带着岸线那份扭曲：每格对得上扭曲范围内的某一处，整体的高程分布不变", () => {
     assert.ok(inland.length > 200, `离水的取样格 ${inland.length}`);
-    const d = inland.map(i => { const [lon, lat] = posOf(i); return Math.abs(sf.field[i] - elevBilinear(field.data, field, lon, lat)) * U; });
-    assert.ok(q(d, 0.5) < 5 && q(d, 0.99) < 60, `中位 ${q(d, 0.5).toFixed(1)} m，99% ${q(d, 0.99).toFixed(1)} m`);
+    const same = inland.map(i => { const [lon, lat] = posOf(i); return elevBilinear(field.data, field, lon, lat) * U; }), kid = inland.map(i => sf.field[i] * U);
+    const reach = 0.6 * grid.step, d = inland.map((i, k) => {
+      const [lon, lat] = posOf(i); let best = Infinity;
+      for (let dy = -6; dy <= 6; dy++) for (let dx = -6; dx <= 6; dx++) best = Math.min(best, Math.abs(kid[k] - elevBilinear(field.data, field, lon + dx * reach / 6 / cosc, lat + dy * reach / 6) * U));
+      return best;
+    });
+    assert.ok(q(d, 0.5) < 5 && q(d, 0.99) < 60, `扭曲范围内最近的差：中位 ${q(d, 0.5).toFixed(1)} m，99% ${q(d, 0.99).toFixed(1)} m`);
+    const span = q(same, 0.9) - q(same, 0.1);
+    for (const p of [0.1, 0.5, 0.9]) assert.ok(Math.abs(q(kid, p) - q(same, p)) < 0.1 * span + 5, `${p} 分位：子图 ${q(kid, p).toFixed(0)} m，母图 ${q(same, p).toFixed(0)} m，跨度 ${span.toFixed(0)} m`);
+    assert.ok(q(kid.map((v, k) => Math.abs(v - same[k])), 0.5) > q(d, 0.5), "逐点与原位相等＝取样没有扭曲");
     assert.ok(erodeGate(child.meta, [], g1, 0), "有快照就过侵蚀门");
   });
   it("水陆照母图：水格都挨着母图的水，占比与母图那一块相近；海的水面是 0", () => {
@@ -152,9 +162,14 @@ describe("母图快照：带过来的河在快照基底上重走", () => {
     assert.ok(worst * kmd <= 2 * ROUTE_CORRIDOR_KM, `最远 ${(worst * kmd).toFixed(2)} km`);
     assert.ok(kidRivers.some(e => e.pts!.length > rivPick.pts!.length), "折线还是母图那几个点");
   });
-  it("屏上的粗格场：沿每条河走，河一直在谷底格里，高程只降不升", () => {
+  it("屏上的粗格场：沿每条河走，河一直在谷底格里；谷底线逐顶点只降不升，沿画出来的线读格子，回升不过相邻两级的落差", () => {
     const sf2 = snapField(kid.terrainSnap, kg)!, g2 = buildGridCells(kid.meta, [], 0, undefined, sf2), f2 = buildSurface(kid.meta, [], g2, 0).field, w2 = waterMask(g2), U2 = elevUnitM(kid.meta);
-    let checked = 0;
+    /* 谷底是一级一级往下的台阶：画出来的线偶尔蹭到下游那一级再回来，读数会回升一级，那不是河在上坡 */
+    let checked = 0, stepMax = 0;
+    for (let q = 0, a = 0; q < sf2.vn!.length; a += sf2.vn![q++]) for (let k = a + 1; k < a + sf2.vn![q]; k++) {
+      assert.ok(sf2.vz![k] <= sf2.vz![k - 1] + 1e-3, "谷底线有回升");
+      stepMax = Math.max(stepMax, sf2.vz![k - 1] - sf2.vz![k]);
+    }
     for (const e of kidRivers) {
       let lo = Infinity, adv = 0;
       for (const p of along(e.pts!)) {
@@ -166,7 +181,7 @@ describe("母图快照：带过来的河在快照基底上重走", () => {
         if (z < lo) lo = z;
         checked++;
       }
-      assert.ok(adv < 1, `逆坡 ${adv.toFixed(2)} m`);
+      assert.ok(adv < 2 * stepMax + 0.5, `逆坡 ${adv.toFixed(2)} m，相邻两级最大落差 ${stepMax.toFixed(2)} m`);
     }
     assert.ok(checked > 100, `量到 ${checked} 点`);
   });

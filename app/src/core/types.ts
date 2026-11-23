@@ -237,8 +237,10 @@ export interface Unit extends Timed {
  * - sea：names 里代表海的那个水类的下标（−1＝没有海）；别的水类是湖
  * - hstep / hcols / hrows / h：基底高程样点的间距（度）、行列数与 base64 的 Float32LE（米）；样点在格心、原点同 bb，水域上的样点存水面
  * - riv：带过来的河在这份底稿上的河道（见 SnapRiv）；没有河＝缺键
+ * - v：读法版本，生成时盖章。缺键＝第一版：地貌被涂改换掉的格回到那种地貌的类型高度，谷底格照单全收高程涂改。
+ *   2＝换掉地貌的格以当地基准面为底（core/snap.snapBase），谷底格换了地貌仍是谷底，高程涂改不让河上坡（core/elev.floorPaint）
  */
-export interface TerrainSnap { bb: BBox; step: number; cols: number; rows: number; names: string[]; sea: number; runs: number[]; hstep: number; hcols: number; hrows: number; h: string; riv?: SnapRiv }
+export interface TerrainSnap { bb: BBox; step: number; cols: number; rows: number; names: string[]; sea: number; runs: number[]; hstep: number; hcols: number; hrows: number; h: string; riv?: SnapRiv; v?: 2 }
 /**
  * 快照里的河道：展开时沿它刻出河谷，侵蚀把它压过的格当基准面。
  * - n：各条河道的顶点数（自上游向下游）

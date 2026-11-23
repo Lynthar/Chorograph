@@ -7,8 +7,8 @@ import { buildGridCells, gridGeom, type Grid } from "../src/core/grid.ts";
 import { buildSurface, elevUnitM, snapChan, snapDh, waterMask } from "../src/core/elev.ts";
 import { erodeField, erodeGate, erodeInput, erodeKey, upscaleOf } from "../src/core/erode.ts";
 import { routeRivers } from "../src/core/rivroute.ts";
-import { chanCells, packRiv, packSnap, snapField, snapOk } from "../src/core/snap.ts";
-import type { Meta, TerrainOverride, TerrainSnap } from "../src/core/types.ts";
+import { chanCells, packRiv, packSnap, snapBase, snapField, snapOk } from "../src/core/snap.ts";
+import type { HeightOverride, Meta, TerrainOverride, TerrainSnap } from "../src/core/types.ts";
 
 const N = 24, BB = { lonMin: 0, lonMax: 0.24, latMin: 0, latMax: 0.24 };
 const M: Meta = { worldModel: "flat", kmPerDeg: 100, terrain: "snapshot", gridN: N, bbox: BB, relief: 0.6 };
@@ -109,3 +109,65 @@ describe("快照图的侵蚀成品", () => {
     assert.ok(d.length > 300 && d[Math.floor(d.length * 0.9)] < 30, `九成位 ${d[Math.floor(d.length * 0.9)].toFixed(1)} m（${d.length} 格）`);
   });
 });
+
+describe("第二版的读法：换掉地貌的格以当地基准面为底，谷底格上的高程涂改不让河上坡", () => {
+  const snap2: TerrainSnap = { ...snap, v: 2 }, f2 = snapField(snap2, G)!, base = snapBase(f2)!, st = +G.step.toFixed(7);
+  const ll = (c: number, r: number): { lon: number; lat: number } => ({ lon: G.bb.lonMin + (c + 0.5) * G.step, lat: G.bb.latMin + (r + 0.5) * G.step });
+  const paint = (c0: number, c1: number, r0: number, r1: number, m: number): HeightOverride[] => {
+    const o: HeightOverride[] = [];
+    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) o.push({ ...ll(c, r), dh: m / U, step: st });
+    return o;
+  };
+  const adverse = (a: number[]): number => { let lo = Infinity, adv = 0; for (const z of a) { if (z - lo > adv) adv = z - lo; if (z < lo) lo = z; } return adv; };
+  const row12 = (S: Float32Array): number[] => Array.from({ length: N }, (_, c) => S[at(c, 12)] * U);
+
+  it("版本键只认 2；第二版带着谷底格的顶点次序，第一版不给基准面", () => {
+    assert.ok(snapOk(snap2) && f2.v2 === true && f2.ord && f2.vz && f2.vn && f2.vj);
+    assert.strictEqual(snapField({ ...snap, v: 3 as 2 }, G), null);
+    assert.ok(snapBase(f) === null && f.ord === undefined);
+    assert.ok(base.every(v => v > 1850 && v < 2050), `基准面 ${Math.min(...base).toFixed(0)}–${Math.max(...base).toFixed(0)} m`);
+    assert.strictEqual(snapBase(f2), base, "只算一遍");
+    assert.ok(f2.ord!.every((v, i) => (v >= 0) === (isChan[i] === 1)) && f2.vj![0] === -1);
+  });
+  it("换成沿海的一片落在基准面上，换成丘陵的从边上按坡升起来、中间高出一截，没涂的格不动；第一版照旧回到类型高度", () => {
+    const i = at(5, 5), ov = (t: string): TerrainOverride[] => { const o: TerrainOverride[] = []; for (let r = 2; r <= 8; r++) for (let c = 2; c <= 8; c++) o.push({ ...ll(c, r), t, step: st }); return o; };
+    const lo = buildSurface(M, [], gridOf(snap2, ov("coast")), 0).field, hi = buildSurface(M, [], gridOf(snap2, ov("hill")), 0).field, old = buildSurface(M, [], gridOf(snap, ov("coast")), 0).field;
+    assert.ok(Math.abs(lo[i] * U - base[i]) < 40, `沿海 ${(lo[i] * U).toFixed(0)} m，基准面 ${base[i].toFixed(0)} m`);
+    assert.ok((hi[i] - lo[i]) * U > 400 && (hi[i] - lo[i]) * U < 1100, `丘陵比沿海高 ${((hi[i] - lo[i]) * U).toFixed(0)} m`);
+    assert.ok(hi[at(2, 5)] < hi[i] - 0.1, `边上 ${(hi[at(2, 5)] * U).toFixed(0)} m，中间 ${(hi[i] * U).toFixed(0)} m`);
+    assert.ok(Math.abs(lo[at(9, 5)] * U - f2.m[at(9, 5)]) < 0.01 && Math.abs(hi[at(9, 5)] * U - f2.m[at(9, 5)]) < 0.01, "没涂的格跟着变了");
+    assert.ok(old[i] * U < 400, `第一版：${(old[i] * U).toFixed(0)} m`);
+  });
+  it("谷底格换了地貌仍是谷底", () => {
+    const g2 = gridOf(snap2, [{ ...ll(5, 12), t: "hill", step: st }]);
+    assert.ok(snapChan(M, g2)![at(5, 12)] < Infinity);
+    assert.ok(Math.abs(buildSurface(M, [], g2, 0).field[at(5, 12)] * U - f2.chan![at(5, 12)]) < 0.01);
+  });
+  it("在河上涂高：河不上坡，没涂到的谷底格不动，谷底之外照涂；侵蚀输入与屏上同一份；第一版照单全收", () => {
+    const g2 = gridOf(snap2), S0 = buildSurface(M, [], g2, 0).field, hov = paint(8, 10, 9, 15, 100), S = buildSurface(M, hov, g2, 0).field;
+    assert.ok(adverse(row12(S)) < 0.01, `逆坡 ${adverse(row12(S)).toFixed(2)} m`);
+    for (let c = 0; c < N; c++) if (c < 8 || c > 10) assert.ok(Math.abs(S[at(c, 12)] - S0[at(c, 12)]) < 1e-6, `第 ${c} 列的谷底动了`);
+    assert.ok(Math.abs((S[at(9, 9)] - S0[at(9, 9)]) * U - 100) < 0.01, "谷底之外的格没照涂");
+    assert.ok((S[at(9, 12)] - S0[at(9, 12)]) * U < 20, `谷底抬了 ${((S[at(9, 12)] - S0[at(9, 12)]) * U).toFixed(1)} m`);
+    const inp = erodeInput(M, hov, g2, 0)!;
+    for (const i of chan) assert.ok(Math.abs(inp.chan![i] - S[i]) < 1e-5, "侵蚀输入的谷底与屏上的不一样");
+    assert.ok(adverse(row12(buildSurface(M, hov, gridOf(snap), 0).field)) > 80, "第一版的读法变了");
+  });
+  it("在河上往下挖：挖不过下游原来的谷底，河仍不上坡", () => {
+    const g2 = gridOf(snap2), S0 = buildSurface(M, [], g2, 0).field, S = buildSurface(M, paint(8, 10, 12, 12, -100), g2, 0).field;
+    assert.ok(adverse(row12(S)) < 0.01, `逆坡 ${adverse(row12(S)).toFixed(2)} m`);
+    assert.ok([8, 9, 10].every(c => S[at(c, 12)] >= S0[at(11, 12)] - 1e-6 && S[at(c, 12)] <= S0[at(c, 12)] + 1e-6));
+    assert.ok([8, 9, 10].some(c => S[at(c, 12)] < S0[at(c, 12)] - 1e-6), "一格都没挖下去");
+  });
+  it("支流汇入：在汇合处涂高，从支流走到汇合再顺干流走，一路只降不升", () => {
+    const z6 = f.chan![at(6, 12)], T = new Float32Array(32);
+    for (let k = 0; k < 8; k++) { T[k * 4] = 6.5; T[k * 4 + 1] = 19.5 - k; T[k * 4 + 2] = z6 + 3 * (7 - k); T[k * 4 + 3] = 150; }
+    const sj: TerrainSnap = { ...bare, riv: packRiv([V, T], 1000), v: 2 }, fj = snapField(sj, G)!, gj = buildGridCells(M, [], 0, undefined, fj);
+    assert.ok(fj.vj![1] >= 0 && fj.vj![0] === -1, "没认出汇入");
+    const walk = (S: Float32Array): number[] => [...Array.from({ length: 7 }, (_, k) => S[at(6, 19 - k)] * U), ...Array.from({ length: N - 6 }, (_, c) => S[at(c + 6, 12)] * U)];
+    assert.ok(adverse(walk(buildSurface(M, [], gj, 0).field)) < 0.01, "没涂之前就有逆坡");
+    for (const hov of [paint(5, 7, 11, 15, 100), paint(5, 7, 11, 12, 100), paint(6, 6, 13, 17, 100)])
+      assert.ok(adverse(walk(buildSurface(M, hov, gj, 0).field)) < 0.01, `逆坡 ${adverse(walk(buildSurface(M, hov, gj, 0).field)).toFixed(2)} m`);
+  });
+});
+

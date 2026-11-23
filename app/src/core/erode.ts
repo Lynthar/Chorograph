@@ -9,7 +9,7 @@
      谷线走，旧档（relief>0）读数会移动；战略图与其战术烘焙在同一位置的起伏也从逐位一致降为
      近似一致（侵蚀依赖网格分辨率，噪声输入仍同锚）。 */
 import { hash2 as sinHash2 } from "./noise.ts";
-import { baseElev, baseMountainness, buildSurface, dhOf, DH_EPS, elevBilinear, elevUnitM, landformRel, snapChan, snapDh, waterMask, waterSurface, LAND_FLOOR, SHORE_E, SHORE_LAND, WATER_CEIL, WATER_EPS, type ElevField, type FieldGeom } from "./elev.ts";
+import { baseElev, baseMountainness, buildSurface, dhOf, DH_EPS, elevBilinear, elevUnitM, floorPaint, landformRel, snapChan, snapDh, waterMask, waterSurface, LAND_FLOOR, SHORE_E, SHORE_LAND, WATER_CEIL, WATER_EPS, type ElevField, type FieldGeom } from "./elev.ts";
 import { gnoise, makeRelief, mountainness, type ReliefSampler, RELIEF_CARVE_K, RELIEF_MESO_CELLS, RELIEF_GATE_HI, RELIEF_GATE_LO, RELIEF_LAMBDA_KM, RELIEF_M,
   RELIEF_ROUGH_HI, RELIEF_ROUGH_LO, RELIEF_STRIKE, RELIEF_W, RELIEF_E0, RELIEF_E1, RIDGED_MEAN, RIDGED_MEAN3, reliefSeedOf } from "./relief.ts";
 import { kmPerDegXY } from "./geo.ts";
@@ -311,6 +311,8 @@ export function erodeInput(meta: Meta | undefined, hov: HeightOverride[] | undef
     for (let r = rc.r0; r <= rc.r1; r++) for (let c = rc.c0; c <= rc.c1; c++) { hovGrid[r * cols + c] += dh; if (hovU) hovU[r * cols + c] += dh; }
     hasHov = true;
   }
+  const adj = hovU ? floorPaint(m, grid, hovU) : null;   // 谷底格上的涂改限一遍（与 buildSurface 同一份）
+  if (adj) for (let i = 0; i < adj.length; i++) { hovGrid[i] += adj[i]; hovU![i] += adj[i]; }
   if (amp <= 0 && !hasHov) return null;
   const water = waterMask(grid), ws0 = waterSurface(m, grid), wsurf = hasHov ? buildSurface(m, hov, grid, yearNow).wsurf : ws0;
   /* 没有涂改动到水面时三份都是按 Grid 记忆的共享只读数组（postMessage 克隆）；湖面被岸边的涂改带着走了，水格床面跟着平移 */
@@ -325,7 +327,7 @@ export function erodeInput(meta: Meta | undefined, hov: HeightOverride[] | undef
   /* 中尺度图：只在地貌涂改换掉了地貌时挂增量（涂出来的闭合洼地靠它不被细级填洼填平）与起伏权重；没涂过的图两样都不挂，键与输出照旧 */
   const rel = menv ? landformRel(grid) : null;
   const lfd = (menv ? !!rel : cg && carveLam(cg.cstep * Math.sqrt(kmx * kmy)) > 0) ? landformDelta(m, grid) : null;
-  /* 母图快照：山地度按类型基底；河道跟着用户在那一格上的涂改走（涂高了河道也高，不在雕出来的山里留一道缝） */
+  /* 母图快照：山地度按类型基底；河道跟着用户在那一格上的涂改走（第二版的快照先经 floorPaint 限过，河不上坡） */
   const sc = sd ? snapChan(m, grid) : null;
   let chan = sc;
   if (sc && hovU) { chan = new Float32Array(sc.length); for (let i = 0; i < sc.length; i++) chan[i] = sc[i] + hovU[i]; }

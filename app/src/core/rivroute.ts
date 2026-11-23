@@ -12,6 +12,22 @@ export const VALLEY_FLOOR_M = 150;
 const MOUTH_LIFT_M = 0.5;
 /** 挑起点时填洼高程差在这之内算一样低，取离原折线端点近的（米） */
 const START_TIE_M = 0.5;
+/** 找路时叠在地面上的细起伏 [幅度 m, 波长 km]：只进找路的排序。底稿平缓处八邻的流向会走成成段的直线与 45° 折角，
+    有它河才有小弯；幅度只有几米，有坡有谷的地方它拗不过地形 */
+const WANDER: readonly (readonly [number, number])[] = [[4, 3], [2, 1.2]];
+
+/* 值噪声（−1..1，整数哈希 + 三次平滑） */
+const hash2 = (x: number, y: number, s: number): number => {
+  let h = (Math.imul(x, 374761393) ^ Math.imul(y, 668265263) ^ Math.imul(s, 1274126177)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1103515245);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967295 * 2 - 1;
+};
+/** 值噪声（−1..1）：快照的取样扭曲（core/tactical）与这里的找路同用 */
+export const vnoise = (x: number, y: number, s: number): number => {
+  const x0 = Math.floor(x), y0 = Math.floor(y), tx = x - x0, ty = y - y0, sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty);
+  const a = hash2(x0, y0, s), b = hash2(x0 + 1, y0, s), c = hash2(x0, y0 + 1, s), d = hash2(x0 + 1, y0 + 1, s);
+  return (a + (b - a) * sx) * (1 - sy) + (c + (d - c) * sx) * sy;
+};
 
 /** 一条带过来的河：pts 是格坐标（x 向东、y 向北，以格为单位），ws 逐点水面宽（米，可缺），widthM 整条的宽（米，没有填 0） */
 export interface RouteRiver { pts: [number, number][]; ws?: number[]; widthM: number }
@@ -37,6 +53,13 @@ interface Job {
  */
 export function routeRivers(cols: number, rows: number, cellKm: number, z: Float32Array, wat: Uint8Array, rivers: RouteRiver[]): Routed[] {
   const n = cols * rows, cellM = cellKm * 1000;
+  /* 找路看的地面：陆格叠细起伏，水格照旧；种子取自地面本身，同一份输入走出同一条河 */
+  const zr = Float32Array.from(z), seed0 = (Math.round(z[0]) * 31 + Math.round(z[n - 1]) * 17 + Math.round(z[n >> 1])) | 0;
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    const i = r * cols + c;
+    if (wat[i]) continue;
+    for (let o = 0; o < WANDER.length; o++) zr[i] += WANDER[o][0] * vnoise((c + 0.5) * cellKm / WANDER[o][1], (r + 0.5) * cellKm / WANDER[o][1], seed0 + o);
+  }
   const cellOf = (x: number, y: number): number => Math.max(0, Math.min(rows - 1, Math.floor(y))) * cols + Math.max(0, Math.min(cols - 1, Math.floor(x)));
   const dTo = (i: number, x: number, y: number): number => { const r = (i / cols) | 0, dx = i - r * cols + 0.5 - x, dy = r + 0.5 - y; return Math.sqrt(dx * dx + dy * dy); };
   const lens = rivers.map(rv => { const L = new Float64Array(rv.pts.length); for (let i = 1; i < L.length; i++) { const dx = rv.pts[i][0] - rv.pts[i - 1][0], dy = rv.pts[i][1] - rv.pts[i - 1][1]; L[i] = L[i - 1] + Math.sqrt(dx * dx + dy * dy); } return L; });
@@ -160,7 +183,7 @@ export function routeRivers(cols: number, rows: number, cellKm: number, z: Float
     else if (R) { for (const i of R.path) { seed[i] = 1; any = true; } }
     if (!any) seed[lC] = 1;
     rcv.fill(-1); seen.fill(0); hn = 0;
-    for (let i = 0; i < n; i++) if (seed[i]) { seen[i] = 1; rcv[i] = i; fill[i] = z[i]; push(z[i], i); }
+    for (let i = 0; i < n; i++) if (seed[i]) { seen[i] = 1; rcv[i] = i; fill[i] = zr[i]; push(zr[i], i); }
     while (hn > 0) {
       const i = pop(), r = (i / cols) | 0, c = i - r * cols;
       for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
@@ -168,7 +191,7 @@ export function routeRivers(cols: number, rows: number, cellKm: number, z: Float
         if ((!dx && !dy) || y < 0 || x < 0 || y >= rows || x >= cols) continue;
         const j = y * cols + x;
         if (seen[j] || !ok[j]) continue;
-        seen[j] = 1; rcv[j] = i; fill[j] = z[j] > fill[i] ? z[j] : fill[i]; push(z[j], j);
+        seen[j] = 1; rcv[j] = i; fill[j] = zr[j] > fill[i] ? zr[j] : fill[i]; push(zr[j], j);
       }
     }
     let st = fC;
@@ -219,7 +242,8 @@ export function routeRivers(cols: number, rows: number, cellKm: number, z: Float
     if (tail) { X.push(tail[0]); Y.push(tail[1]); W.push(W[W.length - 1]); }
     const nv = X.length, V = new Float32Array(nv * 4);
     for (let q = 0; q < nv; q++) { V[q * 4] = X[q]; V[q * 4 + 1] = Y[q]; V[q * 4 + 3] = Math.max(VALLEY_FLOOR_M, W[q] / 2); }
-    /* 谷底线：沿程只降不升；入水的不低于水面之上一点，汇入的不低于受水那条在汇合处的谷底 */
+    /* 谷底线：沿程只降不升，取谷底宽度之内地面的最低处（只看河道压过的格，旁边更低的谷底格会留在原处，河面在宽度上就不平）；
+       入水的不低于水面之上一点，汇入的不低于受水那条在汇合处的谷底 */
     const last = P[N - 1], lr = (last / cols) | 0, lc = last - lr * cols;
     let lowB = -Infinity;
     if (wat[last]) lowB = z[last] + MOUTH_LIFT_M;
@@ -227,7 +251,15 @@ export function routeRivers(cols: number, rows: number, cellKm: number, z: Float
     const cs = chanCells(V, cols, rows);
     let run = Infinity, q = 0, firstOk = -1;
     for (let v = 0; v < nv; v++) {
-      for (; q < cs.i.length && cs.k[q] <= v; q++) { const i = cs.i[q]; if (!wat[i] && z[i] < run) run = z[i]; }
+      for (; q < cs.i.length && cs.k[q] <= v; q++) {
+        const i = cs.i[q], r0 = (i / cols) | 0, c0 = i - r0 * cols, lim = V[cs.k[q] * 4 + 3] / cellM, R = Math.floor(lim);
+        for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) {
+          const y = r0 + dy, x = c0 + dx;
+          if (y < 0 || x < 0 || y >= rows || x >= cols || dx * dx + dy * dy > lim * lim) continue;
+          const j = y * cols + x;
+          if (!wat[j] && z[j] < run) run = z[j];
+        }
+      }
       if (run < Infinity) { V[v * 4 + 2] = Math.max(lowB, run); if (firstOk < 0) firstOk = v; }
     }
     if (firstOk < 0) continue;   // 整段都在水里

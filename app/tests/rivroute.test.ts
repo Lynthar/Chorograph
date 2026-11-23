@@ -3,7 +3,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { routeRivers, ROUTE_CORRIDOR_KM, VALLEY_FLOOR_M, type RouteRiver } from "../src/core/rivroute.ts";
-import { chanCells, SNAP_VALLEY_SLOPE } from "../src/core/snap.ts";
+import { chanCells, packRiv, packSnap, snapField, SNAP_VALLEY_SLOPE } from "../src/core/snap.ts";
 
 const C = 60, R = 40, KM = 1, at = (c: number, r: number): number => r * C + c;
 /** 地面：向东每格降 2 m；valley 行是谷；sill＝谷里的坎；far＝第 8 行另有一条更深的谷（在走廊之外） */
@@ -89,5 +89,19 @@ describe("重走河道：谷底线与刻通", () => {
     const main = new Set(chanCells(out[0].V, C, R).i), t = xyz(out[1].V), n = t.x.length;
     assert.ok(main.has(at(Math.floor(t.x[n - 1]), Math.floor(t.y[n - 1]))), "支流末端不在干流的河道格上");
     assert.ok(nonIncreasing(t.z) && t.z[n - 1] >= z[at(Math.floor(t.x[n - 1]), Math.floor(t.y[n - 1]))] - 1e-3);
+  });
+});
+
+describe("重走河道：走在斜坡上的宽河", () => {
+  it("谷底线取谷底宽度之内的最低处：展开之后没有一个谷底格比它归属的那一点更低", () => {
+    const z = new Float32Array(C * R), wat = new Uint8Array(C * R);
+    for (let r = 0; r < R; r++) for (let c = 0; c < C; c++) z[at(c, r)] = 400 - 2 * c + 1.5 * r;   // 向东降，同时向南降：河的南岸比河道线低
+    const z0 = Float32Array.from(z), V = routeRivers(C, R, KM, z, wat, [{ pts: [[-3, 20.5], [C + 3, 20.5]], widthM: 5000 }])[0].V;
+    const bb = { lonMin: 0, lonMax: C * 0.01, latMin: 0, latMax: R * 0.01 };
+    const f = snapField({ ...packSnap(bb, 0.01, C, R, ["plain"], -1, new Uint16Array(C * R), 0.01, C, R, z0), riv: packRiv([V], 1000), v: 2 }, { bb, step: 0.01, cols: C, rows: R })!;
+    let n = 0;
+    for (let j = 0; j < C * R; j++) if (f.ord![j] >= 0) { n++; assert.ok(Math.abs(f.chan![j] - f.vz![f.ord![j]]) < 1e-3, `格 ${j}：${f.chan![j].toFixed(2)} 对 ${f.vz![f.ord![j]].toFixed(2)}`); }
+    assert.ok(n > 3 * C, `谷底格 ${n} 个`);
+    assert.ok(nonIncreasing(xyz(V).z));
   });
 });
