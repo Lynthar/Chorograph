@@ -12,14 +12,14 @@
    只是出生点不再产出球面。尺寸红线「直径或对角线 ≤200km」按两者都不得超读＝方图边长 ≤140km
    （对角线 198km），140 同时是工程甜点：1400×1400=196 万格恰保住全域 4K 精修 ≥2×。 */
 import { kmPerDeg, lonCos } from "./geo.ts";
-import { rdp, segIntersectsRect } from "./geometry.ts";
+import { segIntersectsRect } from "./geometry.ts";
 import { climateAt } from "./climzone.ts";
 import { autoGridN, buildGridCells, gridGeom, type Grid } from "./grid.ts";
 import { terrainProps } from "./constants.ts";
 import { buildSurface, elevUnitM, waterMask, type ElevField } from "./elev.ts";
 import { COAST_MAX_M, MARSH_MAX_M, gen2Macro, gen2Params, isGen2, treeOf, uplandOf, type Gen2MesoField } from "./gen2.ts";
-import { packRiv, packSnap, snapField } from "./snap.ts";
-import { routeRivers, vnoise } from "./rivroute.ts";
+import { packSnap, snapField, SNAP_H_CELLS } from "./snap.ts";
+import { routeLines, vnoise } from "./rivroute.ts";
 import { activeAt, ownerAt, paintLayersAt } from "./time.ts";
 import { paintStep, resamplePaintRuns } from "./territory.ts";
 import { calOf, fmtYear, yearSpanT } from "./calendar.ts";
@@ -27,7 +27,7 @@ import { erodeMode, upscaleOf, type ErodeInput, type ErodeMode } from "./erode.t
 import { nestWindow, tileAcrit } from "./tiles.ts";
 import type { NestSrc } from "./nested.ts";
 import { reliefSeedOf } from "./relief.ts";
-import type { BaseOverrides, BBox, CalendarCfg, Edge, GenStyle, HeightOverride, Meta, PaintLayer, TerrainMode, TerrainOverride, TerrainSnap, World, WorldNode } from "./types.ts";
+import type { BaseOverrides, BBox, CalendarCfg, Edge, GenStyle, HeightOverride, Meta, PaintLayer, TerrainMode, TerrainOverride, TerrainSnap, TplKind, World, WorldNode } from "./types.ts";
 
 const clone = <T>(o: T): T => JSON.parse(JSON.stringify(o));
 
@@ -60,6 +60,7 @@ export interface BlankTacSpec {
   contourM?: number;             // 最细等高距 米（战场常用 10~100；缺省不落盘=10m）
   vault?: string;
   period?: "modern";             // 时代：现代解锁雷达等近现代账目；缺省不落盘＝古代
+  tpl?: TplKind; tplSeed?: number;   // 战场模板与种子：给了就是模板图（terrain＝snapshot），底稿由 core/battlefield 另行生成后挂上
 }
 
 /** 新建一张空白战术战场（恒平面）。today=YYYY-MM-DD（外部传入以保持纯函数，同 blankWorld） */
@@ -83,7 +84,8 @@ export function blankTacticalWorld(s: BlankTacSpec, today: string): World {
     bbox, 版本: "0.6", 更新: today
   };
   if (s.calendar) meta.calendar = s.calendar;             // 历法创建时定死（改 kind 会重释一切已存日戳）
-  if (s.terrain === "auto") { meta.genSeed = s.genSeed; meta.genStyle = s.genStyle; }
+  if (s.tpl) { meta.terrain = "snapshot"; meta.tpl = s.tpl; meta.tplSeed = meta.reliefSeed = Math.max(1, Math.floor(+(s.tplSeed as number)) || 1); }
+  else if (s.terrain === "auto") { meta.genSeed = s.genSeed; meta.genStyle = s.genStyle; }
   else if (s.genSeed) meta.reliefSeed = s.genSeed;   // 同 blankWorld
   /* 起伏缺省 0.6：新战场没有起伏＝类型与手雕高程都渲成光滑圆包（2026-08-08 实证——侵蚀与
      微地形全系于此系数；三张示例战术图均取 0.7 同档）。显式给 0 仍尊重＝有意全平,不落盘 */
@@ -114,8 +116,6 @@ export interface TacBakeOpts {
  */
 export interface SnapSource { field: ElevField; grid: Grid; wsurf: Float32Array; delta?: Float32Array | null }
 
-/** 快照的基底高程样点间距（子图格）：母图的嵌套解约 0.8 km 一个样点，四格一个不丢东西 */
-const SNAP_H_CELLS = 4;
 /* 取样扭曲 [幅度, 波长, 种子]，单位是母图的格。母图一格只有一个水陆标志、一种生态，照原样取，子图上的边界压在半格线上成直线：
    岸线取温和的四档，地类边界细档给足。高程与岸线同取一份（warpS，以战场中心为零点，战役所在的那一点不挪）——
    谷跟着弯，母图河网节点之间的直骨架不照样露在子图上，岸边的地面也对得上岸线 */
@@ -251,10 +251,8 @@ function bakeSnap(m: Meta, S: SnapSource, meta: Meta, invLon: (lon: number) => n
   return { snap: packSnap(bb, step, cols, rows, names, SEA, cls, hstep, hcols, hrows, hm), shift };
 }
 
-/** 重走出来的河线抽稀的容差（格）：离弦不到它的顶点不要——河道本身一格一个顶点地存在快照里，这里只管画的那条线 */
-const SNAP_RIVER_SIMPLIFY_CELLS = 0.2;
 /**
- * 把带过来的河在快照基底上重走（core/rivroute）：河的折线换成重走出来的，河道存进快照。没有可走的河＝null。
+ * 把带过来的河在快照基底上重走：河的折线换成重走出来的，河道存进快照。没有可走的河＝null。
  * 一条河在图幅里断成几段的，每段各成一条；不再带曲流强度（河已经沿着谷底走，再合成弯道就出了河谷）。
  * @param s0 还没有河道的快照  @param edges 子图的连线（坐标已是子图的）  @param shift 原折线上的点先经它挪到扭曲过的底稿上（bakeSnap 给的）
  */
@@ -265,23 +263,20 @@ function snapRivers(meta: Meta, s0: TerrainSnap, edges: Edge[], shift: (lon: num
   if (!sf) return null;
   const g = buildGridCells(meta, [], 0, undefined, sf), S = buildSurface(meta, [], g, 0), wat = waterMask(g), U = elevUnitM(meta), z = new Float32Array(cg.cols * cg.rows);
   for (let i = 0; i < z.length; i++) z[i] = wat[i] ? S.wsurf[i] * U : sf.m[i];
-  const { lonMin, latMin } = cg.bb, step = cg.step, cellKm = step * kmPerDeg(meta);
-  const routed = routeRivers(cg.cols, cg.rows, cellKm, z, wat, idx.map(k => ({
+  const { lonMin, latMin } = cg.bb, step = cg.step;
+  const rr = routeLines(cg, step * kmPerDeg(meta), z, wat, idx.map(k => ({
     pts: edges[k].pts!.map(p => { const q = shift(p[0], p[1]); return [(q[0] - lonMin) / step, (q[1] - latMin) / step] as [number, number]; }), ws: edges[k].ws, widthM: +(edges[k].widthM as number) || 0 })));
-  if (!routed.length) return null;
+  if (!rr) return null;
   const out = edges.slice(), used = new Map<number, number>();
-  for (const r of routed) {
-    const k = idx[r.src], e0 = edges[k], nth = used.get(k) || 0, nv = r.V.length >> 2;
+  for (const L of rr.lines) {
+    const k = idx[L.src], e0 = edges[k], nth = used.get(k) || 0;
     used.set(k, nth + 1);
-    const P: [number, number][] = [];
-    for (let q = 0; q < nv; q++) P.push([r.V[q * 4], r.V[q * 4 + 1]]);
-    const at = new Map(P.map((p, q) => [p, q])), kept = rdp(P, SNAP_RIVER_SIMPLIFY_CELLS);
-    const e: Edge = { ...clone(e0), pts: kept.map(p => [+(lonMin + p[0] * step).toFixed(5), +(latMin + p[1] * step).toFixed(5)]) };
+    const e: Edge = { ...clone(e0), pts: L.pts };
     delete e.mz;
-    if (e0.ws) e.ws = kept.map(p => Math.max(1, Math.round(r.w[at.get(p)!]))); else delete e.ws;
+    if (e0.ws) e.ws = L.w; else delete e.ws;
     if (nth) out.push(e); else out[k] = e;
   }
-  return { snap: { ...s0, riv: packRiv(routed.map(r => r.V), cellKm * 1000) }, edges: out };
+  return { snap: { ...s0, riv: rr.riv }, edges: out };
 }
 
 /** 母图快照的嵌套解倍率：固定，不跟本机内存走（母图放大到底时屏上的块，内存够的机器上也是这一档） */

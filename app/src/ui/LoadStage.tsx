@@ -24,7 +24,7 @@ export function LoadStage() {
     return () => clearTimeout(t);
   }, [st]);
   if (!shown) return null;
-  const steps = ["读取存档", "侵蚀计算" + (shown.renderer ? " · " + shown.renderer : ""), "时段过滤", "泥金落款"];
+  const steps = [shown.first || "读取存档", "侵蚀计算" + (shown.renderer ? " · " + shown.renderer : ""), "时段过滤", "泥金落款"];
   const step = Math.min(steps.length - 1, shown.step);
   const sub = step === 1 && pg ? SUB[pg.step] + (pg.step === "detail" ? (pg.total ? " " + pg.done + " / " + pg.total : "…") : "") : "";
   const w = step === 1 && pg ? (pg.step === "meso" ? 26 : pg.step === "work" ? 36 : 42 + 36 * (pg.total ? pg.done / pg.total : 0.5)) : STEP_W[step];

@@ -4,6 +4,8 @@
 export type WorldModel = "sphere" | "flat";
 export type TerrainMode = "auto" | "plain" | "island" | "sample" | "snapshot";
 export type GenStyle = "continent" | "archipelago" | "mono" | "multi" | "isles";
+/** 战场模板（core/battlefield）：独立新建的战术战场按它生成地形底稿 */
+export type TplKind = "pass" | "valley" | "hills";
 /** 气候档（meta.climate）：定陆地配色、林线与雪线（constants.CLIMATE · render/material.climLook），缺键＝出厂配色与雪线、无林线、不随纬度 */
 export type Climate = "polar" | "boreal" | "temperate" | "subtropical" | "tropical" | "arid";
 export type TerrainId =
@@ -58,6 +60,8 @@ export interface Meta {
   genRiv?: number;            // v2「河流多少」滑杆 0..1（起画水量；只定建图时画进 edges 的河，不进地形键；缺键＝中值）
   genWater?: number;          // v2「水量」滑杆 0..1（河宽按水量乘的倍数；同上）
   vault?: string;
+  tpl?: TplKind;              // 战场模板：这张战术图的地形底稿建图时按它生成（存在 terrainSnap 里，之后不重算）；缺键＝不是模板图
+  tplSeed?: number;           // 战场模板的种子（同上；「以此参数新建」照它预填）
   mapKind?: "tactical";
   outside?: "land";           // 图幅外是陆地：碰到图幅边的水体也按内陆湖定水面，图幅外铺纸色（缺键=海）
   period?: "modern";          // 时代（战术图）：现代解锁雷达等近现代账目；缺键＝古代＝既有图一字不变。⚠ 与 calendar.era（纪元前缀）无关

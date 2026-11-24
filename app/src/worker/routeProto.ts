@@ -1,7 +1,8 @@
 /* 寻路 Worker 协议（纯函数）：ctx=一次性上下文（网格重建与每次编辑后重发；grid 缺席＝沿用上一份），
    route/legs=按 id 应答；erode=侵蚀重铸（自带全部输入、不依赖 ctx——纯函数直测；带 nest 的单（块单、v2 图的工作档单）走 core/nested 的嵌套解，
    且程序化预览无 world 时照样可算）；carve=只算粗级切割量（分块精修各块共用）；vfield=视线判定用的规则场（规则场落定时推送一次，
-   viewshed 单只带观察者，sight 单带观察者 × 飞行目标，peaks 单算这份场的标高点峰表）；meso＝v2 图的中尺度稳态（带缓存的解就只派生），uplift＝在它上面解画抬升。
+   viewshed 单只带观察者，sight 单带观察者 × 飞行目标，peaks 单算这份场的标高点峰表）；meso＝v2 图的中尺度稳态（带缓存的解就只派生），uplift＝在它上面解画抬升；
+   tpl＝按战场模板生成一张战术图的地形底稿与河（建图时一次，自带输入）。
    协议层不碰 Worker API——node:test 直接测；入口(routeWorker.ts)与客户端(routeClient.ts)只做消息搬运。 */
 import { computeRoute, type ComputedRoute, type RoutePoint } from "../core/route.ts";
 import { unitLegs, type Leg } from "../core/units.ts";
@@ -10,9 +11,10 @@ import { sightTo, viewshed, type Observer, type SightHit, type ViewField, type V
 import { peakTable, type PeakTable } from "../core/spots.ts";
 import { gen2Meso, gen2Uplift, mesoKey, mesoState, riverParams, type BasinWaters, type Gen2Sg, type GenRiver, type MesoState, type UpliftCells } from "../core/gen2.ts";
 import { nestBaseOf, nestedField, nestSolOf, type NestBase, type NestSol } from "../core/nested.ts";
+import { templateTerrain } from "../core/battlefield.ts";
 import type { ElevField, FieldGeom } from "../core/elev.ts";
 import type { Grid } from "../core/grid.ts";
-import type { Arm, Meta, Unit, World } from "../core/types.ts";
+import type { Arm, Edge, Meta, TerrainSnap, Unit, World } from "../core/types.ts";
 
 export interface RouteCtx { meta?: Meta; grid?: Grid; roads?: Set<string>; world?: Pick<World, "nodes">; yearNow?: number; vfield?: ViewField;
   /** 中尺度车道留着的这张图的 Sg（按 mesoKey）与求解状态（中尺度单带回；只收到画抬升单时现建） */
@@ -39,7 +41,8 @@ export type RouteRequest =
   | { t: "sight"; id: number; reqs: SightReq[] }
   | { t: "peaks"; id: number }
   | { t: "meso"; id: number; meta: Meta; geom: FieldGeom; sg: Gen2Sg | null }
-  | { t: "uplift"; id: number; meta: Meta; geom: FieldGeom; sg: Gen2Sg | null; cells: UpliftCells };
+  | { t: "uplift"; id: number; meta: Meta; geom: FieldGeom; sg: Gen2Sg | null; cells: UpliftCells }
+  | { t: "tpl"; id: number; meta: Meta; geom: FieldGeom };
 
 /** 中尺度单的回执：sg 只在现算时带回（存缓存用），给了缓存的解就是 null；rivers 按单里 meta 的两个河流滑杆抽；
     nest＝块层嵌套解的静态场与这份解（缓存命中也带：host 手里那份 sg 已随单交给车道） */
@@ -56,7 +59,8 @@ export type RouteReply =
   | { t: "sight"; id: number; res: SightRes[] | null }
   | { t: "peaks"; id: number; res: PeakTable | null }
   | ({ t: "meso"; id: number } & MesoReply)
-  | ({ t: "uplift"; id: number } & UpliftReply);
+  | ({ t: "uplift"; id: number } & UpliftReply)
+  | { t: "tpl"; id: number; snap: TerrainSnap | null; edges: Edge[] };
 
 export function handleRouteMsg(st: RouteCtx, msg: RouteRequest): RouteReply | null {
   if (msg.t === "ctx") {
@@ -92,6 +96,7 @@ export function handleRouteMsg(st: RouteCtx, msg: RouteRequest): RouteReply | nu
     const r = gen2Uplift(m.st, msg.cells, riverParams(msg.meta));
     return { t: "uplift", id: msg.id, base: r.base, env: r.env, cls: r.cls, basin: r.basin, water: r.water, rivers: r.rivers, iters: r.iters, converged: r.converged, nest: nestSolOf(m.st, r.sol, r.up) };
   }
+  if (msg.t === "tpl") { const r = templateTerrain(msg.meta, msg.geom); return { t: "tpl", id: msg.id, snap: r ? r.snap : null, edges: r ? r.edges : [] }; }
   if (!st.grid || !st.world) {
     return msg.t === "route" ? { t: "route", id: msg.id, res: null } : { t: "legs", id: msg.id, legs: null };
   }

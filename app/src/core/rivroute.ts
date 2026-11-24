@@ -1,6 +1,8 @@
-/* 母图快照的河道：把母图带过来的河在快照基底上重走一遍，定出每条的谷底线。
-   只在生成战术图那一刻跑一次（core/tactical），结果存进快照；刻谷与展开在 core/snap。 */
-import { carveChannel, chanCells, rimFloor, SNAP_VALLEY_SLOPE } from "./snap.ts";
+/* 快照里的河道：把一组河（母图带过来的，或战场模板解出来的）在快照基底上重走一遍，定出每条的谷底线。
+   只在生成战术图那一刻跑一次（core/tactical、core/battlefield），结果存进快照；刻谷与展开在 core/snap。 */
+import { carveChannel, chanCells, packRiv, rimFloor, SNAP_VALLEY_SLOPE } from "./snap.ts";
+import { rdp } from "./geometry.ts";
+import type { BBox, SnapRiv } from "./types.ts";
 
 /** 重走时离原折线最远多少公里（母图半格：再远就不是母图画的那条河了） */
 export const ROUTE_CORRIDOR_KM = 3.3;
@@ -49,9 +51,10 @@ interface Job {
  * 走不通的照原折线。谷底线沿程只降不升。
  * @param z 逐格高程（米）：陆格是地面，水格是水面。**原地改**——刻过的谷留在里面
  * @param wat 1＝水格
+ * @param slope 刻谷的谷坡（米/米）；要与存进快照的那个数相同，否则展开时刻出来的谷与这里的对不上
  * @returns 每段一条，干流在前；图幅内不足两格的段不出
  */
-export function routeRivers(cols: number, rows: number, cellKm: number, z: Float32Array, wat: Uint8Array, rivers: RouteRiver[]): Routed[] {
+export function routeRivers(cols: number, rows: number, cellKm: number, z: Float32Array, wat: Uint8Array, rivers: RouteRiver[], slope = SNAP_VALLEY_SLOPE): Routed[] {
   const n = cols * rows, cellM = cellKm * 1000;
   /* 找路看的地面：陆格叠细起伏，水格照旧；种子取自地面本身，同一份输入走出同一条河 */
   const zr = Float32Array.from(z), seed0 = (Math.round(z[0]) * 31 + Math.round(z[n - 1]) * 17 + Math.round(z[n >> 1])) | 0;
@@ -264,8 +267,31 @@ export function routeRivers(cols: number, rows: number, cellKm: number, z: Float
     }
     if (firstOk < 0) continue;   // 整段都在水里
     for (let v = 0; v < firstOk; v++) V[v * 4 + 2] = V[firstOk * 4 + 2];
-    carveChannel(z, cols, rows, cellM, SNAP_VALLEY_SLOPE, V, wat, rim, thal, near, zmax);
+    carveChannel(z, cols, rows, cellM, slope, V, wat, rim, thal, near, zmax);
     out.push({ src: J.src, V, w: Float32Array.from(W) });
   }
   return out;
+}
+
+/** 重走出来的河线抽稀的容差（格）：离弦不到它的顶点不要——河道本身一格一个顶点地存在快照里，这里只管画的那条线 */
+const SNAP_RIVER_SIMPLIFY_CELLS = 0.2;
+/** 重走出来的一段河线：src＝rivers 的下标；pts 是这张图的经纬；w 逐点水面宽（米） */
+export interface SnapLine { src: number; pts: [number, number][]; w: number[] }
+/**
+ * 在一张图的地面上重走一组河（routeRivers），出画在图上的河线与存进快照的河道。没有可走的河＝null。
+ * @param g 这张图的网格几何
+ * @param z 逐格高程（米）：陆格是底稿展开出来的地面，水格是水面。**原地改**
+ * @param slope 谷坡（米/米）：缺省照母图快照的；山比它陡的图给大一些，否则河两侧的山坡被削
+ */
+export function routeLines(g: { bb: BBox; step: number; cols: number; rows: number }, cellKm: number, z: Float32Array, wat: Uint8Array, rivers: RouteRiver[], slope = SNAP_VALLEY_SLOPE): { riv: SnapRiv; lines: SnapLine[] } | null {
+  const routed = rivers.length ? routeRivers(g.cols, g.rows, cellKm, z, wat, rivers, slope) : [];
+  if (!routed.length) return null;
+  const { lonMin, latMin } = g.bb, step = g.step;
+  const lines = routed.map(r => {
+    const P: [number, number][] = [];
+    for (let q = 0; q < r.V.length >> 2; q++) P.push([r.V[q * 4], r.V[q * 4 + 1]]);
+    const at = new Map(P.map((p, q) => [p, q])), kept = rdp(P, SNAP_RIVER_SIMPLIFY_CELLS);
+    return { src: r.src, pts: kept.map(p => [+(lonMin + p[0] * step).toFixed(5), +(latMin + p[1] * step).toFixed(5)] as [number, number]), w: kept.map(p => Math.max(1, Math.round(r.w[at.get(p)!]))) };
+  });
+  return { riv: packRiv(routed.map(r => r.V), cellKm * 1000, slope), lines };
 }

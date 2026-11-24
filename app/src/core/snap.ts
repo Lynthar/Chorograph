@@ -3,6 +3,8 @@
 import { canonComposite, terrainProps } from "./constants.ts";
 import type { BBox, SnapRiv, TerrainSnap } from "./types.ts";
 
+/** 基底高程样点的间距（图上的格）：母图的嵌套解约 0.8 km 一个样点，四格一个不丢东西；战场模板照同一个间距求解 */
+export const SNAP_H_CELLS = 4;
 /** 栅格边长上限（格）：与地形网格的 2048 轴封顶同值，再大的是坏档 */
 export const SNAP_MAX_DIM = 2048;
 /** 类别表上限：复合地类远少于它，超了是坏档 */
@@ -84,12 +86,13 @@ export function packSnap(bb: BBox, step: number, cols: number, rows: number, nam
  * 打包河道（TerrainSnap.riv）。
  * @param chans 每条一个数组，逐顶点 [x, y, 谷底高程 m, 谷底半宽 m]，自上游向下游；x / y 是快照的格坐标
  * @param cellM 快照一格的边长（米）
+ * @param slope 谷坡（米/米）：河两侧陡过它的坡在刻谷时被削到它，山陡的图要给大一些
  */
-export function packRiv(chans: Float32Array[], cellM: number): SnapRiv {
+export function packRiv(chans: Float32Array[], cellM: number, slope = SNAP_VALLEY_SLOPE): SnapRiv {
   const tot = chans.reduce((a, c) => a + c.length, 0), b = new Uint8Array(tot * 4), dv = new DataView(b.buffer);
   let o = 0;
   for (const c of chans) for (let i = 0; i < c.length; i++, o += 4) dv.setFloat32(o, c[i], true);
-  return { n: chans.map(c => c.length >> 2), d: bytesToB64(b), cellM, slope: SNAP_VALLEY_SLOPE };
+  return { n: chans.map(c => c.length >> 2), d: bytesToB64(b), cellM, slope };
 }
 /** 解出各条河道的顶点；带非数或离谱值的那一条整条不要 */
 function unpackRiv(v: SnapRiv): Float32Array[] {

@@ -596,7 +596,8 @@ export function parseWhenInput(cal: CalendarSpec, tac: boolean, raw: unknown): n
 
 /* —— 图库开图加载舞台：朱印+图名+金进度+步骤行。library 开图流程步进
    0 读取存档→1 侵蚀计算（等到地形全部算完）→2 时段过滤→3 泥金落款；null=关（LoadStage 组件自带淡出）。 —— */
-export interface LoadStageState { name: string; step: number; renderer?: string; /** 有它就出「返回图库」：不等地形算完，回图库（后台照算） */ back?: () => void }
+export interface LoadStageState { name: string; step: number; renderer?: string; /** 有它就出「返回图库」：不等地形算完，回图库（后台照算） */ back?: () => void;
+  /** 第 0 步不是读存档时它的名字（新建模板图时是「生成地形」） */ first?: string }
 export const loadStageSig = signal<LoadStageState | null>(null);
 
 /* —— 检查器「随时编辑」：卡片「编辑」钮随时开表单，不再锁编辑模式

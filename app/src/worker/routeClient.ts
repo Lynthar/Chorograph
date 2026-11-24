@@ -11,7 +11,7 @@ import type { ElevField, FieldGeom } from "../core/elev.ts";
 import { mesoKey, type Gen2Sg, type UpliftCells } from "../core/gen2.ts";
 import type { ViewField } from "../core/viewshed.ts";
 import type { PeakTable } from "../core/spots.ts";
-import type { Arm, Meta, Unit, World } from "../core/types.ts";
+import type { Arm, Edge, Meta, TerrainSnap, Unit, World } from "../core/types.ts";
 
 export interface RouteContext { meta: Meta | undefined; grid: Grid; roads: Set<string>; world: World; yearNow: number }
 
@@ -56,6 +56,9 @@ export interface RouteClient {
   sight(reqs: SightReq[]): Promise<SightRes[] | null>;
   /** 已推规则场的标高点峰表（同车道）；Worker 挂掉时返 null */
   peaks(): Promise<PeakTable | null>;
+  /** 按战场模板生成地形底稿与河（建图时一次；另起一条用完即收的车道，60 km 的图一两秒、140 km 十秒上下）。
+      建不出 Worker 就同步算——只在建图那一刻跑；车道崩了或 meta 不是模板图返 null */
+  template(meta: Meta, geom: FieldGeom): Promise<{ snap: TerrainSnap; edges: Edge[] } | null>;
   dispose(): void;
 }
 
@@ -243,6 +246,20 @@ export function createRouteClient(): RouteClient {
     async peaks() {
       const r = await ask({ t: "peaks", id: ++seq });
       return r.t === "peaks" ? r.res : null;
+    },
+    template(meta, geom) {
+      const msg: RouteRequest = { t: "tpl", id: ++seq, meta, geom };
+      const pick = (r: RouteReply | null) => (r && r.t === "tpl" && r.snap ? { snap: r.snap, edges: r.edges } : null);
+      let tw: Worker;
+      try { tw = new RouteWorker(); }
+      catch { try { return Promise.resolve(pick(handleRouteMsg({}, msg))); } catch { return Promise.resolve(null); } }
+      return new Promise(res => {
+        const fin = (r: RouteReply | null): void => { try { tw.terminate(); } catch { /* 已死 */ } res(pick(r)); };
+        tw.onmessage = e => fin(e.data as RouteReply);
+        tw.onerror = () => fin(null);
+        tw.onmessageerror = () => fin(null);
+        tw.postMessage(msg);
+      });
     },
     async erode(input) {
       /* 优先走侵蚀专用 worker；它死了退回主 worker/同步回退。任一 worker 死时对应 kill 以

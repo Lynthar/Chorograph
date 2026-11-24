@@ -144,6 +144,16 @@ describe("静态守卫：生成器 v2 只用四则、开方与整数哈希", () 
   }
 });
 
+/* 战场模板的结果存进存档、建图之后不重算：同一个模板、种子与边长要在各浏览器出同一片地形，
+   所以模板自己的算式同样不许用各引擎可差 1 ULP 的函数（它解的也是稳态，流向树照样放大舍入）。 */
+describe("静态守卫：战场模板只用四则、开方与整数哈希", () => {
+  const src = readFileSync(path.join(SRC, "core/battlefield.ts"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+  it("core/battlefield.ts 不调超越函数、不用 ** 运算符", () => {
+    assert.deepStrictEqual(src.match(/\bMath\.(sin|cos|tan|asin|acos|atan2?|sinh|cosh|tanh|exp|expm1|log|log1p|log2|log10|pow|hypot|cbrt)\s*\(/g) || [], []);
+    assert.deepStrictEqual(src.match(/[\w)\]]\s*\*\*=?\s*[\w(+-]/g) || [], []);
+  });
+});
+
 /* 尺度常数的锚定登记：侵蚀、嵌套解、生成器与分块的每个顶层数值常数，都在下面四张表里登记它按什么锚定、是什么量。
    按格的量换格边时物理含义跟着变，而同一套算法要在 100 m 到 36 km 的格边上跑——新常数落笔前必须先答它按什么锚定。 */
 type Anchor = { by: "phys" | "grid" | "extent" | "px" | "none"; unit: string };

@@ -10,12 +10,13 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { blankWorld, clampWorldBBox, genRiverKey, genTerrKey, WORLD_KM_PER_DEG, WORLD_RADIUS_KM, type BlankWorldSpec } from "../core/world.ts";
 import { blankTacticalWorld, TAC_DIA_KM, type BlankTacSpec } from "../core/tactical.ts";
+import { TPL_NAME, TPL_ORDER, tplOf } from "../core/battlefield.ts";
 import { GEN_SEED_MAX } from "../core/terrain.ts";
 import { GEN2_SEED_MAX, isGen2, LAND_RANGE, landFrac, type Gen2Style } from "../core/gen2.ts";
 
 import { calOf, parseYearForm } from "../core/calendar.ts";
 import { DEFAULT_BBOX } from "../core/types.ts";
-import type { CalendarCfg, Climate, GenStyle, Meta, TerrainMode, WorldModel } from "../core/types.ts";
+import type { CalendarCfg, Climate, GenStyle, Meta, TerrainMode, TplKind, WorldModel } from "../core/types.ts";
 import { CLIMATE, CLIMATE_ORDER, PERIOD_NAME } from "../core/constants.ts";
 import { SNOW_M } from "../render/material.ts";
 import { tget } from "../core/util.ts";
@@ -82,9 +83,12 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
      否则四个单选无一命中，readSettings 落回 "auto"，「打开设置只调起伏点应用」就把整块大陆
      静默换成随机种子的程序化地形（真实存档踩到，同 sw_relief 首项抹值之症） */
   // 纯新建的缺省随图种：战术战场取空白平原（自动生成按图幅取形，任何战场都是一座环海孤岛）
-  const terrOf = (tac: boolean): string => base
-    ? (["auto", "plain", "island", "sample", "snapshot"].includes(base.terrain as string) ? base.terrain as string : "sample")
-    : (tac ? "plain" : "auto");
+  const terrOf = (tac: boolean): string => {
+    if (!base) return tac ? "plain" : "auto";
+    const t = ["auto", "plain", "island", "sample", "snapshot"].includes(base.terrain as string) ? base.terrain as string : "sample";
+    /* 新建的图拿不到别的图的底稿：模板图照同一个模板重新生成（只战术战场有），母图快照退回空白平原 */
+    return create && t === "snapshot" ? (tac && tplOf(base) ? "tpl" : "plain") : t;
+  };
   const [terr, setTerr] = useState<string>(() => terrOf(tacNew));
   const pickKind = (tac: boolean): void => { setTacNew(tac); setTerr(terrOf(tac)); };
   /* 生成器版本：战略图新建、既有战略图这次才切到自动生成，一律第二版（三档 + 两个滑杆）；
@@ -157,9 +161,11 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
   /* v2 自动生成不给「无」：起伏为 0 且无高程涂改时侵蚀整个不跑，山体只剩宏观网插值的光滑面。
      存档里已是 0 的 v2 图照列一项（悄悄换档＝点应用就换了观感），其余落在 0 上的改取自然 */
   const v2Auto = gen2On && terr === "auto";
+  /* 新建战术战场选了战场模板：同样不给「无」——底稿四百米一个样点，山坡上的细节全靠起伏与侵蚀补 */
+  const tplOn = create && tacNew && terr === "tpl";
   const [relPick, setRelPick] = useState<number | null>(null);   // 本次在下拉里选的档：这一行随图种挪位会重挂，靠它留住
   const relWant = relPick ?? relCur, relKeep0 = !create && isGen2(m) && relCur === 0;
-  const relShown = v2Auto && relWant === 0 && !relKeep0 ? 0.7 : relWant;
+  const relShown = (v2Auto || tplOn) && relWant === 0 && !relKeep0 ? 0.7 : relWant;
   const bb = (base && base.bbox) || { lonMin: 82, lonMax: 130, latMin: 22, latMax: 54 };
   const d = base
     ? { 名称: base.名称 || "新地图", model: base.worldModel || "sphere", radius: base.planetRadiusKm != null ? base.planetRadiusKm : 10000,
@@ -170,6 +176,9 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
         genRiv: base.genVer === 2 && base.genRiv != null ? +base.genRiv : 0.5, genWater: base.genVer === 2 && base.genWater != null ? +base.genWater : 0.5, vault: base.vault || "" }
     : { 名称: "新地图", model: "sphere", radius: 10000, kmdeg: "", lonMin: 82, lonMax: 130, latMin: 22, latMax: 54,
         genStyle: gen2On ? "mono" : "continent", genSeed: seed0, genLand: 0.5, genMtn: 0.5, genIsl: 0.5, genRiv: 0.5, genWater: 0.5, vault: String((worldSig.value?.meta || {}).vault || "") };
+  /* 战场模板：tplNow＝既有图是不是模板图；新建面板的预填取「以此参数新建」带来的那张图的模板与种子，没有就是河谷 */
+  const tplNow = create ? null : tplOf(m), tplPre: TplKind = (base && tplOf(base)) || "valley";
+  const tplSeedPre = base && tplOf(base) && +(base.tplSeed as number) > 0 ? +(base.tplSeed as number) : seed0;
   /* 战术分支预填（「以此参数新建」自战术图进来）：中心=图幅中心、直径=纬跨×每度里程 */
   const tacPre = base && base.mapKind === "tactical" && base.bbox
     ? { clon: +((base.bbox.lonMin + base.bbox.lonMax) / 2).toFixed(3), clat: +((base.bbox.latMin + base.bbox.latMax) / 2).toFixed(3),
@@ -205,12 +214,12 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
   /** 「地势起伏」一行：自动生成（v2）排在三个滑杆下、不给「无」，其余图排在最细等高距上方。普通函数返回节点，不是组件 */
   const reliefRow = () => {
     const opts: [number, string][] = [[0.35, "柔和"], [0.7, "自然"], [1, "险峻"]];
-    if (!v2Auto) opts.unshift([0, "无（不加起伏，也不侵蚀）"]);
+    if (!v2Auto && !tplOn) opts.unshift([0, "无（不加起伏，也不侵蚀）"]);
     /* 档外值另立一项、按存档值算（选走了也留在列表里）：无一 option 命中＝浏览器选首项 */
     const oddV = opts.some(([v]) => v === relCur) || (relCur === 0 && !relKeep0) ? null : relCur;
-    const tip = (v2Auto ? "山脉多少与高低由上面的「山地多少」定，这里只管山里的细节。" : "")
+    const tip = (v2Auto ? "山脉多少与高低由上面的「山地多少」定，这里只管山里的细节。" : tplOn ? "山有多高由模板和种子定，这里只管山里的细节。" : "")
       + "在地形原有的高度上给山地加细碎起伏，越高越崎岖；侵蚀顺着起伏刻出沟谷，起伏越大沟谷越深。"
-      + (v2Auto ? "自动生成的图没有「无」：不加起伏就不跑侵蚀，山体只剩一片光滑。" : "选「无」不加起伏，图上没有高程涂改时也不跑侵蚀。")
+      + (v2Auto ? "自动生成的图没有「无」：不加起伏就不跑侵蚀，山体只剩一片光滑。" : tplOn ? "按模板生成的图不给「无」：模板的底稿四百米一个样点，更细的全靠起伏与侵蚀补。" : "选「无」不加起伏，图上没有高程涂改时也不跑侵蚀。")
       + "光标读数、等高线、标高点、视域都按改后的高程算；你画的地形与高程涂改不受影响。只想让画面更立体，改界面偏好里的「山影深浅」";
     return (
       <div class="setrow"><label for="sw_relief">地势起伏</label>
@@ -220,7 +229,7 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
           {oddV != null && <option value={String(oddV)} selected={relShown === oddV}>{oddV === 0 ? "无（旧设置：不加起伏，也不侵蚀）" : `${oddV}（自定义）`}</option>}
           {opts.map(([v, 名]) => <option key={v} value={String(v)} selected={v === relShown}>{名}</option>)}
         </select>
-        <span class="sub" title={tip}>{v2Auto ? "山里有多崎岖、沟谷刻多深；山脉多少看「山地多少」" : "山地有多崎岖、沟谷刻多深；改了高程读数跟着变"}</span>
+        <span class="sub" title={tip}>{v2Auto ? "山里有多崎岖、沟谷刻多深；山脉多少看「山地多少」" : tplOn ? "山里有多崎岖、沟谷刻多深；山有多高由模板定" : "山地有多崎岖、沟谷刻多深；改了高程读数跟着变"}</span>
       </div>
     );
   };
@@ -291,7 +300,7 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
       const mm = w.meta, rk = genRiverKey(mm), tk = genTerrKey(mm);
       mm.名称 = q<HTMLInputElement>("#sw_name").value.trim() || "未命名世界";
       mm.terrain = (((box.current!.querySelector('[name=sw_terr]:checked') as HTMLInputElement | null)?.value) || "auto") as TerrainMode;
-      if (mm.terrain !== "snapshot") delete w.terrainSnap;   // 改选别的地形初稿＝不要母图快照了（撤销能拿回来）
+      if (mm.terrain !== "snapshot") { delete w.terrainSnap; delete mm.tpl; delete mm.tplSeed; }   // 改选别的地形初稿＝不要这份底稿了（撤销能拿回来）
       if (mm.terrain === "auto") {
         mm.genSeed = Math.max(1, parseInt(q<HTMLInputElement>("#sw_genseed").value, 10) || randSeed(gen2On));
         const g = readGen();
@@ -341,12 +350,16 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
     const cal = calOf(s.calendar);
     const yr = parseYearForm(cal, q<HTMLInputElement>("#sw_byear").value);
     const cm = num("sw_contourm", 0);
+    /* 战场模板：单选项的值不是一种 TerrainMode，换成模板键交给 blankTacticalWorld（它把地形初稿记成 snapshot） */
+    const tplEl = box.current!.querySelector<HTMLSelectElement>("#sw_tpl");
+    const tk = (s.terrain as string) === "tpl" && tplEl && tget(TPL_NAME, tplEl.value) ? tplEl.value as TplKind : undefined;
     return {
       名称: s.名称, kmPerDeg: s.kmPerDeg,
       lon: num("sw_clon", 114), lat: num("sw_clat", 38),
       diaKm: num("sw_dia", 20),
       battleYear: yr == null ? 0 : yr,
-      calendar: s.calendar, terrain: s.terrain, genSeed: s.genSeed, genStyle: s.genStyle,
+      calendar: s.calendar, terrain: tk || (s.terrain as string) === "tpl" ? "plain" : s.terrain, genSeed: s.genSeed, genStyle: s.genStyle,
+      tpl: tk, tplSeed: tk ? Math.max(1, parseInt(q<HTMLInputElement>("#sw_tplseed").value, 10) || seed0) : undefined,
       relief: s.relief, contourM: cm > 0 ? cm : undefined, vault: s.vault,
       period: periodEl()?.value === "modern" ? "modern" : undefined
     };
@@ -521,13 +534,28 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
 
       <h4>地形</h4>
       <div class="setrow" role="group" aria-labelledby="sw_terr_lab"><label id="sw_terr_lab">地形初稿</label>
-        <label><input type="radio" name="sw_terr" value="auto" checked={terr === "auto"} onChange={() => setTerr("auto")} /> 自动生成</label>
+        {/* 新建战术战场不给「自动生成」（按图幅取形，任何战场都是一座环海的岛），给战场模板；「以此参数新建」自旧的自动生成战术图进来时照列 */}
+        {create && tacNew && <label title="按战场的类型生成地形：选一种模板、给一颗种子"><input type="radio" name="sw_terr" value="tpl" checked={terr === "tpl"} onChange={() => setTerr("tpl")} /> 战场模板</label>}
+        {(!(create && tacNew) || terr === "auto") && <label><input type="radio" name="sw_terr" value="auto" checked={terr === "auto"} onChange={() => setTerr("auto")} /> 自动生成</label>}
         <label><input type="radio" name="sw_terr" value="plain" checked={terr === "plain"} onChange={() => setTerr("plain")} /> 空白平原</label>
         {terr === "sample" && <label><input type="radio" name="sw_terr" value="sample" checked onChange={() => setTerr("sample")} /> 示例大陆</label>}
         {terr === "island" && <label><input type="radio" name="sw_terr" value="island" checked onChange={() => setTerr("island")} /> 四海环岛</label>}
-        {terr === "snapshot" && <label title="生成这张战术图时从母图取来的地形；改选别的项并应用＝不再用它"><input type="radio" name="sw_terr" value="snapshot" checked onChange={() => setTerr("snapshot")} /> 母图快照</label>}
-        <span class="sub" title="「自动生成」按种子程序化生成海岸线、山川与生态；编辑模式可继续涂改，涂改过的格子（terrainOverrides）始终压在初稿之上">只是底子，之后可继续涂改</span>
+        {terr === "snapshot" && (tplNow
+          ? <label title="建图时按战场模板生成的地形；改选别的项并应用＝不再用它"><input type="radio" name="sw_terr" value="snapshot" checked onChange={() => setTerr("snapshot")} /> 战场模板</label>
+          : <label title="生成这张战术图时从母图取来的地形；改选别的项并应用＝不再用它"><input type="radio" name="sw_terr" value="snapshot" checked onChange={() => setTerr("snapshot")} /> 母图快照</label>)}
+        {terr === "snapshot" && tplNow
+          ? <span class="sub" title="同一个模板、同一颗种子、同一个边长生成的是同一片地形；要换一片，用「以此参数新建」改种子另建一张">{TPL_NAME[tplNow]} · 种子 {String(m.tplSeed ?? 1)}，建图时按模板生成</span>
+          : <span class="sub" title="「自动生成」按种子程序化生成海岸线、山川与生态；编辑模式可继续涂改，涂改过的格子（terrainOverrides）始终压在初稿之上">只是底子，之后可继续涂改</span>}
       </div>
+      {create && tacNew && <div class="setrow" style={{ display: tplOn ? "flex" : "none" }}><label for="sw_tpl">模板</label>
+        {/* 初值落在 option 的 selected 上（同 sw_relief） */}
+        <select id="sw_tpl" title="山口＝一道山岭横过战场，战场中心附近一处垭口；河谷＝一条大河沿谷地穿过战场，两侧是丘陵或山地；丘陵＝整片缓丘，一条小河穿过">
+          {TPL_ORDER.map(k => <option key={k} value={k} selected={tplPre === k}>{TPL_NAME[k]}</option>)}
+        </select>
+        <input type="number" id="sw_tplseed" aria-label="模板 · 种子" min={1} step={1} style={{ width: "6.5em" }} title="随机种子——同一个模板、同一颗种子、同一个边长，生成的是同一片地形" defaultValue={String(tplSeedPre)} />
+        <button type="button" class="tbtn" title="随机换一颗种子，生成另一片地形" onClick={() => { q<HTMLInputElement>("#sw_tplseed").value = String(randSeed(false)); }}>⟳ 换一换</button>
+        <span class="sub" title="山有多高、河往哪流由模板和种子定，河画成普通的河流；建好之后照常涂改。创建时要算一会儿：边长 60 km 一两秒，140 km 十秒上下">山与河由模板和种子定；建好之后照常涂改</span>
+      </div>}
       <div class="setrow" id="swGenRow" style={{ display: terr === "auto" ? "flex" : "none" }}><label>生成参数</label>
         {gen2On
           ? <select id="sw_genstyle" key="g2" aria-label="生成参数 · 风格" title="单块大陆＝一块主陆加近岸小岛；多块大陆＝两到四块大陆隔着海峡；群岛＝十几到几十个岛">

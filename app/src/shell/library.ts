@@ -18,6 +18,8 @@ import { FAC_PALETTE, outsideCount, pullIntoFrame } from "../app/editops.ts";
 import { phasesOf, yearRangeOf } from "../core/time.ts";
 import { validateWorld, formatIssues, worldCap } from "../core/validate.ts";
 import { createTacticalWorld } from "../core/tactical.ts";
+import { tplOf } from "../core/battlefield.ts";
+import { gridGeom } from "../core/grid.ts";
 import type { ErodeMode } from "../core/erode.ts";
 import { contourStepOf, riverSet, terrainOpts } from "../render/renderer.ts";
 import { PAPER } from "../render/material.ts";
@@ -443,6 +445,21 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
     }
   }
 
+  /** 新建：入库并打开。战场模板图先把地形底稿生成出来再入库（Worker 里算，加载页盖着）；没生成成功就不建这张图——
+      带着模板键而没有底稿的图打开是整幅平原，设置里却写着模板 */
+  async function createNew(w: World): Promise<void> {
+    const name = (w.meta || ({} as Meta)).名称 || "新地图";
+    if (!tplOf(w.meta) || w.terrainSnap) { await importWorld(w, name); return; }
+    loadStageSig.value = { name, step: 0, first: "生成地形" };
+    try {
+      await paintFrame();
+      const r = await ctx.routeClient.template(w.meta, gridGeom(w.meta));
+      if (!r) { alert("按模板生成地形没有成功，这张图没有创建。\n可以换一颗种子再试，或把地形初稿改成「空白平原」。"); return; }
+      w.terrainSnap = r.snap; w.edges = r.edges;
+      await importWorld(w, name);
+    } finally { loadStageSig.value = null; }
+  }
+
   /* ================= GeoJSON 导入 ================= */
   /* 点→地点 · 线→连线 · 面→涂域与/或边界折线。扫描完先开弹层定字段映射，
      再按落点分两条路：新建一张图走 importWorld，并入当前图走 mutateWorld＝一步撤销。
@@ -675,7 +692,7 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
       refreshLib();
     },
     /* 设置弹层「✔ 创建此地图」：blankWorld 由组件按表单生成，这里只负责入库并打开 */
-    createWorld(w) { importWorld(w, (w.meta || ({} as Meta)).名称 || "新地图").catch(e => alert("创建失败：" + errText(e))); },
+    createWorld(w) { createNew(w).catch(e => alert("创建失败：" + errText(e))); },
     /* 设置弹层「📂 导入 JSON」：替换当前图内容（可撤销；对齐旧 importMode="current"） */
     replaceCurrent(json, srcName) {
       const w = worldSig.peek();
