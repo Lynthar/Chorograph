@@ -8,7 +8,7 @@ import { chaikin, chaikinOpen, convexHull, edgeLenKm, meander, pointInPoly, poly
 import { genHeightAt, genLandformOf, genSeaLevel, genTerrainAt, GEN_COAST_BAND, GEN_HILL, GEN_MOUNTAIN, GEN_SEED_MAX, seedTerrain } from "../src/core/terrain.ts";
 import { activeAt, spanCrossed, evCurrentAt, evFutureAt, opVisibleAt, ownerAt, paintLayersAt, strategicExtent, yearRangeOf } from "../src/core/time.ts";
 import { BASE_SLOPE_DEG, CONTOUR_HYST, CONTOUR_LEVELS, CONTOUR_PX, DH_MAX_M, SEABED_SLOPE_DEG, SHORE_E, baseElev, buildElevField, dhOf, coarseField, shrinkField, contourStats, contourStepFor, elevBilinear, elevFromGenH, elevSmooth, elevUnitM, heightStepM, upliftCells, upliftOn, waterMask, waterSurface, type ElevField } from "../src/core/elev.ts";
-import { STRAT_GRID_MAX, autoGridN, buildGridCells, gridStepDeg, roadCellSet, stampRect, type Grid } from "../src/core/grid.ts";
+import { STRAT_GRID_MAX, autoGridN, buildGridCells, gridGeom, gridStepDeg, roadCellSet, stampRect, type Grid } from "../src/core/grid.ts";
 import { erodeBasis, erodeGate, erodeInput, erodeMode } from "../src/core/erode.ts";
 import { peakTable, pickPeaks, waterSpots, type PickOpts } from "../src/core/spots.ts";
 import { handleRouteMsg } from "../src/worker/routeProto.ts";
@@ -35,9 +35,9 @@ import { DECOR_CAP, decorSizePx, drawDecor, pickDecor } from "../src/render/deco
 import { legendItems } from "../src/render/legend.ts";
 import { CLIM_STOPS, ELEV_RAMP, FOREST_CANOPY, FX, MICRO_F0, NOISE, NRM0, SNOW_LAT_M, climLook, climRampColor, climRampGLSL, beachOf, beachK, decoGate, exagFor, marshGate, materialFor, materialTable, octaveGate, paperOf, rampColor, rampGLSL, blendSharp, shoreElev, shoreGLSL, SHADE_LIGHT, shadeGain, slopeKOf, snowEOf, snowLatGLSL, snowLatM, snowSpec } from "../src/render/material.ts";
 import { terrainOpts, contourStepOf } from "../src/render/renderer.ts";
-import { CLIMATE, CLIMATE_ORDER, allComposites } from "../src/core/constants.ts";
+import { CLIMATE, CLIMATE_ORDER, allComposites, canonComposite } from "../src/core/constants.ts";
 import { poolInsert } from "../src/app/stamps.ts";
-import type { Edge, Meta, World, WorldNode } from "../src/core/types.ts";
+import type { Edge, HeightOverride, Meta, TerrainOverride, World, WorldNode } from "../src/core/types.ts";
 import { validateWorld } from "../src/core/validate.ts";
 import { existsSync, readFileSync } from "node:fs";
 
@@ -2118,6 +2118,33 @@ describe("战术图生成（快照烘焙）", () => {
     units: []
   });
   const ev = { id: "evHL", 名称: "会战", type: "event", evtype: "battle", lon: 112.0, lat: 34.5, year: 3107 } as WorldNode;
+  /** 母图涂改带进子图的对账：子图每格盖到的高程合计 / 地貌，与该格格心逆投影回母图那一格的逐格相同（只看有涂改的格）。
+      bad＝对不上的格，hit＝母图那边有涂改的子图格 */
+  const carryCheck = (src: World, w: World, c: WorldNode, yr: number): { bad: number; hit: number } => {
+    const pg = gridGeom(src.meta), cg = gridGeom(w.meta), cos = lonCos(src.meta, c.lat), N = pg.cols * pg.rows, M = cg.cols * cg.rows;
+    const hP = new Float64Array(N), tP: (string | null)[] = new Array(N).fill(null), hK = new Float64Array(M), tK: (string | null)[] = new Array(M).fill(null);
+    const stamp = (list: (TerrainOverride | HeightOverride)[] | undefined, g: ReturnType<typeof gridGeom>, h: Float64Array, t: (string | null)[]) => {
+      for (const o of list || []) {
+        if (!activeAt(o, yr)) continue;
+        const rc = stampRect(o, g); if (!rc) continue;
+        for (let r = rc.r0; r <= rc.r1; r++) for (let x = rc.c0; x <= rc.c1; x++) {
+          const i = r * g.cols + x;
+          if ("dh" in o) h[i] += o.dh; else t[i] = canonComposite(o.t);
+        }
+      }
+    };
+    stamp(src.heightOverrides, pg, hP, tP); stamp(src.terrainOverrides, pg, hP, tP);
+    stamp(w.heightOverrides, cg, hK, tK); stamp(w.terrainOverrides, cg, hK, tK);
+    let bad = 0, hit = 0;
+    for (let r = 0; r < cg.rows; r++) for (let x = 0; x < cg.cols; x++) {
+      const lon = c.lon + (cg.bb.lonMin + (x + 0.5) * cg.step - c.lon) / cos, lat = cg.bb.latMin + (r + 0.5) * cg.step;
+      const pc = Math.floor((lon - pg.bb.lonMin) / pg.step), pr = Math.floor((lat - pg.bb.latMin) / pg.step), j = pr * pg.cols + pc, i = r * cg.cols + x;
+      const inP = pc >= 0 && pr >= 0 && pc < pg.cols && pr < pg.rows, wh = inP ? hP[j] : 0, wt = inP ? tP[j] : null;
+      if (wh || wt) hit++;
+      if (Math.abs(hK[i] - wh) > 1e-9 || tK[i] !== wt) bad++;
+    }
+    return { bad, hit };
+  };
 
   it("生成器画的河带进战术图后是普通的河：去掉 gen 标记，水面宽照留", () => {
     const src = srcWorld();
@@ -2162,27 +2189,50 @@ describe("战术图生成（快照烘焙）", () => {
     assert.strictEqual(in2.lon, +(112 + 0.2 * cosc).toFixed(4), "东偏 0.2° 的城按 cosφ 折进平面");
     assert.strictEqual(in2.lat, 34.4, "纬向不折");
     assert.strictEqual(w.nodes.find(n => n.id === "in1")!.lon, 112, "中心处的点不动");
-    const ov = w.terrainOverrides.find(o => o.t === "water")!;
-    assert.strictEqual(ov.lon, +(112 + 0.1 * cosc).toFixed(4), "涂改块心同规投影（块尺寸 step 原样＝粗块初稿的既有近似）");
+    const cc = carryCheck(srcWorld(), w, ev, 3107);
+    assert.ok(cc.hit > 0 && cc.bad === 0, `涂改按格心逆投影回母图取（对不上 ${cc.bad} / ${cc.hit} 格）`);
     /* 物理核对：in2 与中心的东西向距离,平面账 ＝ 母图球面账（这正是投影的目的;照抄经纬会 +27%@34.5°） */
     const flatKm = Math.abs(in2.lon - 112) * w.meta.kmPerDeg!;
     const sphereKm = 0.2 * (2 * Math.PI * 10000 / 360) * cosc;
     assert.ok(Math.abs(flatKm - sphereKm) < 0.2, `平面账 ${flatKm.toFixed(1)}km ≈ 球面账 ${sphereKm.toFixed(1)}km`);
   });
-  it("高程涂改与起伏随烘焙继承（bbox 内当年、step 补 1、时段剥离）", () => {
+  it("高程涂改与起伏随烘焙继承（当年生效的才带、时段剥离、罩住的子图格＝母图那一格）", () => {
     const src = srcWorld();
     src.meta.relief = 0.7; src.meta.elevUnitM = 1500; src.meta.contourM = 100;
     src.heightOverrides = [
-      { lon: 112.0, lat: 34.5, dh: 0.2 },                    // 带入，step 补 1
+      { lon: 112.0, lat: 34.5, dh: 0.2 },                    // 带入：没有 step＝母图一格
       { lon: 120.0, lat: 40.0, dh: 0.3 },                    // 出界剔除
       { lon: 112.1, lat: 34.4, dh: 0.1, until: 3050 }        // 当年失效剔除
     ];
     const w = createTacticalWorld(src, ev, 200, {});
-    assert.deepStrictEqual(w.heightOverrides, [{ lon: 112.0, lat: 34.5, dh: 0.2, step: 1 }]);
+    assert.ok(w.heightOverrides!.length > 0 && w.heightOverrides!.every(o => o.dh === 0.2 && !("until" in o)), "只带当年生效的那一条，时段剥离");
+    const cc = carryCheck(src, w, ev, 3107);
+    assert.ok(cc.hit > 0 && cc.bad === 0, `子图罩住的格＝母图那一格（对不上 ${cc.bad} / ${cc.hit} 格）`);
     assert.ok(!("upliftOverrides" in createTacticalWorld({ ...src, upliftOverrides: [{ lon: 112.0, lat: 34.5, peakM: 3000 }] }, ev, 200, {})), "画抬升不随烘焙进战术图（战术图不解中尺度）");
     assert.strictEqual(w.meta.relief, 0.7);
     assert.strictEqual(w.meta.elevUnitM, 1500);
     assert.strictEqual(w.meta.contourM, 100);
+  });
+  it("母图涂改按子图格网重盖：球面母图相邻的章不在子图上压出双倍，同尺度的战术母图不错格、不漏格", () => {
+    // 球面平原战略图：一块逐格高程涂改、一枚 1° 粗章、一枚没有 step 的；子图格心与母图格边错开
+    const s = blankWorld({ 名称: "球", terrain: "plain", worldModel: "sphere", planetRadiusKm: 6371, bbox: { lonMin: 100, lonMax: 120, latMin: 30, latMax: 45 } }, "d"), g = gridGeom(s.meta);
+    s.heightOverrides = [{ lon: 110.2, lat: 37.1, dh: 0.03, step: 1 }, { lon: 110.05, lat: 36.95, dh: -0.02 }];
+    for (let r = 110; r < 125; r++) for (let c = 160; c < 175; c++) s.heightOverrides.push({ lon: +(g.bb.lonMin + (c + 0.5) * g.step).toFixed(4), lat: +(g.bb.latMin + (r + 0.5) * g.step).toFixed(4), dh: 0.05, step: +g.step.toFixed(7) });
+    for (const [lon, lat, d] of [[110.0123, 37.0071, 60], [110.2, 37.2, 20]] as const) {
+      const e = { id: "e", type: "event", lon, lat, year: 0 } as WorldNode, w = createTacticalWorld(s, e, d, {}), cc = carryCheck(s, w, e, 0);
+      assert.ok(cc.hit > 0 && cc.bad === 0, `球面母图→${d} km：对不上 ${cc.bad} / ${cc.hit} 格`);
+    }
+    // 平面战术图：逐格的高程与地貌涂改，子图中心错开小半格
+    const t = blankTacticalWorld({ 名称: "平", lon: 114, lat: 38, diaKm: 60, battleYear: 100 }, "d"), tg = gridGeom(t.meta);
+    t.heightOverrides = []; t.terrainOverrides = [];
+    for (let r = 250; r < 350; r++) for (let c = 250; c < 350; c++) {
+      const lon = +(tg.bb.lonMin + (c + 0.5) * tg.step).toFixed(4), lat = +(tg.bb.latMin + (r + 0.5) * tg.step).toFixed(4), step = +tg.step.toFixed(7);
+      t.heightOverrides.push({ lon, lat, dh: 0.01 * ((r + c) % 7), step });
+      if ((r * 3 + c) % 5 === 0) t.terrainOverrides.push({ lon, lat, t: "mountain", step });
+    }
+    const e = { id: "e", type: "event", lon: 114.00037, lat: 38.00041, year: 100 } as WorldNode, w = createTacticalWorld(t, e, 20, {}), cc = carryCheck(t, w, e, 100);
+    assert.ok(cc.hit > 1000 && cc.bad === 0, `战术母图→20 km：对不上 ${cc.bad} / ${cc.hit} 格`);
+    assert.ok(w.heightOverrides!.length <= t.heightOverrides.length, "同尺度的章一格一枚，不比母图多");
   });
   /* —— 底稿快照物化（2026-08-26）：auto/island 底稿锚图框,子图换 bbox 即重摇（实测同点 78~94% 不同）——
      烘焙改为把母图当年可见网格烙成子图涂改、子图底稿 plain。下三测锁「母子图同点地貌一致」不变量。 —— */
@@ -2268,7 +2318,7 @@ describe("战术图生成（快照烘焙）", () => {
     src.baseOverrides = { height: [], terrain: src.terrainOverrides.slice(0, 1) };
     const kid = createTacticalWorld(src, ev, 60, {});
     assert.deepStrictEqual(kid.baseOverrides!.height, [], "母图记的空高程：子图也空");
-    assert.strictEqual(kid.heightOverrides!.length, 1, "现状的高程涂改照旧带过来");
+    assert.ok(kid.heightOverrides!.length > 0 && kid.heightOverrides!.every(o => o.dh === 0.2), "现状的高程涂改照旧带过来");
     const only = createTacticalWorld({ ...src, terrainOverrides: src.terrainOverrides.slice(0, 1) }, ev, 60, {});
     assert.deepStrictEqual(kid.baseOverrides!.terrain, only.terrainOverrides, "地貌那一轴＝拿母图记的那份照同一条路烘出来的");
     src.baseOverrides = {};
@@ -2298,13 +2348,17 @@ describe("战术图生成（快照烘焙）", () => {
     assert.ok(!("since" in in1) && !("until" in in1), "存在时段剥离");
     assert.ok(!("faction" in w.nodes[1]), "无归属者不留 faction 键");
   });
-  it("连线：仅两端都在的当年连线；布景/涂改按 bbox+当年，涂改补 step；派系按存续+涂域烘焙", () => {
+  it("连线：仅两端都在的当年连线；布景/涂改按 bbox+当年，涂改重盖成子图格网上的章；派系按存续+涂域烘焙", () => {
     const w = createTacticalWorld(srcWorld(), ev, 200, {});
     assert.strictEqual(w.edges.length, 1, "一端出界的连线剔除");
     assert.ok(!("since" in w.edges[0]));
     assert.deepStrictEqual(w.decor.map(d => d.id), ["d1"], "出界布景剔除");
-    assert.strictEqual(w.terrainOverrides.length, 2, "出界涂改剔除");
-    assert.strictEqual(w.terrainOverrides[0].step, 1, "无 step 的涂改补 1（战略粗块）");
+    assert.ok(w.terrainOverrides.length > 0 && !w.terrainOverrides.some(o => o.t === "forest"), "出界涂改剔除");
+    const cg = gridGeom(w.meta);
+    for (const o of w.terrainOverrides) {
+      const rc = stampRect(o, cg)!, k = rc.c1 - rc.c0 + 1;
+      assert.ok(k === rc.r1 - rc.r0 + 1 && Math.abs(o.lon - (cg.bb.lonMin + (rc.c0 + k / 2) * cg.step)) < 1e-5, "章是对齐子图格网的方块");
+    }
     assert.deepStrictEqual(w.factions.map(f => f.id), ["fa", "fp"], "未存续派系(fb)剔除");
     const fp = w.factions.find(f => f.id === "fp")!;
     assert.strictEqual(fp.paint!.length, 1, "仅当年生效涂域层(空层保留=不回退据点凸包)");

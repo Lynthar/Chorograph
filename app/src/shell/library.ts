@@ -34,7 +34,7 @@ import { calOf, fmtT, fmtWhen } from "../core/calendar.ts";
 import { worldSig, yearSig, selSig, hoverSig, layersSig, setWorldState, libViewSig, libActionsSig,
   playingSig, togglePlay, stopPlay, closeSettings, mutateWorld, pushHistoryOnce, clearOpSel, cancelOpDraw,
   routePtsSig, routeResSig, linkFromSig, unitLegsSig, uiPrefsSig, terrainStyleSig,
-  gridVerSig, editVerSig, showToast, loadStageSig, saveConflictSig, readOnlySig, geoImportSig, ruleFieldSig, type LibActions }
+  gridVerSig, editVerSig, showToast, loadStageSig, saveConflictSig, readOnlySig, geoImportSig, ruleFieldSig, settingsSig, type LibActions }
   from "../app/state.ts";
 import type { ShellCtx, FolderHandle } from "./ctx.ts";
 import type { DeepLink } from "./deeplink.ts";
@@ -446,7 +446,7 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
   }
 
   /** 新建：入库并打开。战场模板图先把地形底稿生成出来再入库（Worker 里算，加载页盖着）；没生成成功就不建这张图——
-      带着模板键而没有底稿的图打开是整幅平原，设置里却写着模板 */
+      带着模板键而没有底稿的图打开是整幅平原，设置里却写着模板。没成功时按刚填的参数重开新建面板（点创建时面板已关） */
   async function createNew(w: World): Promise<void> {
     const name = (w.meta || ({} as Meta)).名称 || "新地图";
     if (!tplOf(w.meta) || w.terrainSnap) { await importWorld(w, name); return; }
@@ -454,7 +454,11 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
     try {
       await paintFrame();
       const r = await ctx.routeClient.template(w.meta, gridGeom(w.meta));
-      if (!r) { alert("按模板生成地形没有成功，这张图没有创建。\n可以换一颗种子再试，或把地形初稿改成「空白平原」。"); return; }
+      if (!r) {
+        alert("按模板生成地形没有成功，这张图没有创建。\n可以换一颗种子再试，或把地形初稿改成「空白平原」。");
+        settingsSig.value = { mode: "create", token: (settingsSig.peek() || { token: 0 }).token + 1, from: w.meta };
+        return;
+      }
       w.terrainSnap = r.snap; w.edges = r.edges;
       await importWorld(w, name);
     } finally { loadStageSig.value = null; }

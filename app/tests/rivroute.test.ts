@@ -45,6 +45,25 @@ describe("重走河道：路线", () => {
     const a = ground({ sill: true }), b = ground({ sill: true });
     assert.deepStrictEqual(routeRivers(C, R, KM, a.z, a.wat, [line(20.5)])[0].V, routeRivers(C, R, KM, b.z, b.wat, [line(20.5)])[0].V);
   });
+  it("支流的原折线出了图幅，重走时先下进干流的谷：在那里汇入干流，不顺着干流的谷走到图边", () => {
+    const { z, wat } = ground();
+    const out = routeRivers(C, R, KM, z, wat, [line(20.5), { pts: [[30.5, R + 3], [30.5, 25], [C + 3, 25]], widthM: 60 }]);
+    assert.deepStrictEqual(out.map(r => r.src), [0, 1], "干流在前");
+    const main = chanCells(out[0].V, C, R), on = new Set(main.i), t = xyz(out[1].V), n = t.x.length;
+    assert.ok(t.x[n - 1] < C - 5, `支流末端在第 ${t.x[n - 1].toFixed(1)} 列，走到了图边`);
+    assert.ok(on.has(at(Math.floor(t.x[n - 1]), Math.floor(t.y[n - 1]))), "支流末端落在干流的河道格上");
+    const along = t.x.filter((x, k) => on.has(at(Math.floor(x), Math.floor(t.y[k])))).length;
+    assert.ok(along <= 2, `支流有 ${along} 个顶点压在干流的河道格上`);
+    assert.ok(nonIncreasing(t.z), "支流谷底线有回升");
+  });
+  it("出图那头在图边的带里沿边走：从进带的地方直着出图", () => {
+    const K = 0.1, z = new Float32Array(C * R), wat = new Uint8Array(C * R);
+    for (let r = 0; r < R; r++) for (let c = 0; c < C; c++)   // 第 30 列一道向北的谷；图边两行更低、越往西越低
+      z[at(c, r)] = r >= R - 2 ? 150 + 2 * c : 300 - 2 * r + 30 * Math.min(1, Math.abs(c - 30) / 3);
+    const v = xyz(routeRivers(C, R, K, z, wat, [{ pts: [[30.5, 10], [30.5, R + 3]], widthM: 40 }])[0].V), n = v.x.length;
+    assert.ok(v.y[n - 1] > R && Math.abs(v.x[n - 1] - 30.5) < 3, `出图在 (${v.x[n - 1].toFixed(1)}, ${v.y[n - 1].toFixed(1)})`);
+    assert.ok(v.x.every((x, k) => v.y[k] < R - 2 || Math.abs(x - 30.5) < 3), "边上的带里有沿边走的顶点");
+  });
   it("折线出了图幅又回来：每段各出一条；图幅内不足两格的不出", () => {
     const { z, wat } = ground();
     const out = routeRivers(C, R, KM, z, wat, [{ pts: [[-3, 20.5], [20, 20.5], [20, -5], [40, -5], [40, 20.5], [C + 3, 20.5]], widthM: 200 }, { pts: [[-2, -2], [0.2, 0.2]], widthM: 50 }]);

@@ -14,6 +14,10 @@ export const VALLEY_FLOOR_M = 150;
 const MOUTH_LIFT_M = 0.5;
 /** 挑起点时填洼高程差在这之内算一样低，取离原折线端点近的（米） */
 const START_TIE_M = 0.5;
+/** 路离先走好的别的河这么近就算汇入了（公里）：再往下走就是两条河的线叠在同一道谷里 */
+const TOUCH_KM = 0.2;
+/** 出入图幅的一头离图边这么近还沿边走，就从进这条带的地方直着出图（公里） */
+const EDGE_BAND_KM = 0.2;
 /** 找路时叠在地面上的细起伏 [幅度 m, 波长 km]：只进找路的排序。底稿平缓处八邻的流向会走成成段的直线与 45° 折角，
     有它河才有小弯；幅度只有几米，有坡有谷的地方它拗不过地形 */
 const WANDER: readonly (readonly [number, number])[] = [[4, 3], [2, 1.2]];
@@ -42,6 +46,8 @@ interface Job {
   xs: number[]; ys: number[]; ts: number[];
   /** 汇入的那一段在 jobs 里的下标（−1＝不汇入别的河） */
   recv: number;
+  /** 尾巴出图幅（往图廓外伸半格）：原折线从图边出去，或尾巴在边带里改成直着出图；中途汇入别的河的不出 */
+  exit: boolean;
   path: number[];
   done: boolean;
 }
@@ -88,7 +94,7 @@ export function routeRivers(cols: number, rows: number, cellKm: number, z: Float
       for (let k = i === 1 ? 0 : 1; k <= m; k++) {
         const u = k / m, x = a[0] + (b[0] - a[0]) * u, y = a[1] + (b[1] - a[1]) * u;
         if (x < 0 || x > cols || y < 0 || y > rows) { cur = null; continue; }
-        if (!cur) jobs.push(cur = { src, w: 0, xs: [], ys: [], ts: [], recv: -1, path: [], done: false });
+        if (!cur) jobs.push(cur = { src, w: 0, xs: [], ys: [], ts: [], recv: -1, exit: false, path: [], done: false });
         cur.xs.push(x); cur.ys.push(y); cur.ts.push((L[i - 1] + len * u) / tot);
       }
     }
@@ -210,6 +216,48 @@ export function routeRivers(cols: number, rows: number, cellKm: number, z: Float
     for (let cur = st; rcv[cur] !== cur;) { cur = rcv[cur]; path.push(cur); }
     return path.length >= 2 ? path : null;
   };
+  /* 走完的路收两头：中途挨上先走好的别的河＝汇入它，从那里截断接过去；出入图幅的一头在边上那条带里沿边走＝从进带的地方直着出图。
+     整条都在边带里的不画；碰不到别的河、也不沿边走的路一格不动 */
+  const own = new Int32Array(n).fill(-1), TOUCH = Math.max(1, Math.round(TOUCH_KM / cellKm)), BAND = Math.max(1, Math.round(EDGE_BAND_KM / cellKm));
+  const edgeDist = (i: number): number => { const r = (i / cols) | 0, c = i - r * cols; return Math.min(c, cols - 1 - c, r, rows - 1 - r); };
+  /** 从 i 直着走到最近的图边那一格（i 离边一格时就是相邻的边格） */
+  const outStep = (i: number): number => { const r = (i / cols) | 0, c = i - r * cols, m = edgeDist(i); return c === m ? r * cols : cols - 1 - c === m ? r * cols + cols - 1 : r === m ? c : (rows - 1) * cols + c; };
+  /** i 周围 TOUCH 格之内别的河（不同来源）占着的、最近的一格；没有＝−1 */
+  const touch = (i: number, src: number): number => {
+    const r = (i / cols) | 0, c = i - r * cols; let best = -1, bd = Infinity;
+    for (let dy = -TOUCH; dy <= TOUCH; dy++) for (let dx = -TOUCH; dx <= TOUCH; dx++) {
+      const y = r + dy, x = c + dx;
+      if (y < 0 || x < 0 || y >= rows || x >= cols) continue;
+      const j = y * cols + x, o = own[j];
+      if (o >= 0 && jobs[o].src !== src && dx * dx + dy * dy < bd) { bd = dx * dx + dy * dy; best = j; }
+    }
+    return best;
+  };
+  const trimEnds = (J: Job): void => {
+    let P = J.path;
+    J.exit = !endIn(J);
+    let q0 = 0; while (q0 < P.length && touch(P[q0], J.src) >= 0) q0++;   // 起头就挨着别的河的那一段不算
+    for (let q = q0; q < P.length; q++) {
+      const t = touch(P[q], J.src);
+      if (t < 0) continue;
+      if (P.length - 1 - q > TOUCH + 1) {   // 挨上之后还要走一段：截断，一步步接到那条河上
+        const out = P.slice(0, q + 1), tr = (t / cols) | 0, tc = t - tr * cols;
+        for (let cur = P[q]; cur !== t;) { const r = (cur / cols) | 0, c = cur - r * cols; cur = (r + Math.sign(tr - r)) * cols + c + Math.sign(tc - c); out.push(cur); }
+        J.path = P = out; J.recv = own[t]; J.exit = false;
+      }
+      break;
+    }
+    const last = P[P.length - 1];
+    if (P.length && edgeDist(last) < BAND && !wat[last]) {   // 尾巴落在边带里（出图，或在图边汇入）：沿边走了一段的，从进带处直着出图
+      let q = P.length; while (q > 0 && edgeDist(P[q - 1]) < BAND) q--;
+      if (q > 0 && P.length - q > BAND) { J.path = P = edgeDist(P[q]) > 0 ? [...P.slice(0, q + 1), outStep(P[q])] : P.slice(0, q + 1); J.exit = true; J.recv = -1; }
+    }
+    if (!startIn(J)) {
+      let q = 0; while (q < P.length && edgeDist(P[q]) < BAND) q++;
+      if (q < P.length && q > BAND) J.path = edgeDist(P[q - 1]) > 0 ? [outStep(P[q - 1]), ...P.slice(q - 1)] : P.slice(q - 1);
+    }
+    if (J.path.every(i => edgeDist(i) < BAND)) J.path = [];   // 整条都在边带里＝图外的河擦进来一点，不画
+  };
   /* 先走完全部的路（汇入的排在受水的后面），刻谷放到后面：每条都在没刻过的基底上找路 */
   const order: number[] = [];
   for (let left = jobs.length; left > 0;) {
@@ -218,6 +266,8 @@ export function routeRivers(cols: number, rows: number, cellKm: number, z: Float
     const J = jobs[k], p = route(J);
     if (p) J.path = p;
     else { J.path = []; for (let q = 0; q < J.xs.length; q++) { const i = cellOf(J.xs[q], J.ys[q]); if (!J.path.length || J.path[J.path.length - 1] !== i) J.path.push(i); } }
+    trimEnds(J);
+    for (const i of J.path) if (own[i] < 0) own[i] = k;
     J.done = true; order.push(k); left--;
   }
 
@@ -240,7 +290,7 @@ export function routeRivers(cols: number, rows: number, cellKm: number, z: Float
       const r = (i / cols) | 0, c = i - r * cols;
       return c === 0 ? [-0.5, y] : c === cols - 1 ? [cols + 0.5, y] : r === 0 ? [x, -0.5] : r === rows - 1 ? [x, rows + 0.5] : null;
     };
-    const head = startIn(J) ? null : outward(P[0], X[0], Y[0]), tail = endIn(J) ? null : outward(P[N - 1], X[N - 1], Y[N - 1]);
+    const head = startIn(J) ? null : outward(P[0], X[0], Y[0]), tail = J.exit ? outward(P[N - 1], X[N - 1], Y[N - 1]) : null;
     if (head) { X.unshift(head[0]); Y.unshift(head[1]); W.unshift(W[0]); }
     if (tail) { X.push(tail[0]); Y.push(tail[1]); W.push(W[W.length - 1]); }
     const nv = X.length, V = new Float32Array(nv * 4);

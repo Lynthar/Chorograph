@@ -14,7 +14,7 @@
 import { kmPerDeg, lonCos } from "./geo.ts";
 import { segIntersectsRect } from "./geometry.ts";
 import { climateAt } from "./climzone.ts";
-import { autoGridN, buildGridCells, gridGeom, type Grid } from "./grid.ts";
+import { autoGridN, buildGridCells, gridGeom, stampRect, type Grid } from "./grid.ts";
 import { terrainProps } from "./constants.ts";
 import { buildSurface, elevUnitM, waterMask, type ElevField } from "./elev.ts";
 import { COAST_MAX_M, MARSH_MAX_M, gen2Macro, gen2Params, isGen2, treeOf, uplandOf, type Gen2MesoField } from "./gen2.ts";
@@ -27,7 +27,7 @@ import { erodeMode, upscaleOf, type ErodeInput, type ErodeMode } from "./erode.t
 import { nestWindow, tileAcrit } from "./tiles.ts";
 import type { NestSrc } from "./nested.ts";
 import { reliefSeedOf } from "./relief.ts";
-import type { BaseOverrides, BBox, CalendarCfg, Edge, GenStyle, HeightOverride, Meta, PaintLayer, TerrainMode, TerrainOverride, TerrainSnap, TplKind, World, WorldNode } from "./types.ts";
+import type { BaseOverrides, BBox, CalendarCfg, Edge, GenStyle, HeightOverride, Meta, PaintLayer, TerrainMode, TerrainOverride, TerrainSnap, Timed, TplKind, World, WorldNode } from "./types.ts";
 
 const clone = <T>(o: T): T => JSON.parse(JSON.stringify(o));
 
@@ -361,7 +361,7 @@ export function createTacticalWorld(src: World, ev: WorldNode, dia: number, opts
   /* 底稿快照物化（2026-08-26）：auto/island 把经纬按图幅归一喂噪声＝底稿锚在**图框**上，子图换
      bbox 即整体重摇（实测同点地貌 78~94% 不同、island 边缘还落水）——把母图当年可见网格（底稿⊕
      涂改，buildGridCells 同源）按母图分辨率烙成子图涂改、子图底稿改 plain＝所见即所得且永久稳定
-     （生成器升级不再改旧战场）。sample/plain 锚世界坐标、更细的重采样反而更好＝维持透传继承。
+     （生成器升级不再改旧战场）。sample/plain 锚世界坐标，子图照旧按经纬取底稿、涂改按子图格网重盖（carry）。
      BAKE_CAP 防细格母图（旧 auto 战术图再烘）烙爆章数：k×k 瓦片粗采、章尺寸随之放大。 */
   const bake = m.terrain === "auto" || m.terrain === "island";
   /** 母图的一份地貌涂改 → 子图的（物化或透传）：现状与「侵蚀看到的那份」各走一遍 */
@@ -379,24 +379,19 @@ export function createTacticalWorld(src: World, ev: WorldNode, dia: number, opts
           terrainOverrides.push({
             lon: +tx(g.bb.lonMin + (c + k / 2) * g.step).toFixed(4), lat: +(g.bb.latMin + (r + k / 2) * g.step).toFixed(4),
             t: g.cells[Math.min(r + (k >> 1), r1)][Math.min(c + (k >> 1), c1)],   // 瓦片中央格的类别
-            step: +(g.step * k).toFixed(7)   // 写端 7 位（涂改块尺寸契约）；粗块经向覆盖差一个 cosφ,同下继承粗块之注
+            step: +(g.step * k).toFixed(7)   // 写端 7 位（涂改块尺寸契约）；粗块经向宽了 cosφ 分之一，类别章重叠只是盖写
           });
       }
-    } else {
-      for (const o of list || []) {
-        if (!inBB(o) || !activeAt(o, yr)) continue;
-        const c = strip(clone(o)); c.lon = tx(o.lon); c.step = +(o.step as number) || 1;   // 记原块尺寸(战略=1°)，战术细网格上按粗块盖章为初稿
-        terrainOverrides.push(c);
-      }
-    }
+    } else for (const o of list || []) carry(o, terrainOverrides);
     return terrainOverrides;
   };
-  const bakeHeights = (list: HeightOverride[] | undefined): HeightOverride[] => (list || []).filter(o => inBB(o) && activeAt(o, yr)).map(o => {
-    const c = strip(clone(o)); c.lon = tx(o.lon); c.step = +(o.step as number) || 1; return c;   // 高程涂改同规则继承
-  });
+  const bakeHeights = (list: HeightOverride[] | undefined): HeightOverride[] => {
+    const out: HeightOverride[] = [];
+    for (const o of list || []) carry(o, out);
+    return out;
+  };
   /* v2 母图给了快照的来源：地形整个进快照（母图的涂改已在屏上那一份里），不再物化地貌章、也不带高程涂改 */
   const sn = opts.snap && isGen2(m) ? opts.snap : null;
-  const terrainOverrides = sn ? [] : bakeTerrain(src.terrainOverrides), heightOverrides = sn ? [] : bakeHeights(src.heightOverrides);
 
   const cal = clone(m.calendar || { months: 12, dpm: 30 });
   const cs = calOf(cal);
@@ -422,6 +417,39 @@ export function createTacticalWorld(src: World, ev: WorldNode, dia: number, opts
   if (er !== "all") meta.erode = er;                      // 缺键＝自动档（同设置的写法）
   if (m.vault) meta.vault = m.vault;
   meta.gridN = autoGridN(meta);   // 尺度身份盖章（同 blankTacticalWorld）
+
+  /* 母图的涂改换成子图格网上的章：先按母图的读法落到母图的格上，再取格心落在这些格里的子图格、拼成对齐子图格网的方章。
+     照抄原章会错格：同尺度的章在格边附近两笔进一格、旁边漏一格；球面母图的章经向宽了 1/cosφ、相邻两块压住一条——高程相加，压住处成双倍 */
+  const pg = gridGeom(m), cg = gridGeom(meta), pcol = new Float64Array(cg.cols), prow = new Float64Array(cg.rows);   // 子图格心在母图的格坐标
+  for (let c = 0; c < cg.cols; c++) pcol[c] = (invLon(cg.bb.lonMin + (c + 0.5) * cg.step) - pg.bb.lonMin) / pg.step;
+  for (let r = 0; r < cg.rows; r++) prow[r] = (cg.bb.latMin + (r + 0.5) * cg.step - pg.bb.latMin) / pg.step;
+  /** 格心落在母图格号 [a, b] 里的那段子图格号（格坐标单调增）；一格都没有＝null */
+  const coverOf = (P: Float64Array, a: number, b: number): [number, number] | null => {
+    let lo = 0, hi = P.length;
+    while (lo < hi) { const k = (lo + hi) >> 1; if (P[k] < a) lo = k + 1; else hi = k; }
+    const i0 = lo; hi = P.length;
+    while (lo < hi) { const k = (lo + hi) >> 1; if (P[k] < b + 1) lo = k + 1; else hi = k; }
+    return lo > i0 ? [i0, lo - 1] : null;
+  };
+  /** 一条当年生效的涂改 → 子图上互不重叠的方章（辗转相除铺满那块格）。章心在格块正中；边长 k>1 的章宽取 k−½ 格，
+      读端按「压到哪格算哪格」取格时两边都落在格中间，写端的舍入挤不进邻格 */
+  const carry = <T extends Timed & { lon: number; lat: number; step?: number }>(o: T, out: T[]): void => {
+    if (!activeAt(o, yr)) return;
+    const rc = stampRect(o, pg), cr = rc && coverOf(pcol, rc.c0, rc.c1), rr = rc && coverOf(prow, rc.r0, rc.r1);
+    if (!cr || !rr) return;
+    const put = (c0: number, r0: number, k: number): void => {
+      const s = strip(clone(o));
+      s.lon = +(cg.bb.lonMin + (c0 + k / 2) * cg.step).toFixed(6); s.lat = +(cg.bb.latMin + (r0 + k / 2) * cg.step).toFixed(6);
+      s.step = +((k === 1 ? 1 : k - 0.5) * cg.step).toFixed(7);   // 写端 7 位（涂改块尺寸契约）
+      out.push(s);
+    };
+    let c = cr[0], r = rr[0], w = cr[1] - cr[0] + 1, h = rr[1] - rr[0] + 1;
+    while (w > 0 && h > 0) {
+      if (w >= h) { const q = Math.floor(w / h); for (let i = 0; i < q; i++) put(c + i * h, r, h); c += q * h; w -= q * h; }
+      else { const q = Math.floor(h / w); for (let i = 0; i < q; i++) put(c, r + i * w, w); r += q * w; h -= q * w; }
+    }
+  };
+  const terrainOverrides = sn ? [] : bakeTerrain(src.terrainOverrides), heightOverrides = sn ? [] : bakeHeights(src.heightOverrides);
 
   /* 涂域随图重采样：源格按「母图 bbox/pd」解读（cells/runs 双认）,目标格心**逆投影回母图空间**
      采样（lon_src=心+(lon−心)/cosφ）,产物直接写 runs（写新之约）。空层保留（「有涂域」即不回退
