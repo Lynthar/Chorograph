@@ -172,6 +172,8 @@ export const ELEV_RAMP: readonly (readonly [number, number, number, number])[] =
 ];
 /** 滩带只在战术图画（TerrainRenderOpts.beach）：水边一条浅色带，份额见 beachK。按高程画（<180 m 一律滩色）＝低地战场整片沙色 */
 export function beachOf(meta: Meta | undefined): boolean { return (meta || {}).mapKind === "tactical"; }
+/** 沼泽里的小水塘只在战术图画（TerrainRenderOpts.pools）：战略格上两格半的塘是十几公里的湖 */
+export function poolsOf(meta: Meta | undefined): boolean { return (meta || {}).mapKind === "tactical"; }
 /** 低地：由 180 m 处的颜色推出海平面的颜色，0→180 m 线性接上＝无台阶；出厂色阶与各气候色阶同用 */
 function lowOf(c: readonly number[]): [number, number, number] {
   const k = LOW_K[0], ch = (i: number): number => Math.round(c[i] * k + LOW_K[i + 1] * (1 - k));
@@ -218,7 +220,7 @@ export const PAPER = "#d9d2c0";
 /** 纸色的 0–255 三分量：地形画布上的图幅外（GL 着色器与 CPU 推演底图） */
 export const PAPER_RGB: readonly number[] = [1, 3, 5].map(i => parseInt(PAPER.slice(i, i + 2), 16));
 
-/** 地形画布的纸模式：画布上图幅外铺纸色、开小水塘（战术图恒开，战略图看 meta.outside＝内陆图声明）。
+/** 地形画布的纸模式：画布上图幅外铺纸色（战术图恒开，战略图看 meta.outside＝内陆图声明）。
     屏上看得见的图廓外纸由叠加层一律铺上（overlay 的 drawMargin），与本判据无关。 */
 export function paperOf(meta: Meta | undefined): boolean {
   const m = meta || {};
@@ -303,10 +305,8 @@ export const FX = {
   wavePx: 38,   waveAmp: 0.07,    // 水面静态波纹
   shoreMix: 0.28,   // 近岸浅水带混入
   rockMix: 0.55,    // 坡度岩化最大混入
-  /* 谷影（2026-09-02 改按真实坡度）：帐篷差是「半格距上的高差」，格越大差越大——6.67 km 战略格上
-     类型台阶的帐篷差 0.17 × 6 恒饱和，夸张降到 4 倍后它成了画面里唯一的强项＝满屏蠕虫纹。
-     现按 (帐篷差 ÷ 场格边) × 增益 × 2·NRM0·(1+macroW) 折成「E 倍真实坡度」再乘此系数；0.019 使
-     战术 8 倍下与旧 6.0 同量（50 m 细格），战略 4 倍下自然近零。 */
+  /* 谷影＝夸张倍数 E × 帐篷差的真实坡度 × 本系数，钳在 cavLo / cavHi（cavOf）。0.019 按战术图 50 m 细格标定；
+     战略图 E 是 77–96，帐篷真坡 0.09 就顶到 cavHi——粗格雕刻的边在这里最显眼，调它先看战略图 */
   cavAmp: 0.019,
   /* —— 2026-08 光照与色彩批 —— */
   /* 背光底 0.50→0.62（2026-09-02）：晕渲的背光面按制图惯例不低于六成亮，0.50 叠上冷调、谷影与
@@ -368,7 +368,7 @@ export const FX = {
   snowC: [0.93, 0.94, 0.965], snowSlopeCut: 0.6,  // 雪色；陡坡挂不住雪：坡满时雪盖扣掉这一份
   luma: [0.299, 0.587, 0.114],                    // 亮度权：等高线亮晕按底色亮度渐隐
   macroNrm: 0.3214,                               // 宏观坡的法线系数＝细节法线对基础坡度响应之半（取 NRM0 的四位近似，换成 NRM0 会改像素）
-  fbmE: [0.4, 0.2], fbmRough: [0.24, 0.08, 0.025], fbmEroded: 0.25, fbmF: 1.1   // 宏观 fbm4：高程过 fbmE[0] / [1] 取对应幅度、其余取末项，侵蚀场再乘 fbmEroded；频率按 1/度
+  fbmE: [0.4, 0.2], fbmEW: 0.1, fbmRough: [0.24, 0.08, 0.025], fbmEroded: 0.25, fbmF: 1.1   // 宏观 fbm4 的幅度在高程 fbmE[1]、fbmE[0] 两处各在 ±fbmEW 内平滑升档（硬切＝两条假等高线），侵蚀场再乘 fbmEroded；频率按 1/度
 } as const;
 
 /** GLSL 浮点字面量：整数补「.0」，其余取最短往返写法——解析回同一个 double，舍入成 float32 与手写的字面量同值 */
@@ -511,8 +511,8 @@ export function beachK(m: number, h: number): number {
 }
 /** 沼泽湿绿定调的份额（坡门之后的沼泽权重 m） */
 export function marshK(m: number): number { return m * FX.marshMix; }
-/** 水洼的显隐：一格占几像素 pxCell 渐显 × 沼泽权重 m × paper（只在战术图：战略格上两格半的塘是十几公里的湖） */
-export function poolGate(pxCell: number, m: number, paper: number): number { return sstep01(FX.poolLo, FX.poolHi, pxCell) * m * paper; }
+/** 水洼的显隐：一格占几像素 pxCell 渐显 × 沼泽权重 m × on（poolsOf：只在战术图） */
+export function poolGate(pxCell: number, m: number, on: number): number { return sstep01(FX.poolLo, FX.poolHi, pxCell) * m * on; }
 /** 水洼噪声 pn → o[0] 湿泥份额、o[1] 积水份额（都还没乘显隐与各自的 mix） */
 export function poolMask(pn: number, o: Float64Array): void {
   const E = NOISE.pool.edge, pw = sstep01(E[1], E[2], pn);
@@ -555,7 +555,7 @@ float tintK(float tintW){ return ${f(FX.tintMix)}*tintW; }
 float sandK(float d){ return d*float(${FX.sandMix}); }
 float beachK(float m,float h){ return smoothstep(0.0,float(${FX.beachFade}),m)*smoothstep(float(${FX.beachLo1}),float(${FX.beachLo0}),h)*(1.0-smoothstep(float(${FX.beachHi0}),float(${FX.beachHi1}),h)); }
 float marshK(float m){ return m*float(${FX.marshMix}); }
-float poolGate(float pxCell,float m,float paper){ return smoothstep(float(${FX.poolLo}),float(${FX.poolHi}),pxCell)*m*paper; }
+float poolGate(float pxCell,float m,float on){ return smoothstep(float(${FX.poolLo}),float(${FX.poolHi}),pxCell)*m*on; }
 vec2 poolMask(float pn){ float pw=smoothstep(${f(NOISE.pool.edge[1])},${f(NOISE.pool.edge[2])},pn); return vec2(smoothstep(${f(NOISE.pool.edge[0])},${f(NOISE.pool.edge[1])},pn)*(1.0-pw), pw); }
 float albM(float av,float albVar,float g){ return 1.0+av*albVar*float(${FX.albAmp})*g; }
 float rockK(float slp,float rock){ return smoothstep(float(${FX.rockSlopeLo}),float(${FX.rockSlopeHi}),slp)*rock; }
@@ -706,7 +706,8 @@ export function texAt(rx: number, ry: number, twc: number, twd: number, twr: num
 }
 /** 宏观 fbm 的幅度：按高程分三档，侵蚀过的场降到 fbmEroded 倍（真形自己带起伏） */
 export function fbmRough(e: number, eroded: number): number {
-  return (e > FX.fbmE[0] ? FX.fbmRough[0] : (e > FX.fbmE[1] ? FX.fbmRough[1] : FX.fbmRough[2])) * (eroded ? FX.fbmEroded : 1);
+  const R = FX.fbmRough, E = FX.fbmE, h = FX.fbmEW;
+  return (R[2] + (R[1] - R[2]) * sstep01(E[1] - h, E[1] + h, e) + (R[0] - R[1]) * sstep01(E[0] - h, E[0] + h, e)) * (eroded ? FX.fbmEroded : 1);
 }
 /** 坡度补糙度（smac＝宏观坡，抽象高程 / 度）：山的质感跟着坡走，与类型的糙度取大——手雕高山落在平原类型上也有岩理 */
 export function slopeRough(smac: number, rough: number): number { return Math.max(rough, Math.min(FX.slopeRoughMax, smac * FX.slopeRough)); }
@@ -739,7 +740,7 @@ export function waveWv(rx: number, ry: number, f1: number, f2: number, fr: numbe
 export function macroK(step: number, gain: number): number { return FX.macroNrm / step * FX.macroW * gain; }
 /** 上面这些规则的 GLSL（同名、同式）；另含沼泽坡门 marshGate 与装饰门 decoGate（它们的 TS 版在本文件前面） */
 export function textureGLSL(): string {
-  const f = glslF, N = NOISE, v2 = (p: readonly number[]): string => `vec2(${f(p[0])},${f(p[1])})`;
+  const f = glslF, N = NOISE, FR = FX.fbmRough, FE = FX.fbmE, v2 = (p: readonly number[]): string => `vec2(${f(p[0])},${f(p[1])})`;
   return `float gate(float f){ return smoothstep(${f(OCT_GATE_PX[0])},${f(OCT_GATE_PX[1])},uPXPD/f); }
 float rg(float n){ return 1.0-min(1.0,abs(n)*${f(N.ridgeK)}); }
 float ridged(float n){ return 1.0-abs(2.0*n-1.0); }
@@ -805,7 +806,7 @@ float texAt(vec2 rel, vec4 tw){
       h+=tw.w*float(${FX.marshAmp})*g*(mix(a,b,L.z)-0.5); } }
   return h;
 }
-float fbmRough(float e,float eroded){ return (e>${f(FX.fbmE[0])}?${f(FX.fbmRough[0])}:(e>${f(FX.fbmE[1])}?${f(FX.fbmRough[1])}:${f(FX.fbmRough[2])}))*mix(1.0,${f(FX.fbmEroded)},eroded); }
+float fbmRough(float e,float eroded){ return (${f(FR[2])}+${f(FR[1] - FR[2])}*smoothstep(${f(FE[1] - FX.fbmEW)},${f(FE[1] + FX.fbmEW)},e)+${f(FR[0] - FR[1])}*smoothstep(${f(FE[0] - FX.fbmEW)},${f(FE[0] + FX.fbmEW)},e))*mix(1.0,${f(FX.fbmEroded)},eroded); }
 float slopeRough(float smac,float rough){ return max(rough, min(float(${FX.slopeRoughMax}), smac*float(${FX.slopeRough}))); }
 float slopeRidge(float smac,float ridge){ return max(ridge, min(1.0, smac*float(${FX.slopeRidge}))); }
 float patchN(vec2 rel){ float pf=float(${FX.texPatchF})/uGridBB.z;

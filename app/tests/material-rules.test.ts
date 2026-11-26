@@ -60,7 +60,7 @@ describe("两端同式的观感规则（render/material）", () => {
     assert.strictEqual(waveM(0.5, 1), 1);
   });
 
-  it("水洼：只在战术图（paper）、一格够几像素才显；积水与湿泥两份额互补地分在噪声两段", () => {
+  it("水洼：只在战术图（poolsOf）、一格够几像素才显；积水与湿泥两份额互补地分在噪声两段", () => {
     assert.strictEqual(poolGate(100, 1, 0), 0, "战略图不画水洼");
     assert.strictEqual(poolGate(0, 1, 1), 0); assert.strictEqual(poolGate(100, 0.8, 1), 0.8);
     const o = new Float64Array(2);
@@ -105,7 +105,14 @@ describe("两端同式的观感规则（render/material）", () => {
     assert.strictEqual(slopeRough(0, 0.1), 0.1); assert.strictEqual(slopeRough(1e6, 0), FX.slopeRoughMax);
     assert.strictEqual(slopeRidge(0, 0.3), 0.3); assert.strictEqual(slopeRidge(1e6, 0), 1);
     assert.strictEqual(fbmRough(1, 0), FX.fbmRough[0]); assert.strictEqual(fbmRough(1, 1), FX.fbmRough[0] * FX.fbmEroded, "侵蚀过的场降档");
-    assert.strictEqual(fbmRough(0.3, 0), FX.fbmRough[1]); assert.strictEqual(fbmRough(0, 0), FX.fbmRough[2]);
+    assert.ok(Math.abs(fbmRough(0.3, 0) - FX.fbmRough[1]) < 1e-12); assert.strictEqual(fbmRough(0, 0), FX.fbmRough[2]);
+    /* 幅度随高程连续、不减：硬切时 400 / 800 m 两处的跳变被晕渲描成两条假等高线 */
+    const kMax = 1.5 * Math.max(FX.fbmRough[0] - FX.fbmRough[1], FX.fbmRough[1] - FX.fbmRough[2]) / (2 * FX.fbmEW);
+    for (let e = -0.2, r0 = fbmRough(e, 0); e < 1.2; e += 1e-4) {
+      const r1 = fbmRough(e + 1e-4, 0);
+      assert.ok(r1 >= r0 && (r1 - r0) / 1e-4 <= kMax * 1.001, `fbmRough 在 e=${e.toFixed(4)} 处跳变`);
+      r0 = r1;
+    }
     assert.strictEqual(texPatchK(-1), FX.texPatchLo); assert.strictEqual(texPatchK(2), FX.texPatchHi);
     const pn = patchN(0.5, 0.5, 0.05); assert.ok(pn > 0 && pn < 1);
     assert.strictEqual(macroK(0.1, 2), FX.macroNrm / 0.1 * FX.macroW * 2);

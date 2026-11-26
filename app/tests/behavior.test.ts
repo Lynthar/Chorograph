@@ -33,7 +33,7 @@ import { MAX_RUN_DIM, eachPaintCenter, paintCellSet, paintDims, paintStep, resam
 import { layerOn, nodesInBox, pickEdge, pickNode, pinnedStackH } from "../src/render/overlay.ts";
 import { DECOR_CAP, decorSizePx, drawDecor, pickDecor } from "../src/render/decor.ts";
 import { legendItems } from "../src/render/legend.ts";
-import { CLIM_STOPS, ELEV_RAMP, FOREST_CANOPY, FX, MICRO_F0, NOISE, NRM0, SNOW_LAT_M, climLook, climRampColor, climRampGLSL, beachOf, beachK, decoGate, exagFor, marshGate, materialFor, materialTable, octaveGate, paperOf, rampColor, rampGLSL, blendSharp, shoreElev, shoreGLSL, SHADE_LIGHT, shadeGain, slopeKOf, snowEOf, snowLatGLSL, snowLatM, snowSpec } from "../src/render/material.ts";
+import { CLIM_STOPS, ELEV_RAMP, FOREST_CANOPY, FX, MICRO_F0, NOISE, NRM0, SNOW_LAT_M, climLook, climRampColor, climRampGLSL, beachOf, beachK, decoGate, exagFor, marshGate, materialFor, materialTable, octaveGate, paperOf, poolsOf, rampColor, rampGLSL, blendSharp, shoreElev, shoreGLSL, SHADE_LIGHT, shadeGain, slopeKOf, snowEOf, snowLatGLSL, snowLatM, snowSpec } from "../src/render/material.ts";
 import { terrainOpts, contourStepOf } from "../src/render/renderer.ts";
 import { CLIMATE, CLIMATE_ORDER, allComposites, canonComposite } from "../src/core/constants.ts";
 import { poolInsert } from "../src/app/stamps.ts";
@@ -407,6 +407,9 @@ describe("高程场（buildElevField：起伏+涂改+标定）", () => {
     assert.strictEqual(paperOf(IN), true, "图幅外铺纸色与水面判据同源");
     assert.strictEqual(paperOf({ mapKind: "tactical" }), true, "战术图恒铺纸色（旧行为）");
     assert.strictEqual(paperOf({}), false, "战略图缺省仍是深海");
+    assert.strictEqual(paperOf({ outside: "land" }), true, "内陆战略图铺纸色");
+    assert.strictEqual(poolsOf({ outside: "land" }), false, "内陆战略图不画沼泽里的小水塘（两格半的塘在战略格上是十几公里的湖）");
+    assert.strictEqual(poolsOf(IN), true, "战术图恒画");
   });
   it("分层设色 ELEV_RAMP（2026-09-07 CMP-2）：绿到 800 m、褐到 2500 m、3600 m 近白；GL 与 CPU 同一张表", () => {
     const m = (meters: number) => rampColor(meters / 2000);   // 出厂标定 1 单位＝2000 m
@@ -1780,7 +1783,7 @@ describe("拾取图层门（绘制与拾取同源，防隐形可选）", () => {
     assert.strictEqual(a.dpr, 1); assert.strictEqual(terrainOpts(meta, 0.001, {}, 1, "shaded", 2.5, [800, 600], 0.05, null, null).dpr, 2.5, "设备像素比原样进渲染选项（等高线像素量据此锚 CSS 像素）");
     assert.deepStrictEqual(a.px, [800, 600], "可见区物理像素原样进渲染选项（画布可大于可见区，渲染器只画这一块）");
     assert.strictEqual(a.gain, shadeGain(meta, 0.001) * 1.5, "增益＝shadeGain × 本机山影深浅");
-    assert.strictEqual(a.paper, paperOf(meta)); assert.strictEqual(a.beach, beachOf(meta)); assert.strictEqual(a.slopeK, slopeKOf(meta)); assert.deepStrictEqual(a.snow, snowSpec(meta)); assert.deepStrictEqual(a.clim, climLook(meta));
+    assert.strictEqual(a.paper, paperOf(meta)); assert.strictEqual(a.pools, poolsOf(meta)); assert.strictEqual(a.beach, beachOf(meta)); assert.strictEqual(a.slopeK, slopeKOf(meta)); assert.deepStrictEqual(a.snow, snowSpec(meta)); assert.deepStrictEqual(a.clim, climLook(meta));
     assert.strictEqual(a.cStep, 0.05, "等距原样进渲染选项（调用方经 contourStepOf 取档）");
     assert.strictEqual(terrainOpts({ worldModel: "flat" } as Meta, 0.01, {}, 1, "shaded", 1, [800, 600], 0.05, null, null).wrap, false, "平面世界不环绕");
   });

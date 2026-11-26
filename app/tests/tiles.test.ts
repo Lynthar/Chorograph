@@ -78,7 +78,7 @@ describe("分块精修（core/tiles）", () => {
     assert.ok(mixed(true) > 20, "交界父格里应有细格级的岸线");
   });
 
-  it("一处涂改只让窗口碰到它的块换键（切割量量化后远处的位级扰动不算数）", () => {
+  it("一处涂改：窗口碰到它的块换键、远处的块不换；3 号块的窗口碰不到它，被切割量的传播带着换", () => {
     const keys = (inp: ErodeInput) => { const p = tilePlan(inp, 1e12, 0)!, cv = erodeCarve(inp)!; return p.tiles.map(i => erodeKey(tileInput(inp, p, cv, i))); };
     const k0 = keys(INP), k1 = keys(input([{ lon: BB.lonMin + 85.5 * ST, lat: BB.latMin + 50.5 * ST, dh: 0.3 }]));
     assert.deepStrictEqual(k0.map((k, i) => k !== k1[i]), [false, true, false, true]);

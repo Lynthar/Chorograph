@@ -55,7 +55,8 @@ uniform int uContour;
 uniform int uWrap;                // 1=球面经度环绕（把片元经度折回世界本初域），0=平面
 uniform int uBeach;               // 1=画滩带：水边的浅色带（material.beachK，只战术图）
 uniform sampler2D uBand;          // RG32F 滩带场（render/beach.bandField）：R=还在带内多少格 G=那片水的水面；不画滩带时是 1×1 占位
-uniform int uPaper;               // 1=纸模式（material.paperOf）：画布上图幅外铺纸色、开小水塘
+uniform int uPaper;               // 1=纸模式（material.paperOf）：画布上图幅外铺纸色
+uniform int uPools;               // 1=画沼泽里的小水塘（material.poolsOf，只战术图）
 uniform float uSnowE;             // 雪线抽象高程（图幅中心；material.snowSpec.base；不落雪=1e9）
 uniform float uSnowLat, uSnowRef, uSnowUnit;   // 随纬度：开关 0/1（球面图且设了气候档）、参考曲线在中心纬度的米值、1/elevUnitM
 uniform int uClim, uClimN;        // 气候观感（material.climLook）：开关 0/1、色阶段数（0＝沿用 elevLand）
@@ -331,7 +332,7 @@ void main(){
     col=mix(col, vec3(${FX.sandC.join(",")}), sandK(mt.tw.y));
     if(mt.tw.w>${glF(FX.wMin)}){
       col=mix(col, vec3(${FX.marshC.join(",")}), marshK(mt.tw.w));
-      float pg=poolGate(uPXPD*uGridBB.z,mt.tw.w,float(uPaper));
+      float pg=poolGate(uPXPD*uGridBB.z,mt.tw.w,float(uPools));
       if(pg>${glF(FX.wMin)}){
         vec2 pm=poolMask(poolN(rel));
         col=mix(col, vec3(${FX.mudC.join(",")}), pm.x*pg*float(${FX.mudMix}));
@@ -694,7 +695,7 @@ export function createTerrainGL(canvas: HTMLCanvasElement): TerrainRenderer | nu
       const TL = opts.flat ? null : tLayer, tw = TL ? tileWeight(TL.geom.step * vh / (viewBB.latMax - viewBB.latMin) / (opts.dpr ?? 1)) : 0;
       /* 门槛往水那边让百万分之一：Float32 的真宽与门槛舍入后与叠加层的判定差一点时，宁可水与线叠着也别空一截 */
       const RV = opts.flat ? undefined : opts.rivers, rthr = RV ? RV.thr * (1 - 1e-6) : 0, rivOn = !!RV && RV.set.gmax >= rthr;
-      const key = `${viewBB.lonMin},${viewBB.latMin},${viewBB.lonMax},${viewBB.latMax}|${vw}x${vh}/${H}|${+!!opts.flat}${+!!opts.contour}${+!!opts.wrap}${+!!opts.paper}${+(opts.beach !== false)}`
+      const key = `${viewBB.lonMin},${viewBB.latMin},${viewBB.lonMax},${viewBB.latMax}|${vw}x${vh}/${H}|${+!!opts.flat}${+!!opts.contour}${+!!opts.wrap}${+!!opts.paper}${+!!opts.pools}${+(opts.beach !== false)}`
         + `|${opts.cStep}|${opts.dpr}|${opts.gain}|${opts.slopeK ?? 0}|${S ? `${S.base},${S.lat},${S.refM},${S.unitM}` : ""}|${opts.clim ? opts.clim.key : ""}|${Z ? `${Z.wt.id}:${Z.looks.key}` : ""}|${tw > 0 ? `${tVer}:${tw}` : ""}|${rivOn ? `${RV!.set.id}:${RV!.thr}` : ""}`;
       if (key === lastKey) return;   // 画布上已是这一帧
       lastKey = key;
@@ -714,6 +715,7 @@ export function createTerrainGL(canvas: HTMLCanvasElement): TerrainRenderer | nu
       gl.uniform1f(U("uDPR"), opts.dpr ?? 1);
       gl.uniform1i(U("uWrap"), opts.wrap ? 1 : 0);
       gl.uniform1i(U("uPaper"), opts.paper ? 1 : 0);
+      gl.uniform1i(U("uPools"), opts.pools ? 1 : 0);
       gl.uniform1i(U("uBeach"), opts.beach !== false ? 1 : 0);
       gl.uniform1f(U("uSnowE"), S ? S.base : 1e9);
       gl.uniform1f(U("uSnowLat"), S && S.lat ? 1 : 0);
