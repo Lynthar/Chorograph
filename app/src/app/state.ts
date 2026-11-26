@@ -152,6 +152,8 @@ export const saveConflictSig = signal<SaveConflict | null>(null);
 export const erodePhaseSig = signal<"idle" | "work" | "ultra" | "done">("idle");
 /** 这一轮重算走到哪一步（host 独写，算完即 null）：meso＝等中尺度 · work＝工作档 · detail＝精修或块（total > 0 时 done / total 是块数）。加载页与顶栏胶囊同读 */
 export const erodeProgSig = signal<{ step: "meso" | "work" | "detail"; done: number; total: number } | null>(null);
+/** 地形渲染器的类别（host 接上渲染器时写一次）：null＝着色器还在后台编，加载页报「正在准备地形渲染…」 */
+export const rendererSig = signal<"WebGL" | "CPU" | null>(null);
 /** 分块精修停摆（host 独写）：车道复位后又失败、当前缩放用得上块而视口里有块不是当前那一份——胶囊空闲时报「精修不可用」 */
 export const tilesDownSig = signal(false);
 /** 中尺度不可用（host 独写）：这张 v2 图的中尺度车道复位一次后仍没有结果，屏上的地类、侵蚀与河都是宏观底——胶囊空闲时报「侵蚀计算不可用」，压过「精修不可用」 */
@@ -596,7 +598,7 @@ export function parseWhenInput(cal: CalendarSpec, tac: boolean, raw: unknown): n
 
 /* —— 图库开图加载舞台：朱印+图名+金进度+步骤行。library 开图流程步进
    0 读取存档→1 侵蚀计算（等到地形全部算完）→2 时段过滤→3 泥金落款；null=关（LoadStage 组件自带淡出）。 —— */
-export interface LoadStageState { name: string; step: number; renderer?: string; /** 有它就出「返回图库」：不等地形算完，回图库（后台照算） */ back?: () => void;
+export interface LoadStageState { name: string; step: number; /** 有它就出「返回图库」：不等地形算完，回图库（后台照算） */ back?: () => void;
   /** 第 0 步不是读存档时它的名字（新建模板图时是「生成地形」） */ first?: string }
 export const loadStageSig = signal<LoadStageState | null>(null);
 

@@ -392,22 +392,25 @@ import type { TerrainRenderer, TerrainRenderOpts } from "./renderer.ts";
 const hexV = (hex: string): [number, number, number] =>
   [parseInt(hex.slice(1, 3), 16) / 255, parseInt(hex.slice(3, 5), 16) / 255, parseInt(hex.slice(5, 7), 16) / 255];
 
-/** 编译+链接着色器程序；任一步失败返回 null（不 throw——探针与实建共用）。 */
-function compileProgram(gl: WebGL2RenderingContext): WebGLProgram | null {
+/** 编译+链接着色器程序；任一步失败得 null（不 throw——探针、实建与上下文恢复共用）。
+    有 KHR_parallel_shader_compile 就在后台编、轮询完成态：查编译或链接状态会让主线程等到编完，冷缓存时是十几秒。
+    链接之前不许查各段的编译状态（同样会等）；没有这个扩展的浏览器（Firefox）在查链接状态那一刻同步等。 */
+async function compileProgram(gl: WebGL2RenderingContext): Promise<WebGLProgram | null> {
+  const par = gl.getExtension("KHR_parallel_shader_compile");
   const mk = (type: number, src: string): WebGLShader | null => {
     const o = gl.createShader(type);
-    if (!o) return null;
-    gl.shaderSource(o, src); gl.compileShader(o);
-    if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) { console.warn("着色器编译失败：", gl.getShaderInfoLog(o)); gl.deleteShader(o); return null; }
+    if (o) { gl.shaderSource(o, src); gl.compileShader(o); }
     return o;
   };
-  const vs = mk(gl.VERTEX_SHADER, VS), fs = mk(gl.FRAGMENT_SHADER, FS);
-  if (!vs || !fs) return null;
-  const pr = gl.createProgram();
-  if (!pr) return null;
+  const vs = mk(gl.VERTEX_SHADER, VS), fs = mk(gl.FRAGMENT_SHADER, FS), pr = gl.createProgram();
+  if (!vs || !fs || !pr) return null;
   gl.attachShader(pr, vs); gl.attachShader(pr, fs); gl.linkProgram(pr);
-  if (!gl.getProgramParameter(pr, gl.LINK_STATUS)) { console.warn("着色器链接失败：", gl.getProgramInfoLog(pr)); gl.deleteProgram(pr); return null; }
-  return pr;
+  if (par) while (!gl.getProgramParameter(pr, par.COMPLETION_STATUS_KHR)) await new Promise(r => setTimeout(r, 16));   // 上下文丢了也报完成
+  if (gl.getProgramParameter(pr, gl.LINK_STATUS)) return pr;
+  for (const o of [vs, fs]) if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) console.warn("着色器编译失败：", gl.getShaderInfoLog(o));
+  console.warn("着色器链接失败：", gl.getProgramInfoLog(pr));
+  gl.deleteProgram(pr);
+  return null;
 }
 
 /* 上下文属性：全幅不透明（fragColor 恒 α=1）、无深度模板，合成走不透明路径；
@@ -418,21 +421,21 @@ const GL_ATTRS: WebGLContextAttributes = { antialias: false, alpha: false, depth
 /** 探针：一次性 canvas 上把同一份着色器编译+链接一遍，成功才让真 canvas 走 GL。
     因 canvas 一旦 getContext("webgl2") 即永久锁进 GL 模式——若之后编译失败退 CPU，
     terrainCPU 的 getContext("2d") 会返 null 令首帧崩（审计：救命兜底自毁）。探针在真
-    canvas 之前预判，用后即以 WEBGL_lose_context 释放。 */
-function probeGL(): boolean {
+    canvas 之前预判，用后即以 WEBGL_lose_context 释放。真 canvas 上再编同一份源码命中浏览器的着色器缓存（实测十几毫秒）。 */
+async function probeGL(): Promise<boolean> {
   try {
     const gl = document.createElement("canvas").getContext("webgl2", GL_ATTRS);
     if (!gl) return false;
-    const pr = compileProgram(gl);
+    const pr = await compileProgram(gl);
     if (pr) gl.deleteProgram(pr);
     gl.getExtension("WEBGL_lose_context")?.loseContext();
     return !!pr;
   } catch { return false; }
 }
 
-/** 创建渲染器；环境无 WebGL2 或着色器建不出时返回 null（由 renderer.ts 工厂决定走 CPU 兜底） */
-export function createTerrainGL(canvas: HTMLCanvasElement): TerrainRenderer | null {
-  if (!probeGL()) return null;   // 探针先行：不过则不碰真 canvas，工厂安全退 CPU
+/** 创建渲染器；环境无 WebGL2 或着色器建不出时得 null（由 renderer.ts 工厂决定走 CPU 兜底） */
+export async function createTerrainGL(canvas: HTMLCanvasElement): Promise<TerrainRenderer | null> {
+  if (!(await probeGL())) return null;   // 探针先行：不过则不碰真 canvas，工厂安全退 CPU
   const glMaybe = canvas.getContext("webgl2", GL_ATTRS);
   if (!glMaybe) return null;
   const gl = glMaybe;   // 固化非空绑定，供下方闭包捕获（避免联合类型收窄不传入闭包）
@@ -563,10 +566,9 @@ export function createTerrainGL(canvas: HTMLCanvasElement): TerrainRenderer | nu
     rivFor = s; rivOk = !!T;
   }
   let rivOk = false;
-  /* 建程序 + 设常量 uniform（创建时 + webglcontextrestored 后重跑）。 */
-  function initProgram(): boolean {
-    pr = compileProgram(gl);
-    if (!pr) return false;
+  /* 换上编好的程序 + 设常量 uniform（创建时 + webglcontextrestored 后重跑） */
+  function initProgram(p: WebGLProgram): void {
+    pr = p;
     gl.useProgram(pr);
     gl.uniform1i(U("uGrid"), 0);
     gl.uniform1i(U("uField"), 1);
@@ -585,7 +587,6 @@ export function createTerrainGL(canvas: HTMLCanvasElement): TerrainRenderer | nu
     const mats = materialTable();    // 渲染材质（同序；render/material.ts 真源，CPU 兜底同表）
     gl.uniform4fv(U("uMatA[0]"), mats.flatMap(m => [m.canopy, m.dune, m.ridge, m.marsh]));
     gl.uniform4fv(U("uMatB[0]"), mats.flatMap((m, i) => [m.rough, m.albVar, m.rock, terrainProps(comps[i]).lf === "water" ? 1 : 0]));
-    return true;
   }
   /* 场的边长超出本机纹理上限就不能原样上传：超限的 texImage2D 只置错误码、不抛异常，采样恒零＝整幅地形静默变白。
      画面场超限改画规则场；规则场也超限就合并成放得下的一份（等高线随之略离读数）。
@@ -664,7 +665,9 @@ export function createTerrainGL(canvas: HTMLCanvasElement): TerrainRenderer | nu
     gl.uniform2f(U("uGridSpan"), grid.bb.lonMax - grid.bb.lonMin, grid.bb.latMax - grid.bb.latMin);
   }
 
-  if (!initProgram()) return null;   // 探针过后此处基本必过；稳妥兜底
+  const p0 = await compileProgram(gl);
+  if (!p0) return null;   // 探针过后此处基本必过；稳妥兜底
+  initProgram(p0);
 
   /* 上下文丢失/恢复（GPU 进程崩溃、驱动重置、后台标签回收）：
      preventDefault 才有 restored；恢复后 program/纹理全失效，重建并重传网格——
@@ -676,8 +679,19 @@ export function createTerrainGL(canvas: HTMLCanvasElement): TerrainRenderer | nu
     return (ext && (gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) as string)) || (gl.getParameter(gl.RENDERER) as string) || "WebGL2";
   };
   let name = queryName();
-  const onLost = (e: Event) => { e.preventDefault(); };
-  const onRestored = () => { tex = null; fDisp = fRule = null; lastKey = null; zw0 = zw1 = zlook = null; atlas = page = null; rseg = ridx = null; rivFor = null; band = null; name = queryName(); if (initProgram() && g && lastField && lastRule) doUpload(g, lastWS, lastField, lastRule); };
+  /* 恢复后重编是异步的：丢失起 pr 为空，其间的上传只记下、编完按最近那份重传，帧循环的保底重画随后出图；
+     restores 防两次恢复交叠时先发的那次后编完、把旧程序换上来 */
+  let restores = 0;
+  const onLost = (e: Event) => { e.preventDefault(); pr = null; };
+  const onRestored = () => {
+    tex = null; fDisp = fRule = null; lastKey = null; zw0 = zw1 = zlook = null; atlas = page = null; rseg = ridx = null; rivFor = null; band = null; name = queryName();
+    const my = ++restores;
+    void compileProgram(gl).then(p => {
+      if (my !== restores || !p) return;
+      initProgram(p);
+      if (g && lastField && lastRule) doUpload(g, lastWS, lastField, lastRule);
+    });
+  };
   canvas.addEventListener("webglcontextlost", onLost);
   canvas.addEventListener("webglcontextrestored", onRestored);
 
@@ -685,7 +699,7 @@ export function createTerrainGL(canvas: HTMLCanvasElement): TerrainRenderer | nu
     canvas, kind: "webgl2",
     uploadGrid(grid: Grid, wsurf: Float32Array, field: ElevField, rule: RuleField) {
       g = grid; lastWS = wsurf; lastField = field; lastRule = rule;
-      doUpload(grid, wsurf, field, rule);
+      if (pr) doUpload(grid, wsurf, field, rule);
     },
     uploadTiles(layer: TileLayer | null) { tLayer = layer; tVer++; lastKey = null; },
     render(viewBB: BBox, opts: TerrainRenderOpts = {}) {

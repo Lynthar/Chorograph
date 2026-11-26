@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { gen2Meso, gen2Params, gen2Uplift, riverParams, type Gen2Uplift } from "../src/core/gen2.ts";
 import { buildGridCells, gridGeom } from "../src/core/grid.ts";
 import { buildElevField, elevBilinear, elevSmooth, landformRel, type ElevField } from "../src/core/elev.ts";
-import { erodeField, erodeInput, erodeKey, ultraInput, upscaleOf, workNest, WORK_NEST_MIN, type ErodeInput } from "../src/core/erode.ts";
+import { erodeField, erodeInput, erodeKey, ultraInput, upscaleOf, workNest, workScaleOf, WORK_NEST_MIN, type ErodeInput } from "../src/core/erode.ts";
 import { NEST_TGT_Q, nestBaseOf, nestedField, nestSolOf, nestSolve, type NestSrc } from "../src/core/nested.ts";
 import { tileCells, tileCore, tileInput, tileKeyOf, tilePlan, type TilePlan } from "../src/core/tiles.ts";
 import type { Meta } from "../src/core/types.ts";
@@ -183,6 +183,14 @@ describe("工作档嵌套解（core/erode.workNest）", () => {
     assert.ok(upscaleOf(one.cols, one.rows, one.cap, one.axisMax) < WORK_NEST_MIN && workNest(one, nest) === one, "1 倍的图照旧细级侵蚀");
     assert.strictEqual(ultraInput(w, 10_500_000), null, "嵌套解的工作档不精修");
     assert.ok(ultraInput(inp, 10_500_000), "前提：同一张图的细级侵蚀工作档本来要精修");
+  });
+
+  it("工作档倍率 workScaleOf 与单上带的预算同算：出厂缺省图幅半径 10000 km 是 1 倍（设置弹层据此改「地势起伏」的说明），同图幅地球半径 2 倍", () => {
+    const { inp, cols, rows } = fix();
+    assert.strictEqual(workScaleOf(META, cols, rows), upscaleOf(inp.cols, inp.rows, inp.cap, inp.axisMax), "与单上的 cap / axisMax 同算");
+    const at = (planetRadiusKm: number): number => { const m: Meta = { worldModel: "sphere", planetRadiusKm }, g = gridGeom(m); return workScaleOf(m, g.cols, g.rows); };
+    assert.strictEqual(at(10000), 1);
+    assert.strictEqual(at(6371), 2);
   });
 
   it("两次逐位同、结构化克隆后同（Worker 收到的就是克隆）；输出钉死", () => {

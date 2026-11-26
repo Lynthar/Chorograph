@@ -20,7 +20,7 @@ import type { CalendarCfg, Climate, GenStyle, Meta, TerrainMode, TplKind, WorldM
 import { CLIMATE, CLIMATE_ORDER, PERIOD_NAME } from "../core/constants.ts";
 import { SNOW_M } from "../render/material.ts";
 import { tget } from "../core/util.ts";
-import { gridStepDeg } from "../core/grid.ts";
+import { gridGeom, gridStepDeg } from "../core/grid.ts";
 import { kmPerDeg, flatKmPerDeg } from "../core/geo.ts";
 import { brushRadiusCells, brushActualKm, fmtBrushKm, BRUSH_NOTCHES } from "../core/brush.ts";
 import { calOverlaySig, calTemplatesSig, closeSettings, isTacSig, libActionsSig, mutateWorld, prefsOpenSig, selSig, settingsSig, showToast, worldSig, readOnlySig, type SettingsMode } from "../app/state.ts";
@@ -28,7 +28,7 @@ import { regenRivers, setErodeMode } from "../app/editops.ts";
 import { pickCalendarCfg } from "../data/calstore.ts";
 import { fmtBytes, requestPersist, storageState, type StorageState } from "../data/persist.ts";
 import { useModalFocus } from "./modal.ts";
-import { ERODE_MODES, erodeMode, type ErodeMode } from "../core/erode.ts";
+import { ERODE_MODES, erodeMode, workScaleOf, type ErodeMode } from "../core/erode.ts";
 
 const randSeed = (v2: boolean) => Math.floor(Math.random() * (v2 ? GEN2_SEED_MAX : GEN_SEED_MAX)) + 1;
 /** 风格值归一：v2 只认三档（v1 的「群岛」带过来记作群岛、其余记作单块大陆），v1 只认旧两档 */
@@ -217,10 +217,17 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
     if (!v2Auto && !tplOn) opts.unshift([0, "无（不加起伏，也不侵蚀）"]);
     /* 档外值另立一项、按存档值算（选走了也留在列表里）：无一 option 命中＝浏览器选首项 */
     const oddV = opts.some(([v]) => v === relCur) || (relCur === 0 && !relKeep0) ? null : relCur;
+    /* 工作档 1 倍的自动生成图：中尺度已解出两格以上的山，起伏只许补两格以下的带，而这一档的防混叠门只放两格以上的——
+       规则场里起伏恒为零，只有放大后的块层跟着变（读数、等高线不变），说明照实写 */
+    const mm = create ? formMeta() : m, gg = gridGeom(mm);
+    const relFlat = v2Auto && workScaleOf(mm, gg.cols, gg.rows) === 1;
     const tip = (v2Auto ? "山脉多少与高低由上面的「山地多少」定，这里只管山里的细节。" : tplOn ? "山有多高由模板和种子定，这里只管山里的细节。" : "")
       + "在地形原有的高度上给山地加细碎起伏，越高越崎岖；侵蚀顺着起伏刻出沟谷，起伏越大沟谷越深。"
       + (v2Auto ? "自动生成的图没有「无」：不加起伏就不跑侵蚀，山体只剩一片光滑。" : tplOn ? "按模板生成的图不给「无」：模板的底稿四百米一个样点，更细的全靠起伏与侵蚀补。" : "选「无」不加起伏，图上没有高程涂改时也不跑侵蚀。")
-      + "光标读数、等高线、标高点、视域都按改后的高程算；你画的地形与高程涂改不受影响。只想让画面更立体，改界面偏好里的「山影深浅」";
+      + (relFlat
+        ? `这张图格数多（${Math.round(gg.cols * gg.rows / 1e4)} 万格），侵蚀按原网格算、不再细分，两格（${fmtBrushKm(2 * gridStepDeg(mm) * kmPerDeg(mm))}）以上的山与谷已由生成器算好，这一档只改放大之后山坡上的细节：光标读数、等高线、标高点、视域都不跟着变。`
+        : "光标读数、等高线、标高点、视域都按改后的高程算；")
+      + "你画的地形与高程涂改不受影响。只想让画面更立体，改界面偏好里的「山影深浅」";
     return (
       <div class="setrow"><label for="sw_relief">地势起伏</label>
         {/* ⚠ 初值必须落在 option 的 selected 上：核心 Preact 的 <select defaultValue> 不生效，
@@ -229,7 +236,7 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
           {oddV != null && <option value={String(oddV)} selected={relShown === oddV}>{oddV === 0 ? "无（旧设置：不加起伏，也不侵蚀）" : `${oddV}（自定义）`}</option>}
           {opts.map(([v, 名]) => <option key={v} value={String(v)} selected={v === relShown}>{名}</option>)}
         </select>
-        <span class="sub" title={tip}>{v2Auto ? "山里有多崎岖、沟谷刻多深；山脉多少看「山地多少」" : tplOn ? "山里有多崎岖、沟谷刻多深；山有多高由模板定" : "山地有多崎岖、沟谷刻多深；改了高程读数跟着变"}</span>
+        <span class="sub" title={tip}>{relFlat ? "只改放大后山坡上的细节；读数、等高线不跟着变" : v2Auto ? "山里有多崎岖、沟谷刻多深；山脉多少看「山地多少」" : tplOn ? "山里有多崎岖、沟谷刻多深；山有多高由模板定" : "山地有多崎岖、沟谷刻多深；改了高程读数跟着变"}</span>
       </div>
     );
   };
@@ -408,16 +415,22 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
   };
   /* create 模式的实时尺度读数：格边/最小笔刷/档数——从当前表单值合成 meta 现算（纯函数现成）。
      首帧 box 未挂,退回 d 默认值。 */
+  const gv = (id: string, dflt: number): number => {
+    const el = box.current?.querySelector<HTMLInputElement>("#" + id);
+    const v = el ? parseFloat(el.value) : NaN;
+    return isFinite(v) ? v : dflt;
+  };
   const readoutText = (): string => {
-    const gv = (id: string, dflt: number): number => {
-      const el = box.current?.querySelector<HTMLInputElement>("#" + id);
-      const v = el ? parseFloat(el.value) : NaN;
-      return isFinite(v) ? v : dflt;
-    };
     if (tacNew) {
       const dia = Math.max(TAC_DIA_KM[0], Math.min(TAC_DIA_KM[1], gv("sw_dia", tacPre.dia)));
       return `平面战场 · 边长 ${dia} km ⇒ 网格 ${Math.round(dia * 10)}×${Math.round(dia * 10)} · 格边恒 100 m · 笔刷 32 档全兑现（100 m → 20 km）· 直径上限 ${TAC_DIA_KM[1]} km`;
     }
+    const ro = brushReadout(formMeta());
+    return `格边 ${fmtBrushKm(ro.cellKm)} · 最小笔刷实得 ${fmtBrushKm(ro.minKm)} · ${ro.distinct}/32 档` +
+      (ro.distinct < BRUSH_NOTCHES ? "——图幅超出承诺域（宽 ≤约 1.39 万 km 且面积 ≤约 9000 万 km² 内 32 档全兑现），格被放粗、相邻档并档" : "");
+  };
+  /** 新建战略图的表单值合成的 meta（尺度读数与「地势起伏」的说明共用） */
+  function formMeta(): Meta {
     /* 形态取受控 state（半径/每度里程两行按形态互斥出场，DOM 里只会有其中一个） */
     const kmdegEl = box.current?.querySelector<HTMLInputElement>("#sw_kmdeg");
     const kmdegRaw = kmdegEl ? kmdegEl.value.trim() : "";
@@ -430,10 +443,8 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
     if (model === "flat") mm.kmPerDeg = kmdegRaw === "" ? flatKmDefault : Math.max(1, parseFloat(kmdegRaw) || flatKmDefault);
     if (!(mm.bbox!.lonMax > mm.bbox!.lonMin)) mm.bbox!.lonMax = mm.bbox!.lonMin + 10;
     if (!(mm.bbox!.latMax > mm.bbox!.latMin)) mm.bbox!.latMax = mm.bbox!.latMin + 10;
-    const ro = brushReadout(mm);
-    return `格边 ${fmtBrushKm(ro.cellKm)} · 最小笔刷实得 ${fmtBrushKm(ro.minKm)} · ${ro.distinct}/32 档` +
-      (ro.distinct < BRUSH_NOTCHES ? "——图幅超出承诺域（宽 ≤约 1.39 万 km 且面积 ≤约 9000 万 km² 内 32 档全兑现），格被放粗、相邻档并档" : "");
-  };
+    return mm;
+  }
 
   /* 只读（分享/演示）：世界参数与一切写入动作整块让位，只留偏好入口 + 导出/出图/转发分享 */
   const ro = readOnlySig.value;

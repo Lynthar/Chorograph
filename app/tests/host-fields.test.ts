@@ -126,6 +126,33 @@ describe("规则场只认工作档，精修档只进画面（host 高程场记�
     assert.ok(ctx.ruleField === work && ctx.elevField === ultra && seen.uploads === ups + 1, "之后静置：什么都不再变");
   });
 
+  it("渲染器还在编着色器：地形照算、换上屏，「算完了」等它接上；接上时送屏上那份", async () => {
+    const { ctx, seen } = mkCtx();
+    const R = ctx.R!;
+    ctx.R = null;
+    const host = createHost(ctx);
+    landWorld(ctx, W(), "t1", 3050);
+    host.rebuildIfNeeded();
+    assert.ok(ctx.grid && ctx.ruleField, "没有渲染器也照建网格与粗格场");
+    let done = false;
+    void host.settled().then(() => { done = true; });
+    await flush();
+    await tick(240, 6);
+    await tick(6000);
+    assert.equal(ctx.ruleField!.src, "work", "工作档照常换上");
+    assert.equal(seen.uploads, 0, "没有渲染器可送");
+    assert.ok(!done, "地形算完了、渲染器没到：不兑现");
+    host.attachRenderer(R);
+    await flush();
+    assert.equal(seen.uploads, 1, "接上即送一次");
+    assert.ok(seen.field === ctx.elevField && seen.rule === ctx.ruleField, "送的是屏上那份（画面, 规则）");
+    assert.ok(done, "接上＝算完了");
+    let again = false;
+    void host.settled().then(() => { again = true; });
+    await flush();
+    assert.ok(again, "之后没在算的立即兑现");
+  });
+
   it("落笔（自动档）：屏上的工作档与精修都留着叠粗格增量，新的一份算齐才一起换", async () => {
     const { ctx, seen } = mkCtx();
     const host = createHost(ctx);

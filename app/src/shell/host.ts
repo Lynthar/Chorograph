@@ -13,12 +13,13 @@ import { fieldCacheGet, fieldCachePut } from "../data/fieldcache.ts";
 import { tileCacheGet, tileCachePut } from "../data/tilecache.ts";
 import { mesoCacheGet, mesoCachePut } from "../data/mesocache.ts";
 import { createTileManager } from "./tiles.ts";
-import { worldSig, yearSig, gridVerSig, erodePhaseSig, erodeProgSig, ruleFieldSig, tilesDownSig, mesoDownSig, cellsVerSig, inStroke, mutateWorldLive, readOnlySig, selSig } from "../app/state.ts";
+import { worldSig, yearSig, gridVerSig, erodePhaseSig, erodeProgSig, rendererSig, ruleFieldSig, tilesDownSig, mesoDownSig, cellsVerSig, inStroke, mutateWorldLive, readOnlySig, selSig } from "../app/state.ts";
 import { syncGenRivers } from "../app/editops.ts";
 import { terrMetaKey } from "../app/history.ts";
 import { $ } from "./dom.ts";
 import { singleFlight } from "./singleflight.ts";
 import type { ShellCtx } from "./ctx.ts";
+import type { TerrainRenderer } from "../render/renderer.ts";
 import { clampView, minDppFor, viewCosK, type Camera } from "../core/projection.ts";
 import { scaleProfile } from "../core/scale.ts";
 import { lonCos } from "../core/geo.ts";
@@ -50,8 +51,11 @@ export interface Host {
   rebuildIfNeeded(): void;
   /** 把当前视口与缩放交给分块精修（帧循环每帧调，没变就不动）：决定先算哪几块 */
   syncTiles(): void;
-  /** 眼下这一轮重算（中尺度、工作档、精修、全图的块）换上屏之后兑现；没有在算的立即兑现。算不出的也兑现——停在当下那份，不悬着 */
+  /** 眼下这一轮重算（中尺度、工作档、精修、全图的块）换上屏、且渲染器已接上之后兑现；没有在算的只等渲染器。算不出的也兑现——停在当下那份，不悬着 */
   settled(): Promise<void>;
+  /** 接上渲染器（boot 后台建，着色器冷缓存时要编十几秒）：地形照算不等它，接上时把屏上那份送过去。
+      之前 ctx.R 为空，上传一律跳过 */
+  attachRenderer(R: TerrainRenderer): void;
   /**
    * 生成战术图要的母图快照来源：战场范围按固定倍率做一遍嵌套解（走分块车道），连同屏上的网格与水面交回。
    * @returns "busy"＝这张图的地形还在算，等算完再要；null＝这张图给不出快照（不是 v2、侵蚀关着、中尺度不可用或车道没结果），调用方照旧物化地貌章
@@ -140,9 +144,10 @@ export function createHost(ctx: ShellCtx): Host {
     ultra: ElevField | null | undefined;   // undefined＝还在等；null＝本图不精修或没算出
     plan: boolean; tiles: boolean }        // 本图分块 · 块到齐了（不分块恒真）
   let pend: Pend | null = null;
-  /* 「算完了」的闩（Host.settled）：全路径重建起了演算就合上，换上屏或算不出时打开 */
+  /* 「算完了」的闩（Host.settled）：全路径重建起了演算就合上，换上屏或算不出时打开；渲染器没接上之前不兑现 */
   let unsettled = false, waiters: (() => void)[] = [];
-  const setSettled = (v: boolean): void => { unsettled = !v; if (v && waiters.length) { const ws = waiters; waiters = []; for (const r of ws) r(); } };
+  const wake = (): void => { if (!unsettled && ctx.R && waiters.length) { const ws = waiters; waiters = []; for (const r of ws) r(); } };
+  const setSettled = (v: boolean): void => { unsettled = !v; wake(); };
   /* 类型网格按（meta 键+年份+图 id, 地貌涂改数组引用, 中尺度场）留着：在屏的、侵蚀用的（手动档下可以是另一份）、只带 Sg 的。键换了整批作废 */
   let gridKey = "", grids: { ov: TerrainOverride[] | null; g: Grid }[] = [];
   let sentCells: string[][] | null = null;   // 上次随寻路上下文发出的类型格（换了就递增 cellsVerSig）
@@ -343,7 +348,7 @@ export function createHost(ctx: ShellCtx): Host {
   }
   /* 上传口收一处：画面场与规则场一起送（推演底图画规则场），水面取与屏上粗格场同一次算出的那份（ctx.wsurf）。
      漏传水面内陆湖会静默沉回海平面，故不留第二条上传路径。 */
-  const upload = (): void => ctx.R!.uploadGrid(ctx.grid!, ctx.wsurf!, ctx.elevField!, ctx.ruleField!);
+  const upload = (): void => ctx.R?.uploadGrid(ctx.grid!, ctx.wsurf!, ctx.elevField!, ctx.ruleField!);
   /* 先问缓存（data/fieldcache 按 erodeKey 内容寻址；侵蚀是确定性纯函数＝命中即逐位同重算结果）：开图、撤销、拨回看过的年份免重算。
      工作档与精修各问各的键；到手的都只攒着，齐了才换上（stage / commit）。 */
   /* 工作档单走单飞行闸（飞行中再来只记 dirty，落地后再过一遍 fireErode 的门）。延迟组装放在闸**内**、每 buildN 至多一次：
@@ -589,7 +594,7 @@ export function createHost(ctx: ShellCtx): Host {
     ctx.ruleField = work && workBase ? fieldPlusDelta(work, workBase, coarseNow, ctx.grid!, ctx.grid!.cells, basinOf(ctx.grid!), dropOf(workEg), sfNow) : coarseField(ctx.grid!, coarseNow);
     ctx.elevField = ultra && workBase ? fieldPlusDelta(ultra, workBase, coarseNow, ctx.grid!, ctx.grid!.cells, basinOf(ctx.grid!), dropOf(workEg), sfNow) : ctx.ruleField;
     ruleFieldSig.value = pendGate ? null : ctx.ruleField;   // 门开＝换上之前是过渡合成，规则消费者沿用上一份；门关＝粗格即终态
-    if (!holding) upload();   // rebuild 只在渲染器就绪后发生（boot 先建 R）；缺 R=启动即错
+    if (!holding) upload();
     if (back) return;
     settleBuild(t0, w);
     /* 几何刚换（开图 / 改图幅）＝这一单不欠防抖债，立即发；60 ms 防抖只为连笔与连续拨年归并（同几何的后续重建走它）。 */
@@ -600,7 +605,6 @@ export function createHost(ctx: ShellCtx): Host {
     } else requestErode();
   }
   function rebuildIfNeeded(): void {
-    if (!ctx.R) return;
     if (ctx.mapId + "@" + yearSig.value + "@" + gridVerSig.value !== ctx.builtFor) rebuild(true);
     else syncRiversSoon();   // 世界变了、地形没变（删河、撤销删河、挪河流滑杆）：河照样核一遍
   }
@@ -622,7 +626,15 @@ export function createHost(ctx: ShellCtx): Host {
     ctx.view.lon0 = c.lon0; ctx.view.lat0 = c.lat0; ctx.view.degPerPx = degPerPx;
   }
   function syncTiles(): void { tiles.setView(viewBB(), ctx.view.degPerPx); }
-  const settled = (): Promise<void> => unsettled ? new Promise(r => { waiters.push(r); }) : Promise.resolve();
+  const settled = (): Promise<void> => unsettled || !ctx.R ? new Promise(r => { waiters.push(r); }) : Promise.resolve();
+  /* 憋着的（「屏上先不动」）照旧憋着：到 commit / giveUp 才传 */
+  function attachRenderer(R: TerrainRenderer): void {
+    ctx.R = R;
+    rendererSig.value = R.kind === "cpu" ? "CPU" : "WebGL";
+    if (ctx.grid && !holding) upload();
+    if (holding) heldTiles = true; else R.uploadTiles(ctx.tileLayer);
+    wake();
+  }
   async function snapSource(ev: { lon: number; lat: number }, dia: number): Promise<SnapSource | null | "busy"> {
     const g = ctx.grid, eg = pendGrid;
     if (!g || !isGen2(ctx.meta)) return null;
@@ -642,5 +654,5 @@ export function createHost(ctx: ShellCtx): Host {
     if (now !== workBase) { delta = new Float32Array(now.length); let any = false; for (let i = 0; i < now.length; i++) if ((delta[i] = now[i] - workBase[i]) !== 0) any = true; if (!any) delta = null; }
     return { field: f, grid: g, wsurf: ctx.wsurf!, delta };
   }
-  return { resize, cssSize, pxSize, viewBB, cosk, cam, setView, dppRange, rebuild: () => rebuild(), rebuildIfNeeded, syncTiles, settled, snapSource };
+  return { resize, cssSize, pxSize, viewBB, cosk, cam, setView, dppRange, rebuild: () => rebuild(), rebuildIfNeeded, syncTiles, settled, attachRenderer, snapSource };
 }

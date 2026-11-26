@@ -41,7 +41,7 @@ export interface ShellCtx {
   tileLayer: TileLayer | null;
   /** 屏上那份粗格场所出的水面（host 每次重建写，与 grid 成对）：湖面随高程涂改变，读水面的都读它，别自己按 Grid 取 */
   wsurf: Float32Array | null;
-  /** 地形渲染器（boot 创建；无 WebGL2 自动退 CPU 瓦片） */
+  /** 地形渲染器（boot 后台建、host.attachRenderer 接上，之前为空——着色器冷缓存时要编十几秒；无 WebGL2 自动退 CPU 瓦片） */
   R: TerrainRenderer | null;
   /** `${mapId}@${year}@${gridVer}`——年份/换图/地形改动重建网格的去重键 */
   builtFor: string | null;

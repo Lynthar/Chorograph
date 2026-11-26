@@ -306,11 +306,9 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
   });
   const stageStep = (step: number, name?: string): void => {
     const cur = loadStageSig.peek();
-    // 渲染器只标短类别（WebGL/CPU）——rendererName() 的完整 GPU 名是 hud 诊断用，进步骤行太生
-    const renderer = ctx.R ? (ctx.R.rendererName().startsWith("CPU") ? "CPU" : "WebGL") : undefined;
-    loadStageSig.value = { name: name || (cur ? cur.name : "…"), step, renderer };
+    loadStageSig.value = { name: name || (cur ? cur.name : "…"), step };
   };
-  /* 开图之后等地形全部算完（host.settled：中尺度、工作档、精修、全图的块）再撤加载页——进图即终态。
+  /* 开图之后等地形全部算完、渲染器也到手（host.settled：中尺度、工作档、精修、全图的块、着色器）再撤加载页——进图即终态。
      back＝加载页上出「返回图库」：点了就不等，图已载入、后台照算。返回 false＝用户点了返回 */
   function terrainReady(back: boolean): Promise<boolean> {
     return new Promise(res => {
@@ -609,10 +607,12 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
   /* 出图钳制：合成用 2D 画布的稳妥边长上限与总像素预算（放大期间画布×3 张的内存账） */
   const EXPORT_DIM_CAP = 16384, EXPORT_AREA_CAP = 64_000_000;
   /** 出图实得倍数：偏好档按渲染器上限与像素预算钳；钳了给 ⚠ 回执（静默降档＝「选了 ×4 却糊」没法排查） */
-  function exportScaleNow(): number {
+  /** 渲染器还没到手（开图时点了「返回图库」又回到图上，着色器仍在编）＝出不了图，报一声 */
+  function exportScaleNow(): number | null {
+    if (!ctx.R) { showToast("地形渲染还在准备，稍等再出图", { err: true }); return null; }
     const want = uiPrefsSig.peek().exportScale;
     const [vw, vh] = host.pxSize();
-    const k = exportScaleFit(vw, vh, want, Math.min(ctx.R!.maxDim(), EXPORT_DIM_CAP), EXPORT_AREA_CAP);
+    const k = exportScaleFit(vw, vh, want, Math.min(ctx.R.maxDim(), EXPORT_DIM_CAP), EXPORT_AREA_CAP);
     if (k < want) showToast(`⚠ 超出本机画布上限，清晰度按 ×${Math.round(k * 10) / 10} 出图（偏好 ×${want}）`);
     return k;
   }
@@ -727,6 +727,7 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
       if (!worldSig.peek()) return;
       closeSettings();
       const k = exportScaleNow();
+      if (k == null) return;
       const b = await composeFrame(k);
       if (b) downloadBlob(`${ctx.meta.名称 || "舆图"}_${fmtWhen(calOf(ctx.meta.calendar), ctx.meta.mapKind === "tactical", yearSig.peek())}${scaleSuffix(k)}.png`, b);
     },
@@ -744,6 +745,7 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
       const nm = ctx.meta.名称 || "舆图";
       const cal = calOf(ctx.meta.calendar);
       const k = exportScaleNow();
+      if (k == null) return;
       for (let i = 0; i < ph.length; i++) {
         yearSig.value = ph[i].t;
         if (ctx.repaint) ctx.repaint();

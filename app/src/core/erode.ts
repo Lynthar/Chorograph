@@ -203,6 +203,10 @@ export function upscaleOf(cols: number, rows: number, cap: number, axisMax: numb
   while (sx < axisMax && cols * (sx + 1) * rows * (sx + 1) <= cap) sx++;
   return sx;
 }
+/** 工作档倍率（erodeInput 的单带的 cap / axisMax 就是这两个数，下游按单算的倍率与它相同）：设置弹层判说明也走它，另算一份＝说明与图分家 */
+export function workScaleOf(m: Meta, cols: number, rows: number): number {
+  return upscaleOf(cols, rows, scaleProfile(m).fineCap, 8);
+}
 
 /* —— 结果缓存的键（2026-08-09）：侵蚀是纯函数（同输入逐位同输出，worker.test 确定性用例锁着），
    结果按「算法指纹＋输入内容」寻址缓存（data/fieldcache，host 消费）——开图/撤销/拨回看过的
@@ -323,7 +327,7 @@ export function erodeInput(meta: Meta | undefined, hov: HeightOverride[] | undef
   }
   const { kmx, kmy } = kmPerDegXY(m, bb);
   const cap = scaleProfile(m).fineCap, menv = grid.meso ? grid.meso.env : null, bas = grid.meso ? grid.meso.basin : null;
-  const cg = coarseGeom(cols, rows, step, step / upscaleOf(cols, rows, cap, 8));
+  const cg = coarseGeom(cols, rows, step, step / workScaleOf(m, cols, rows));
   /* 中尺度图：只在地貌涂改换掉了地貌时挂增量（涂出来的闭合洼地靠它不被细级填洼填平）与起伏权重；没涂过的图两样都不挂，键与输出照旧 */
   const rel = menv ? landformRel(grid) : null;
   const lfd = (menv ? !!rel : cg && carveLam(cg.cstep * Math.sqrt(kmx * kmy)) > 0) ? landformDelta(m, grid) : null;

@@ -91,12 +91,13 @@ export interface TerrainRenderer {
   dispose(): void;
 }
 
-export function createTerrainRenderer(
+/** 着色器在后台编（冷缓存十几秒），编完或判定退 CPU 才兑现；期间主线程不等 */
+export async function createTerrainRenderer(
   canvas: HTMLCanvasElement, opts?: { force?: "cpu" | "webgl2" }
-): TerrainRenderer {
+): Promise<TerrainRenderer> {
   if (opts?.force !== "cpu") {
     try {
-      const gl = createTerrainGL(canvas);
+      const gl = await createTerrainGL(canvas);
       if (gl) return gl;
     } catch (e) {
       console.warn("WebGL2 初始化失败，退回 CPU 瓦片：", e);

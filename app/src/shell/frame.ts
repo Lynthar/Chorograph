@@ -48,7 +48,7 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
     host.syncTiles();   // 分块精修：按本帧视口排先算哪几块（上屏由 host 在全图的块到齐时一起做）
     const cstep = layers.terrain ? contourStepOf(ctx.meta, ctx.view.degPerPx, ctx.grid, ctx.wsurf, ruleLanded, ctx.ruleField, viewBB()).v : 0;   // 等距：渲染器与注记同吃一档
     const to = layers.terrain ? terrainOpts(ctx.meta, ctx.view.degPerPx, layers, uiPrefsSig.value.relief, terrainStyleSig.value, ctx.DPR, pxSize(), cstep, zoneField(world), riverSet(ctx.meta, world, yearNow, ctx.view.degPerPx)) : null;
-    if (to) ctx.R!.render(viewBB(), to);
+    if (to) ctx.R?.render(viewBB(), to);   // 渲染器没接上（着色器还在后台编）就只画叠加层
     if (world) {
       const octx = ov.getContext("2d")!;
       const selIdForOps = (selSig.value && selSig.value.kind === "node") ? selSig.value.id : null;
@@ -229,7 +229,7 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
     $("hud").textContent =
       `舆图 Chorograph${import.meta.env.DEV ? " · dev" : ""}\n渲染 ${fps} ms/帧 ｜ 视角 ${ctx.view.lon0.toFixed(2)},${ctx.view.lat0.toFixed(2)} ｜ ${ctx.view.degPerPx.toFixed(4)}°/px ｜ ${world ? fmtWhen(calOf(ctx.meta.calendar), ctx.meta.mapKind === "tactical", yearNow) : "SE" + yearNow}\n` +
       `${world ? `「${ctx.meta.名称 || "世界"}」 ${world.nodes.length} 地点 / ${world.edges.length} 连线 ｜ ` : ""}${src} ｜ ` +
-      `${$("hud").dataset.grid || ""} ｜ ${ctx.R!.rendererName()} ｜ 寻路 ${ctx.routeClient.usingWorker ? "Worker" : "同步回退"}` +
+      `${$("hud").dataset.grid || ""} ｜ ${ctx.R ? ctx.R.rendererName() : "渲染器准备中"} ｜ 寻路 ${ctx.routeClient.usingWorker ? "Worker" : "同步回退"}` +
       (saveTxt ? ` ｜ ${saveTxt}` : "") +
       (selN ? `\n★ 选中 ${selN.名称 || selN.id}（Esc 取消）` : selE ? `\n★ 选中连线 ${selE.名称 || selE.from + "→" + selE.to}（Esc 取消）` : selU ? `\n⚔ 选中部队 ${selU.名称 || selU.id}（Esc 取消）` : "") +
       (hover ? `\n▸ ${hover.名称 || hover.id}` : "") +
