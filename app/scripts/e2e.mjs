@@ -131,8 +131,14 @@ const until = async (label, expr) => {
 };
 
 /* —— 走查本体 —— */
+/* 启动期的最长任务（新 profile＝着色器缓存冷）：同步编译地形着色器曾让开始页卡 10–20 s，而「落到图库」照样绿——只看到没到，另卡时长 */
+const ltScript = (await send("Page.addScriptToEvaluateOnNewDocument", { source:
+  "globalThis.__lt=0;try{new PerformanceObserver(l=>{for(const e of l.getEntries())__lt=Math.max(__lt,e.duration)}).observe({type:'longtask',buffered:true})}catch(e){}" })).identifier;
 await send("Page.navigate", { url: `${origin}/?b=${Math.random().toString(36).slice(2)}` });   // 独一 buster：同 URL 导航是 same-document
 await until("启动落到图库", `!!document.querySelector('#home .hm-actions')`);
+const bootLt = await evalJs("globalThis.__lt");
+if (!(bootLt < 5000)) errors.push(`启动到图库期间主线程有一个 ${Math.round(bootLt)} ms 的长任务（上限 5000 ms；启动本身本机约 0.7 s）`);
+await send("Page.removeScriptToEvaluateOnNewDocument", { identifier: ltScript });
 await evalJs(`document.querySelector('#home .hm-new').click()`);
 await until("新建弹层", `!!document.querySelector('#settings button[title^="以内置示例"]')`);
 await evalJs(`document.querySelector('#settings button[title^="以内置示例"]').click()`);
@@ -354,5 +360,5 @@ await until("file:// 示例建图并打开", `(t => t && t !== '—')(document.g
 const err = await evalJs(`document.getElementById('err')?.textContent || ''`);
 if (err) errors.push("#err 非空：" + err);
 if (errors.length) { console.error("✗ e2e 冒烟失败：\n  " + errors.join("\n  ")); process.exit(1); }
-console.log("✓ e2e 冒烟：启动→图库→示例建图→开图渲染、推演底图逐格一致（GL/CPU）、CPU 连笔补画＝整幅重画、观感底图两端差不越线（GL/CPU）、WebGL 丢失后恢复、嵌套坏档不崩、只读链接→写入门→接管、导出的只读网页能开、file:// 冷启动，零错误" + lookNote + glNote + (dialogs.length ? `（对话框 ${dialogs.length} 个：${dialogs.map(t => t.split("\n")[0]).join(" / ")}）` : ""));
+console.log("✓ e2e 冒烟：启动→图库（无长卡顿）→示例建图→开图渲染、推演底图逐格一致（GL/CPU）、CPU 连笔补画＝整幅重画、观感底图两端差不越线（GL/CPU）、WebGL 丢失后恢复、嵌套坏档不崩、只读链接→写入门→接管、导出的只读网页能开、file:// 冷启动，零错误" + lookNote + glNote + (dialogs.length ? `（对话框 ${dialogs.length} 个：${dialogs.map(t => t.split("\n")[0]).join(" / ")}）` : ""));
 process.exit(0);

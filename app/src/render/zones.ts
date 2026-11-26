@@ -153,7 +153,8 @@ export function zoneColMix(Z: ZoneLooks, w: Float32Array, e: number, dl: number,
   return out;
 }
 
-/** 上面两个函数的 GLSL 同式（读 uZW0/uZW1/uZLook/uZoneBB；须排在 elevLand/elevLow 之后） */
+/** 上面两个函数的 GLSL 同式（读 uZW0/uZW1/uZLook/uZoneBB；须排在 elevLand/elevLow 之后）。
+    按档的两个循环上界读 uZoneN（恒 ZONE_N）：写成常数＝D3D 编译器把 7 档连同每档的色阶全部展开，冷编译多约一秒 */
 export function zoneGLSL(): string {
   return `float zw[${ZONE_N}];
 void zoneW(vec2 ll){
@@ -178,7 +179,7 @@ vec3 zRamp(int k,float e0,float dl){
 }
 void zoneTree(float ecd,float dl0,out float ftc,out vec3 mead){
   float f=0.0; vec3 m=vec3(0.0);
-  for(int k=0;k<${ZONE_N};k++){
+  for(int k=0;k<uZoneN;k++){
     if(zw[k]<${W_EPS}) continue;
     vec4 p=texelFetch(uZLook,ivec2(${CLIM_STOPS},k),0), q=texelFetch(uZLook,ivec2(${CLIM_STOPS + 1},k),0);
     if(q.w<0.5) continue;
@@ -189,7 +190,7 @@ void zoneTree(float ecd,float dl0,out float ftc,out vec3 mead){
 }
 void zoneCol(float e,float dl0,out vec3 col,out float sn){
   vec3 c=vec3(0.0); float s=0.0, ws=0.0;
-  for(int k=0;k<${ZONE_N};k++){
+  for(int k=0;k<uZoneN;k++){
     if(zw[k]<${W_EPS}) continue;
     float d=k==0?dl0:0.0, snE=max(0.0,texelFetch(uZLook,ivec2(${CLIM_STOPS},k),0).w+d);
     c+=zw[k]*zRamp(k,e,d); s+=zw[k]*smoothstep(snE,snE+float(${FX.snowBand}),e); ws+=zw[k];

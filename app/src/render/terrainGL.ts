@@ -67,6 +67,7 @@ uniform int uZone;                // 1＝气候分区在场（render/zones）：
 uniform sampler2D uZW0, uZW1;     // 各档权重 RGBA8（档 0..3 / 4..6）
 uniform sampler2D uZLook;         // 每档观感 RGBA32F（zones.zoneLookTexels）
 uniform vec4 uZoneBB;             // 权重纹理覆盖范围：lonMin,latMin,经跨,纬跨
+uniform int uTaps, uZoneN;        // 恒 5 与 ZONE_N：循环上界走 uniform，D3D 编译器才不展开（展开＝冷编译慢约三倍）
 uniform float uGain;              // 晕渲法线增益（material.shadeGain：夸张 E∈[4,8] 倍真实坡度）
 uniform float uSlopeK;            // 宏观坡 → 坡角正切（material.slopeKOf；0＝沼泽不按坡门控）
 uniform float uEroded;            // 1=场经侵蚀（ElevField.eroded）：装饰噪声按坡门控、宏观 fbm4 降到四分之一——真形自己带起伏
@@ -297,11 +298,16 @@ void main(){
   float fine=max(uFStep<uGridBB.z*${glF(FINE_STEP_K)}?1.0:0.0, uEroded);   // 1× 细分的侵蚀场（60 km 缺省战场）同样过门
   float decoK=decoGate(smac, mt.rough*(1.0-uEroded), smoothstep(ws-${EPS},ws+${EPS},cd.x), fine);   // 侵蚀场上类型糙度不算数
   float tb; if(uTW>0.0 && tileBil(llw-uGridBB.xy,tb)) decoK*=1.0-uTW;   // 块里的起伏是真算的：装饰噪声随块退场，否则同一波段画两遍
-  e=shoreFix(eAt(llw, roughEff, decoK), ws, shs);
-  float eL=shoreFix(eAt(llw+vec2(-px,0.0),roughEff,decoK),ws,shoreAt(rws+vec2(-px,0.0)))+texAt(rel+vec2(-px,0.0),twEff)*texW;
-  float eR=shoreFix(eAt(llw+vec2( px,0.0),roughEff,decoK),ws,shoreAt(rws+vec2( px,0.0)))+texAt(rel+vec2( px,0.0),twEff)*texW;
-  float eU=shoreFix(eAt(llw+vec2(0.0, py),roughEff,decoK),ws,shoreAt(rws+vec2(0.0, py)))+texAt(rel+vec2(0.0, py),twEff)*texW;
-  float eD=shoreFix(eAt(llw+vec2(0.0,-py),roughEff,decoK),ws,shoreAt(rws+vec2(0.0,-py)))+texAt(rel+vec2(0.0,-py),twEff)*texW;
+  // 中心与四邻五点同一个循环（上界 uTaps）：写成五份＝编译器把 eAt / shoreAt / texAt 各内联五遍
+  float eN[5];
+  for(int i=0;i<uTaps;i++){
+    vec2 o=i==1?vec2(-px,0.0):i==2?vec2(px,0.0):i==3?vec2(0.0,py):i==4?vec2(0.0,-py):vec2(0.0);
+    float v=shoreFix(eAt(llw+o,roughEff,decoK),ws,i==0?shs:shoreAt(rws+o));
+    if(i>0) v+=texAt(rel+o,twEff)*texW;
+    eN[i]=v;
+  }
+  e=eN[0];
+  float eL=eN[1], eR=eN[2], eU=eN[3], eD=eN[4];
   float nrm=${glF(NRM_K)}*(uPXPD/${glF(NRM_PX)})*uGain;
   vec3 nv=vec3((eL-eR)*nrm,(eU-eD)*nrm,1.0);
   /* 宏观坡法线系数 FX.macroNrm＝nrm 对基础坡度的响应之半（2·nrm/uPXPD ÷2），两套法线同量纲可直接相加 */
@@ -576,6 +582,7 @@ export async function createTerrainGL(canvas: HTMLCanvasElement): Promise<Terrai
     gl.uniform1i(U("uZW0"), 3); gl.uniform1i(U("uZW1"), 4); gl.uniform1i(U("uZLook"), 5);
     gl.uniform1i(U("uTAtlas"), 6); gl.uniform1i(U("uTPage"), 7);
     gl.uniform1i(U("uRSeg"), 8); gl.uniform1i(U("uRIdx"), 9); gl.uniform1i(U("uBand"), 10);
+    gl.uniform1i(U("uTaps"), 5); gl.uniform1i(U("uZoneN"), ZONE_N);
     riverTex(null); bandTex(null, 1, 1);
     placeTileTex(1, 1, 1, 1); atlasFor = null;   // 占位；块层来了按它的几何重建
     zw0 = zoneTex(3, null, 1, 1, new Uint8Array(4), false); zw1 = zoneTex(4, null, 1, 1, new Uint8Array(4), false);
