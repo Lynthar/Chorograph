@@ -48,7 +48,7 @@ uniform vec2 uRes;                // x=视口宽 y=缓冲高（像素行自缓�
 uniform float uPXPD;              // 横向像素/度（经度有 cos(lat0) 校正，与纵向不同）
 uniform float uPXPDY;             // 纵向像素/度（对齐旧 drawTile 经 project 的各向异性贴图）
 uniform float uCStep;             // 等高距（抽象单位；contourStepFor：1-2-5 阶梯上的一档，任一时刻只有一套线系）
-uniform float uDPR;               // 设备像素比：等高线线宽、挤线门、间曲线门与虚线节距按 CSS 像素锚定（1＝逐位旧行为）
+uniform float uDPR;               // 设备像素比：等高线线宽、挤线门、间曲线门、虚线节距、水洼门与近岸带按 CSS 像素锚定（1＝逐位旧行为）
 uniform vec3 uLight;
 uniform int uMode;                // 0=观感底图 1=推演底图（逐格平色）
 uniform int uContour;
@@ -338,7 +338,7 @@ void main(){
     col=mix(col, vec3(${FX.sandC.join(",")}), sandK(mt.tw.y));
     if(mt.tw.w>${glF(FX.wMin)}){
       col=mix(col, vec3(${FX.marshC.join(",")}), marshK(mt.tw.w));
-      float pg=poolGate(uPXPD*uGridBB.z,mt.tw.w,float(uPools));
+      float pg=poolGate(uPXPD*uGridBB.z/uDPR,mt.tw.w,float(uPools));   // 门控按每格 CSS 像素：换屏与出图 ×k 浮现时机不变
       if(pg>${glF(FX.wMin)}){
         vec2 pm=poolMask(poolN(rel));
         col=mix(col, vec3(${FX.mudC.join(",")}), pm.x*pg*float(${FX.mudMix}));
@@ -359,7 +359,7 @@ void main(){
     col*=sh*shT*(1.0-cav);
   } else {
     // 近岸浅水带：随缩放渐隐（px/° 区间见 FX.shoreLo/Hi）——整幅视角下固定高程区间摊成贴纸大光环
-    col=mix(col, ${WG.shore}, shoreK(ec,ws,uPXPD*uGridBB.z));
+    col=mix(col, ${WG.shore}, shoreK(ec,ws,uPXPD*uGridBB.z/uDPR));
     vec3 LW=lodF(float(${FX.wavePx}));  // 静态波纹（横向拉伸；无动画，尊重空闲降频）
     col*=waveM(waveWv(rel,LW),gate(LW.x));
   }
