@@ -14,7 +14,7 @@ import { stampRect, type Grid } from "./grid.ts";
 import { gen2Fine, isGen2, type UpliftCells } from "./gen2.ts";
 import { scaleProfile } from "./scale.ts";
 import { ECO_ORDER, LANDFORM, LANDFORM_ORDER, NO_WATER, SHORE_E, SHORE_LAND, WATER_EPS } from "./constants.ts";
-import { snapBase } from "./snap.ts";
+import { snapBase, snapFillBase } from "./snap.ts";
 import type { BBox, HeightOverride, Meta, UpliftOverride } from "./types.ts";
 
 /* 起伏/涂改后的钳制：陆地不跌成海滩之下、水面不浮出海（类型才是真源，观感须与类型自洽）。
@@ -561,14 +561,17 @@ function baseFields(meta: Meta | undefined, grid: Grid): BaseFields {
   const sw = snapSwap(grid);
   if (sw) {
     const alt = baseFields(m, { bb, step, cols, rows, cells: cells.map((row, r) => row.map((t, c) => (sw[r * cols + c] || water[r * cols + c] ? t : "plain"))) }).base;
-    for (let i = 0; i < n; i++) if (sw[i]) b[i] = Math.max(LANDFORM.plain.elev, alt[i]);
+    /* 第三版：原是水的那些格另算一份、剩下的水也当平原——它们的底已是水面，再按近岸坡压一遍，涂山地与涂丘陵在离岸几公里内都被压成平地 */
+    const fill = snapFill(grid);
+    const alt2 = fill ? baseFields(m, { bb, step, cols, rows, cells: cells.map((row, r) => row.map((t, c) => (sw[r * cols + c] ? t : "plain"))) }).base : null;
+    for (let i = 0; i < n; i++) if (sw[i]) b[i] = Math.max(LANDFORM.plain.elev, fill && fill[i] ? alt2![i] : alt[i]);
   }
   const out = { base: b, wsurf: ws, bodies };
   baseMemo.set(grid, out);
   return out;
 }
 const swapMemo = new WeakMap<Grid, Uint8Array | null>();
-/** 第二版快照图上地貌被涂改换掉的陆格（1；按 Grid 记忆，一格都没有、或不是第二版＝null） */
+/** 第二版起的快照图上地貌被涂改换掉的陆格（1；按 Grid 记忆，一格都没有、或是第一版＝null） */
 function snapSwap(grid: Grid): Uint8Array | null {
   const sn = grid.snap;
   if (!sn || !sn.v2) return null;
@@ -583,6 +586,18 @@ function snapSwap(grid: Grid): Uint8Array | null {
     if (lf !== "water" && lf !== terrainProps(b).lf) (out ||= new Uint8Array(cols * rows))[i] = 1;
   }
   swapMemo.set(grid, out);
+  return out;
+}
+const fillMemo = new WeakMap<Grid, Uint8Array | null>();
+/** 第三版快照图上原是水、被地貌笔换成陆地的格（snapSwap 的子集；按 Grid 记忆，一格都没有、或不是第三版＝null） */
+function snapFill(grid: Grid): Uint8Array | null {
+  const sn = grid.snap, sw = snapSwap(grid);
+  if (!sn || !sn.v3 || !sn.wl || !sw) return null;
+  const hit = fillMemo.get(grid);
+  if (hit !== undefined) return hit;
+  let out: Uint8Array | null = null;
+  for (let i = 0; i < sw.length; i++) if (sw[i] && sn.wl[i] === sn.wl[i]) (out ||= new Uint8Array(sw.length))[i] = 1;
+  fillMemo.set(grid, out);
   return out;
 }
 const rimMemo = new WeakMap<Grid, Int32Array>();
@@ -751,6 +766,7 @@ const snapMemo = new WeakMap<Grid, Float32Array | null>();
  * 地板、湖面跟岸、侵蚀对雕体的处理因此全走现有路径；用地貌笔把地貌换掉的格不再有它，回到那种地貌的类型高度。
  * 第二版的快照（SnapField.v2）换掉地貌的格改以当地基准面为底：那里的类型基面按周围都是平原算（baseFields），整体垫到基准面上——
  * 平原落在基准面上，丘陵、山地从它上面按基面的坡升起来；谷底格换了地貌仍取谷底高程。
+ * 第三版（SnapField.v3）原是水的格改以 snapFillBase 为底，类型基面另按「剩下的水也当平原」算（baseFields 的 snapFill 那一支）。
  */
 export function snapDh(meta: Meta | undefined, grid: Grid): Float32Array | null {
   const sn = grid.snap;
@@ -758,14 +774,15 @@ export function snapDh(meta: Meta | undefined, grid: Grid): Float32Array | null 
   const hit = snapMemo.get(grid);
   if (hit !== undefined) return hit;
   const m = meta || {}, { cols, rows, cells } = grid, rel = reliefField(m, grid), water = waterMask(grid), U = elevUnitM(m);
-  const sw = snapSwap(grid);
+  const sw = snapSwap(grid), fill = snapFill(grid), fb = fill ? snapFillBase(sn) : null;
   let out: Float32Array | null = null, lvl: Float32Array | null = null;
   for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
     const i = r * cols + c;
     if (!sn.has[i] || water[i]) continue;
     if (!sn.v2 && cells[r][c] !== sn.cells[r][c] && terrainProps(cells[r][c]).lf !== terrainProps(sn.cells[r][c]).lf) continue;
     out ||= new Float32Array(cols * rows);
-    if (sw && sw[i] && !(sn.chan && sn.chan[i] < Infinity)) { lvl ||= snapBase(sn)!; out[i] = lvl[i] / U - LANDFORM.plain.elev; }
+    if (fill && fill[i]) out[i] = fb![i] / U - LANDFORM.plain.elev;
+    else if (sw && sw[i] && !(sn.chan && sn.chan[i] < Infinity)) { lvl ||= snapBase(sn)!; out[i] = lvl[i] / U - LANDFORM.plain.elev; }
     else out[i] = sn.m[i] / U - rel[i];
   }
   snapMemo.set(grid, out);

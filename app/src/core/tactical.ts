@@ -472,7 +472,7 @@ export function createTacticalWorld(src: World, ev: WorldNode, dia: number, opts
   const out: World = { meta, factions, nodes, edges, decor, terrainOverrides, units: [] };
   if (heightOverrides.length) out.heightOverrides = heightOverrides;
   if (sn) {
-    const bk = bakeSnap(m, sn, meta, invLon, lon => ev.lon + (lon - ev.lon) * cosc), s0: TerrainSnap = { ...bk.snap, v: 2 }, rr = snapRivers(meta, s0, edges, bk.shift);
+    const bk = bakeSnap(m, sn, meta, invLon, lon => ev.lon + (lon - ev.lon) * cosc), s0: TerrainSnap = { ...bk.snap, v: 3 }, rr = snapRivers(meta, s0, edges, bk.shift);
     out.terrainSnap = rr ? rr.snap : s0;
     if (rr) out.edges = rr.edges;
   }

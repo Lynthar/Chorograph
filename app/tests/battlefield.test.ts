@@ -47,7 +47,7 @@ describe("战场模板：建图那一刻的记号", () => {
 describe("战场模板：产物", () => {
   for (const [name, x] of ALL) {
     it(`${name}：底稿过得了检查，整张图过得了存档校验且没有提示`, () => {
-      assert.ok(snapOk(x.snap) && x.snap.v === 2);
+      assert.ok(snapOk(x.snap) && x.snap.v === 3);
       const v = validateWorld(JSON.parse(JSON.stringify(x.w)));
       assert.ok(v.ok && v.warnings.length === 0, JSON.stringify([v.fatal, v.warnings]).slice(0, 300));
     });

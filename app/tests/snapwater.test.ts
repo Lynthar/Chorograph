@@ -1,0 +1,69 @@
+/* 母图快照第三版：原是水的格被地貌笔换成陆地时的读法（core/snap.snapFillBase 与 core/elev 的 snapFill）。
+   夹具是 20×20 格、每格 1 km 的平面图：第 0–11 列是陆地（自西 160 m 向东降到岸边 40 m），第 12 列起是海；
+   第 3–6 行、第 3–6 列是一片湖，水面 90 m。样点与格同网格，水域上的样点存水面 */
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { buildGridCells, gridGeom, type Grid } from "../src/core/grid.ts";
+import { buildSurface, elevUnitM } from "../src/core/elev.ts";
+import { packSnap, snapField, snapFillBase, snapOk } from "../src/core/snap.ts";
+import type { Meta, TerrainOverride, TerrainSnap } from "../src/core/types.ts";
+
+const N = 20, BB = { lonMin: 0, lonMax: 0.2, latMin: 0, latMax: 0.2 };
+const M: Meta = { worldModel: "flat", kmPerDeg: 100, terrain: "snapshot", gridN: N, bbox: BB, relief: 0.6 };
+const U = elevUnitM(M), G = gridGeom(M), at = (c: number, r: number): number => r * N + c, st = +G.step.toFixed(7);
+const lake = (c: number, r: number): boolean => c >= 3 && c <= 6 && r >= 3 && r <= 6;
+const cls = new Uint16Array(N * N), hm = new Float32Array(N * N);
+for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) {
+  const i = at(c, r);
+  if (c >= 12) { cls[i] = 1; hm[i] = 0; }
+  else if (lake(c, r)) { cls[i] = 2; hm[i] = 90; }
+  else hm[i] = 160 - 10 * c;
+}
+const bare = packSnap(BB, G.step, N, N, ["plain", "water", "water"], 1, cls, G.step, N, N, hm);
+const s2: TerrainSnap = { ...bare, v: 2 }, s3: TerrainSnap = { ...bare, v: 3 };
+const ll = (c: number, r: number): { lon: number; lat: number } => ({ lon: BB.lonMin + (c + 0.5) * G.step, lat: BB.latMin + (r + 0.5) * G.step });
+const block = (c0: number, c1: number, r0: number, r1: number, t: string): TerrainOverride[] => {
+  const o: TerrainOverride[] = [];
+  for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) o.push({ ...ll(c, r), t, step: st });
+  return o;
+};
+const gridOf = (s: TerrainSnap, ov: TerrainOverride[] = []): Grid => buildGridCells(M, ov, 0, undefined, snapField(s, G));
+const field = (s: TerrainSnap, ov: TerrainOverride[] = []): Float32Array => buildSurface(M, [], gridOf(s, ov), 0).field;
+const surf = (s: TerrainSnap, ov: TerrainOverride[] = []): Float32Array => buildSurface(M, [], gridOf(s, ov), 0).wsurf;
+
+describe("母图快照第三版：把水涂成陆", () => {
+  it("版本键认 2 与 3；第三版带着水格的水面（海 0、湖 90 m），也按第二版的其余读法", () => {
+    assert.ok(snapOk(s3) && snapOk(s2) && !snapOk({ ...bare, v: 4 }));
+    const f = snapField(s3, G)!;
+    assert.ok(f.v3 === true && f.v2 === true && f.wl);
+    assert.strictEqual(f.wl![at(15, 10)], 0);
+    assert.strictEqual(f.wl![at(4, 4)], 90);
+    assert.ok(Number.isNaN(f.wl![at(8, 10)]), "陆格不该有水面");
+    assert.strictEqual(snapFillBase(snapField(s2, G)!), null, "第二版不给");
+  });
+  it("海里涂平原：第三版不低于海面、与旁边的岸差不多高；第二版照旧贴着海面", () => {
+    const ov = block(12, 13, 8, 12, "plain"), f3 = field(s3, ov), f2 = field(s2, ov), base = snapFillBase(snapField(s3, G)!)!;
+    for (let r = 8; r <= 12; r++) for (let c = 12; c <= 13; c++) {
+      const z = f3[at(c, r)] * U;
+      assert.ok(z >= 2 - 1e-3 && z <= 160, `第三版 (${c},${r}) ${z.toFixed(1)} m`);
+      assert.ok(Math.abs(z - base[at(c, r)]) < 1, `平原该落在底上：${z.toFixed(1)} 对 ${base[at(c, r)].toFixed(1)} m`);
+      assert.ok(Math.abs(f2[at(c, r)] * U) < 1, `第二版的读法变了：${(f2[at(c, r)] * U).toFixed(1)} m`);
+    }
+    assert.ok(Math.abs(f3[at(12, 10)] * U - f3[at(11, 10)] * U) < 15, `新地 ${(f3[at(12, 10)] * U).toFixed(1)} m，旁边的岸 ${(f3[at(11, 10)] * U).toFixed(1)} m`);
+  });
+  it("海里涂山地比涂丘陵高，两者都从岸边按坡升起来", () => {
+    const m3 = field(s3, block(14, 19, 7, 13, "mountain")), h3 = field(s3, block(14, 19, 7, 13, "hill")), c = at(17, 10), e = at(14, 10);
+    assert.ok((m3[c] - h3[c]) * U > 100, `中间：山地 ${(m3[c] * U).toFixed(0)}，丘陵 ${(h3[c] * U).toFixed(0)} m`);
+    assert.ok(m3[e] < m3[c] && h3[e] < h3[c], "边上不比中间低");
+    assert.ok(m3[e] * U >= 2 - 1e-3 && h3[e] * U >= 2 - 1e-3);
+  });
+  it("湖里涂平原：剩下的湖面不变，新地不低于湖面", () => {
+    const ov = block(3, 4, 3, 6, "plain"), w0 = surf(s3), w1 = surf(s3, ov), f3 = field(s3, ov);
+    for (let r = 3; r <= 6; r++) for (let c = 5; c <= 6; c++) assert.strictEqual(w1[at(c, r)], w0[at(c, r)], `(${c},${r}) 的湖面变了`);
+    for (let r = 3; r <= 6; r++) for (let c = 3; c <= 4; c++) assert.ok(f3[at(c, r)] * U >= 92 - 1e-3, `(${c},${r}) ${(f3[at(c, r)] * U).toFixed(1)} m`);
+  });
+  it("陆上换地貌与第二版逐位相同", () => {
+    const ov = block(7, 10, 9, 13, "hill"), f3 = field(s3, ov), f2 = field(s2, ov);
+    for (let i = 0; i < N * N; i++) assert.strictEqual(f3[i], f2[i], `第 ${i} 格不同`);
+  });
+});

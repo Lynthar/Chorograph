@@ -121,9 +121,9 @@ describe("第二版的读法：换掉地貌的格以当地基准面为底，谷�
   const adverse = (a: number[]): number => { let lo = Infinity, adv = 0; for (const z of a) { if (z - lo > adv) adv = z - lo; if (z < lo) lo = z; } return adv; };
   const row12 = (S: Float32Array): number[] => Array.from({ length: N }, (_, c) => S[at(c, 12)] * U);
 
-  it("版本键只认 2；第二版带着谷底格的顶点次序，第一版不给基准面", () => {
+  it("版本键认 2 与 3、别的数当坏档；第二版带着谷底格的顶点次序，第一版不给基准面", () => {
     assert.ok(snapOk(snap2) && f2.v2 === true && f2.ord && f2.vz && f2.vn && f2.vj);
-    assert.strictEqual(snapField({ ...snap, v: 3 as 2 }, G), null);
+    assert.strictEqual(snapField({ ...snap, v: 4 as 2 }, G), null);
     assert.ok(snapBase(f) === null && f.ord === undefined);
     assert.ok(base.every(v => v > 1850 && v < 2050), `基准面 ${Math.min(...base).toFixed(0)}–${Math.max(...base).toFixed(0)} m`);
     assert.strictEqual(snapBase(f2), base, "只算一遍");

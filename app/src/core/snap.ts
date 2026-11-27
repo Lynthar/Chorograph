@@ -27,12 +27,14 @@ const SNAP_BASE_R = 8, SNAP_BASE_PCT = 0.25, SNAP_BASE_STRIDE = 2;
  * - m：陆格的基底高程（米）；水格与范围外的格不用
  * - sea：这一格是海（1）——战术图切到一半的湖靠它不被当成海
  * - chan：谷底格（离河道不到谷底半宽的陆格）的高程（米），别的格是 Infinity；没有河道＝null。这些格的 m 就是它
- * - v2：这份快照按第二版读（TerrainSnap.v）。下面四样只在第二版且有河道时给：
+ * - v2：这份快照按第二版起的读法读（TerrainSnap.v 为 2 或 3）。下面四样只在这时且有河道时给：
  *   ord＝谷底格归哪个河道顶点（全部河道的顶点连排的序号；不是谷底＝−1）；vz＝各顶点的谷底高程（米）；
  *   vn＝各条河道的顶点数（自上游向下游）；vj＝各条河道末端汇入的那个顶点的序号（不汇入别的河道＝−1）
+ * - v3：按第三版读（第二版之上，原是水的格换成陆地时以那片水的水面为底）；第三版 v2 同样为真。
+ *   wl＝快照里水格的水面（米，别的格 NaN），只在第三版给
  */
 export interface SnapField { cols: number; rows: number; cells: string[][]; has: Uint8Array; m: Float32Array; sea: Uint8Array; chan: Float32Array | null;
-  v2?: boolean; ord?: Int32Array | null; vz?: Float32Array | null; vn?: Int32Array | null; vj?: Int32Array | null }
+  v2?: boolean; ord?: Int32Array | null; vz?: Float32Array | null; vn?: Int32Array | null; vj?: Int32Array | null; v3?: boolean; wl?: Float32Array | null }
 
 const b64ToBytes = (s: string): Uint8Array => { const bin = atob(s), o = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) o[i] = bin.charCodeAt(i); return o; };
 const bytesToB64 = (a: Uint8Array): string => { let s = ""; for (let i = 0; i < a.length; i += 0x8000) s += String.fromCharCode(...a.subarray(i, i + 0x8000)); return btoa(s); };
@@ -64,7 +66,7 @@ export function snapOk(s: unknown): s is TerrainSnap {
   }
   if (n !== t.cols * t.rows) return false;
   if (t.riv != null && !rivOk(t.riv)) return false;
-  if (t.v != null && t.v !== 2) return false;
+  if (t.v != null && t.v !== 2 && t.v !== 3) return false;
   return typeof t.h === "string" && t.h.length === 4 * Math.ceil(t.hcols * t.hrows * 4 / 3);
 }
 
@@ -222,8 +224,9 @@ const cr = (p0: number, p1: number, p2: number, p3: number, t: number): number =
 
 const memo = new WeakMap<TerrainSnap, { key: string; f: SnapField }>();
 const baseThunk = new WeakMap<SnapField, () => Float32Array>(), baseMemo = new WeakMap<SnapField, Float32Array>();
+const fillThunk = new WeakMap<SnapField, () => Float32Array>(), fillMemo = new WeakMap<SnapField, Float32Array>();
 /**
- * 当地基准面（米，逐格；只有第二版的快照给，别的返回 null）：用地貌笔换掉地貌的格以它为底。
+ * 当地基准面（米，逐格；第二版起的快照给，第一版返回 null）：用地貌笔换掉地貌的陆格以它为底（第三版原是水的格另见 snapFillBase）。
  * 取的是周围约 3 km 之内高程的低分位——谷里是谷底附近，高原上是高原面，不被旁边一道深谷拉下去。第一次要的时候才算。
  */
 export function snapBase(f: SnapField): Float32Array | null {
@@ -235,14 +238,34 @@ export function snapBase(f: SnapField): Float32Array | null {
   baseMemo.set(f, out);
   return out;
 }
+/** 水格的水面（米）：取不到样点的海按 0，湖按 NaN（读端照第二版处理） */
+function waterLevels(lvl: Float32Array, isW: Uint8Array, sea: Uint8Array): Float32Array {
+  const out = new Float32Array(lvl.length).fill(NaN);
+  for (let i = 0; i < lvl.length; i++) if (isW[i]) out[i] = lvl[i] === lvl[i] ? lvl[i] : sea[i] ? 0 : NaN;
+  return out;
+}
+/**
+ * 第三版：原是水、被地貌笔换成陆地的格的底（米，逐格；别的格 NaN；不是第三版＝null）。第一次要的时候才算。
+ * 取「那片水的水面 + SHORE_CLAMP_M」与「周围约 3 km 陆上样点的低分位」里高的那个：前者让新岸不比原来最低的岸低、湖面不跟着降，
+ * 后者让新地跟旁边原有的岸一般高——只贴着水面的低地会被侵蚀刻到判据线（水面下 WATER_EPS）以下。
+ */
+export function snapFillBase(f: SnapField): Float32Array | null {
+  const hit = fillMemo.get(f);
+  if (hit) return hit;
+  const mk = fillThunk.get(f);
+  if (!mk) return null;
+  const out = mk();
+  fillMemo.set(f, out);
+  return out;
+}
 /* 样点栅格上隔 SNAP_BASE_STRIDE 取一个，各取窗口里的低分位 */
-function baseLattice(H: Float32Array, hc: number, hr: number): { L: Float32Array; lc: number; lr: number } {
+function baseLattice(H: Float32Array, hc: number, hr: number, skip: Uint8Array | null = null): { L: Float32Array; lc: number; lr: number } {
   const S = SNAP_BASE_STRIDE, Rw = SNAP_BASE_R, lc = Math.ceil(hc / S), lr = Math.ceil(hr / S), L = new Float32Array(lc * lr), buf = new Float32Array((2 * Rw + 1) * (2 * Rw + 1));
   for (let y = 0; y < lr; y++) for (let x = 0; x < lc; x++) {
     const cx = Math.min(hc - 1, x * S), cy = Math.min(hr - 1, y * S);
     let k = 0;
-    for (let v = Math.max(0, cy - Rw); v <= Math.min(hr - 1, cy + Rw); v++) for (let u = Math.max(0, cx - Rw); u <= Math.min(hc - 1, cx + Rw); u++) buf[k++] = H[v * hc + u];
-    L[y * lc + x] = buf.subarray(0, k).sort()[Math.floor((k - 1) * SNAP_BASE_PCT)];
+    for (let v = Math.max(0, cy - Rw); v <= Math.min(hr - 1, cy + Rw); v++) for (let u = Math.max(0, cx - Rw); u <= Math.min(hc - 1, cx + Rw); u++) if (!skip || !skip[v * hc + u]) buf[k++] = H[v * hc + u];
+    L[y * lc + x] = k ? buf.subarray(0, k).sort()[Math.floor((k - 1) * SNAP_BASE_PCT)] : NaN;   // skip 掉了整个窗口＝NaN
   }
   return { L, lc, lr };
 }
@@ -305,7 +328,7 @@ export function snapField(s: TerrainSnap | undefined | null, g: { bb: BBox; step
     front = next;
   }
   let chan: Float32Array | null = null, ord: Int32Array | null = null, vz: Float32Array | null = null, vn: Int32Array | null = null, vj: Int32Array | null = null;
-  const V = s.riv ? unpackRiv(s.riv) : [], v2 = s.v === 2;
+  const V = s.riv ? unpackRiv(s.riv) : [], v3 = s.v === 3, v2 = s.v === 2 || v3;
   if (V.length) {
     const k = s.step / g.step, ox = (s.bb.lonMin - g.bb.lonMin) / g.step, oy = (s.bb.latMin - g.bb.latMin) / g.step, skip = new Uint8Array(n);
     let zmax = -Infinity, any = false;
@@ -328,7 +351,8 @@ export function snapField(s: TerrainSnap | undefined | null, g: { bb: BBox; step
     for (let i = 0; i < n && !any; i++) if (chan[i] < Infinity) any = true;
     if (!any) chan = ord = vz = vn = vj = null;
   }
-  const f: SnapField = v2 ? { cols, rows, cells, has, m, sea, chan, v2, ord, vz, vn, vj } : { cols, rows, cells, has, m, sea, chan };
+  const f: SnapField = v3 ? { cols, rows, cells, has, m, sea, chan, v2, ord, vz, vn, vj, v3, wl: waterLevels(lvl, isW, sea) }
+    : v2 ? { cols, rows, cells, has, m, sea, chan, v2, ord, vz, vn, vj } : { cols, rows, cells, has, m, sea, chan };
   if (v2) baseThunk.set(f, () => {
     const { L, lc, lr } = baseLattice(H, s.hcols, s.hrows), out = new Float32Array(n), S = SNAP_BASE_STRIDE;
     for (let r = 0; r < rows; r++) {
@@ -338,6 +362,23 @@ export function snapField(s: TerrainSnap | undefined | null, g: { bb: BBox; step
         const a = L[y0 * lc + x0], b = L[y0 * lc + x1], d = L[y1 * lc + x0], e = L[y1 * lc + x1];
         out[r * cols + c] = (a + (b - a) * tx) * (1 - ty) + (d + (e - d) * tx) * ty;
       }
+    }
+    return out;
+  });
+  if (v3) fillThunk.set(f, () => {
+    const wHs = new Uint8Array(s.hcols * s.hrows);
+    for (let r = 0; r < s.hrows; r++) for (let c = 0; c < s.hcols; c++) wHs[r * s.hcols + c] = sampleWater(c, r) ? 1 : 0;
+    const { L, lc, lr } = baseLattice(H, s.hcols, s.hrows, wHs), out = new Float32Array(n).fill(NaN), S = SNAP_BASE_STRIDE, wl = f.wl!;
+    for (let i = 0; i < n; i++) {
+      if (!(wl[i] === wl[i])) continue;
+      const r = (i / cols) | 0, c = i - r * cols;
+      const fy = Math.max(0, Math.min(lr - 1, (((g.bb.latMin + (r + 0.5) * g.step) - s.bb.latMin) / s.hstep - 0.5) / S)), y0 = Math.min(lr - 1, Math.floor(fy)), y1 = Math.min(lr - 1, y0 + 1), ty = fy - y0;
+      const fx = Math.max(0, Math.min(lc - 1, (((g.bb.lonMin + (c + 0.5) * g.step) - s.bb.lonMin) / s.hstep - 0.5) / S)), x0 = Math.min(lc - 1, Math.floor(fx)), x1 = Math.min(lc - 1, x0 + 1), tx = fx - x0;
+      let sw = 0, sv = 0;   // 四角里有 NaN（窗口全是水）的不计，余下的按权重平均
+      for (const [j, wt] of [[y0 * lc + x0, (1 - tx) * (1 - ty)], [y0 * lc + x1, tx * (1 - ty)], [y1 * lc + x0, (1 - tx) * ty], [y1 * lc + x1, tx * ty]] as const)
+        if (L[j] === L[j] && wt > 0) { sw += wt; sv += wt * L[j]; }
+      const land = sw > 0 ? sv / sw : -Infinity;
+      out[i] = Math.max(wl[i] + SHORE_CLAMP_M, land);
     }
     return out;
   });

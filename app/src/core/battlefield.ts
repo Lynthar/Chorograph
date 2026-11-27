@@ -99,7 +99,7 @@ const TEMPLATES: Record<TplKind, (R: Rand, D: number) => Tpl> = {
  * 按 meta.tpl / meta.tplSeed 生成这张战术图的地形底稿与河。不是模板图＝null。
  * @param meta 模板图的 meta：terrain 已是 snapshot（blankTacticalWorld 出的那份）
  * @param cg 这张图的网格几何（core/grid.gridGeom(meta)）。由调用方给：本文件不引 core/grid 与 core/tactical，引了 Worker 那份内联包要把建网格的一串模块再带一遍
- * @returns snap＝底稿（按第二版读，带河道）；edges＝河（普通的河流连线，逐点带水面宽）
+ * @returns snap＝底稿（按第三版读，带河道）；edges＝河（普通的河流连线，逐点带水面宽）
  */
 export function templateTerrain(meta: Meta, cg: { bb: BBox; step: number; cols: number; rows: number }): { snap: TerrainSnap; edges: Edge[] } | null {
   const kind = tplOf(meta);
@@ -191,7 +191,7 @@ export function templateTerrain(meta: Meta, cg: { bb: BBox; step: number; cols: 
     cls[r * cols + c] = id(wood ? lf + "/forest" : lf);
   }
   const bb = { lonMin: cg.bb.lonMin, latMin: cg.bb.latMin, lonMax: cg.bb.lonMin + cols * step, latMax: cg.bb.latMin + rows * step };
-  const s0: TerrainSnap = { ...packSnap(bb, step, cols, rows, names, 0, cls, step * H, hc, hr, hm), v: 2 };
+  const s0: TerrainSnap = { ...packSnap(bb, step, cols, rows, names, 0, cls, step * H, hc, hr, hm), v: 3 };
 
   /* 河：汇流面积过门槛的节点连成折线（先走图外来水那条，再按到出口的路程由远到近），支流走到已有的河为止；折线取样点格心 */
   const A = S.A, rcv = S.rcv, feeders = new Uint8Array(n), dist = new Float64Array(n), seen = new Uint8Array(n);

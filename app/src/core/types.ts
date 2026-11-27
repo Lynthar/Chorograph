@@ -243,8 +243,9 @@ export interface Unit extends Timed {
  * - riv：带过来的河在这份底稿上的河道（见 SnapRiv）；没有河＝缺键
  * - v：读法版本，生成时盖章。缺键＝第一版：地貌被涂改换掉的格回到那种地貌的类型高度，谷底格照单全收高程涂改。
  *   2＝换掉地貌的格以当地基准面为底（core/snap.snapBase），谷底格换了地貌仍是谷底，高程涂改不让河上坡（core/elev.floorPaint）
+ *   3＝第二版之上，原是水的格换成陆地时以那片水的水面为底（core/snap.snapFillBase），地貌高度另按「剩下的水也当平原」算
  */
-export interface TerrainSnap { bb: BBox; step: number; cols: number; rows: number; names: string[]; sea: number; runs: number[]; hstep: number; hcols: number; hrows: number; h: string; riv?: SnapRiv; v?: 2 }
+export interface TerrainSnap { bb: BBox; step: number; cols: number; rows: number; names: string[]; sea: number; runs: number[]; hstep: number; hcols: number; hrows: number; h: string; riv?: SnapRiv; v?: 2 | 3 }
 /**
  * 快照里的河道：展开时沿它刻出河谷，侵蚀把它压过的格当基准面。
  * - n：各条河道的顶点数（自上游向下游）

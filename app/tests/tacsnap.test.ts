@@ -56,7 +56,7 @@ describe("母图快照：生成战术图时的那一单与产出", () => {
   it("子图：地形初稿是母图快照，不带地貌章与高程涂改，过得了校验", () => {
     assert.strictEqual(child.meta.terrain, "snapshot");
     assert.ok(snapOk(child.terrainSnap));
-    assert.strictEqual(child.terrainSnap!.v, 2, "新生成的快照按第二版读");
+    assert.strictEqual(child.terrainSnap!.v, 3, "新生成的快照按第三版读");
     for (const d of [DIA, 20]) { const k = d === DIA ? child : createTacticalWorld(src, ev, d, { today: "2026-11-19" }), b = k.meta.bbox!; assert.ok(Math.abs(k.meta.view!.degPerPx0! - (b.lonMax - b.lonMin) / 900) < 1e-12, `${d} km 的初始缩放不是整幅`); }
     assert.deepStrictEqual([child.terrainOverrides.length, child.heightOverrides], [0, undefined]);
     assert.deepStrictEqual([cg.cols, cg.rows], [400, 400]);
