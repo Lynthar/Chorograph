@@ -470,7 +470,7 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
       {!create && (
         <div class="setrow"><label>界面偏好</label>
           <button type="button" class="tbtn" id="sw_prefs" onClick={() => { prefsOpenSig.value = true; }}>⚙ 界面偏好…</button>
-          <span class="sub">主题、密度、山影深浅与出图清晰度；本机所有地图共用</span>
+          <span class="sub">主题、密度、山影深浅与出图清晰度、取景；本机所有地图共用</span>
         </div>
       )}
       {!ro && <>
@@ -664,7 +664,7 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
             {/* 只读分享两条：链接把整张图压进网址（不经服务端）；只读网页是自包含文件（离线可看，不受链接长度限制） */}
             <button type="button" class="tbtn" title="复制一条只读分享链接：整张图压在网址里，对方点开即看（当前视角与纪年一并带上）" onClick={() => acts?.copyShareLink()}>🔗 复制只读链接</button>
             <button type="button" class="tbtn" title="导出一个自包含的只读网页：双击即看，不需要联网，也不受链接长度限制" onClick={() => acts?.exportShareHtml()}>📄 导出只读网页</button>
-            <button type="button" class="tbtn" title="把当前视图导出为 PNG 图片" onClick={() => acts?.exportPng()}>📷 出图 PNG</button>
+            <button type="button" class="tbtn" title="导出为 PNG 图片（取景与清晰度在界面偏好里定）" onClick={() => acts?.exportPng()}>📷 出图 PNG</button>
             {isTacSig.value && <button type="button" class="tbtn" title="按「览 → 相位」清单逐相位各出一张 PNG（当前视角与图层；浏览器会请求一次连续下载授权）" onClick={() => acts?.exportFrames()}>🎞 分帧出图</button>}
             {!ro && <button type="button" class="tbtn" title="导入 GeoJSON 并入当前地图：点落成地点、线落成连线、面落成派系涂域或边界（算一步撤销）" onClick={() => geoRef.current?.click()}>🗺 导入 GeoJSON</button>}
             {!ro && <button type="button" class="tbtn" title="把当前地图内容重置为内置示例数据（可撤销）" onClick={() => acts?.resetToSample()}>↺ 重置为内置示例</button>}

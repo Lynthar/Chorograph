@@ -538,8 +538,9 @@ export function pickLinkType(tp: Edge["type"]): void {
    material.shadeGain 之上；屏幕与出图同用）。本机 localStorage 持久化、不入存档；
    boot 读写存储并把 data-theme/data-den 落到 #app。 —— */
 export const RELIEF_STEPS = [0.5, 1, 1.5, 2] as const;
-export interface UiPrefs { theme: "light" | "dark"; den: "loose" | "tight"; legend: boolean; exportScale: number; relief: number }
-export const uiPrefsSig = signal<UiPrefs>({ theme: "light", den: "loose", legend: true, exportScale: 1, relief: 1 });
+/** exportFrame＝出图取景：false 屏上所见、true 整幅（临时取景到恰好装下图廓，图名、比例尺与图例跟着图廓走） */
+export interface UiPrefs { theme: "light" | "dark"; den: "loose" | "tight"; legend: boolean; exportScale: number; relief: number; exportFrame: boolean }
+export const uiPrefsSig = signal<UiPrefs>({ theme: "light", den: "loose", legend: true, exportScale: 1, relief: 1, exportFrame: false });
 export function setUiPrefs(p: Partial<UiPrefs>): void { uiPrefsSig.value = { ...uiPrefsSig.peek(), ...p }; }
 
 /* —— toast：一次提交＝一步撤销的确认回执。错误一律朱、撤销键金（时间倒回语义）；

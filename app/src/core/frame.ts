@@ -1,7 +1,7 @@
 /* 图幅（图廓以内）：地图只在这里有内容，图廓外是纸。
    判据只有本文件一处——遮罩、图廓线、拾取门、落点钳制、相机取景都从这里取，各写各的就是「画的和点的不是一回事」。 */
 import { toRad, wrapLon } from "./geo.ts";
-import { project, visibleWorldCopies, VIEW_LAT_MAX, type Camera, type ViewState } from "./projection.ts";
+import { project, viewCosK, visibleWorldCopies, VIEW_LAT_MAX, type Camera, type ViewState } from "./projection.ts";
 import { DEFAULT_BBOX, type Meta } from "./types.ts";
 
 /** 图幅范围。sphere＝球面（经度按 360° 周期比较）；wrap＝球面且经跨满 360°，经向无边、只有上下两条图廓 */
@@ -79,4 +79,17 @@ export function frameRectPx(cam: Camera, meta: Meta | undefined): FrameRect {
 export function frameRectsPx(cam: Camera, meta: Meta | undefined): FrameRect[] {
   if (mapFrame(meta).wrap) return [frameRectPx(cam, meta)];
   return visibleWorldCopies(cam, meta).map(s => frameRectPx({ ...cam, lonShift: s }, meta));
+}
+
+/** 整幅出图的取景：图幅居中、四边各留 pad 个 CSS 像素恰好装下（w × h 是可见区的 CSS 尺寸）；写相机照旧经 host.setView */
+export function frameFitView(meta: Meta | undefined, w: number, h: number, pad: number): ViewState {
+  const f = mapFrame(meta), lat0 = (f.latMin + f.latMax) / 2, k = viewCosK({ flat: !f.sphere, lat0 });
+  const degPerPx = Math.max((f.lonMax - f.lonMin) * k / Math.max(1, w - 2 * pad), (f.latMax - f.latMin) / Math.max(1, h - 2 * pad));
+  return { lon0: (f.lonMin + f.lonMax) / 2, lat0, degPerPx };
+}
+/** 离视口中心最近的那份图幅的屏幕矩形；经跨满 360° 的图东西取以视口中心为中线的一整圈（有限值） */
+export function frameBoxPx(cam: Camera, meta: Meta | undefined): FrameRect {
+  const cx = cam.w / 2, rs = frameRectsPx(cam, meta);
+  if (!isFinite(rs[0].x0)) { const half = 180 * viewCosK(cam) / cam.degPerPx; return { x0: cx - half, y0: rs[0].y0, x1: cx + half, y1: rs[0].y1 }; }
+  return rs.reduce((a, b) => Math.abs((a.x0 + a.x1) / 2 - cx) <= Math.abs((b.x0 + b.x1) / 2 - cx) ? a : b);
 }

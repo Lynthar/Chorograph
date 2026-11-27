@@ -25,6 +25,7 @@ import type { Host } from "./host.ts";
 import type { LibraryIO } from "./library.ts";
 import type { PointerView } from "./pointer.ts";
 import type { Meta } from "../core/types.ts";
+import type { FrameRect } from "../core/frame.ts";
 
 export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr: PointerView): void {
   const { ov } = ctx;
@@ -41,7 +42,7 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
   /* 画一帧（地形+叠加层+工具预览）：rAF 循环逐帧调用；host.resize 设完画布尺寸后同步补画共用——
      设 canvas 宽高即清屏，若等下一帧 rAF 补画，空白帧会先被合成上屏（检查器滑开/收起的 0.22s 过渡
      经 ResizeObserver 逐帧触发 resize，空白帧与画面帧交替＝整屏闪烁）。 */
-  const paint = (full = false): void => {
+  const paint = (full = false, chrome?: FrameRect): void => {
     const tp = performance.now();
     const layers = layersSig.value, world = worldSig.value, yearNow = yearSig.value;
     const ruleLanded = landedRuleField();   // 标高点与等高线注记读的场：落定的规则场，演算中沿用上一份
@@ -59,7 +60,7 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
       const decorSelId = (selSig.value && selSig.value.kind === "decor") ? selSig.value.id : null;
       const decorMultiIds = (selSig.value && selSig.value.kind === "multi") ? selSig.value.decorIds || null : null;
       const loopBudget: LoopBudget = { ms: full ? Infinity : terrMs, spent: 0, done: 0, skipped: 0 };
-      drawOverlay(octx, cam(), ctx.meta, world, yearNow, ctx.DPR, { layers, selId: selIdForOps, opSel: opSelSig.value, grid: ctx.grid || undefined, wsurf: ctx.wsurf || undefined, multiIds, multiUnitIds, unitSelId, unitLegs: unitLegsSig.value, visMasks: visMaskSig.value, detect: detectSig.value, ruleField: ruleLanded, spotTable: spotTableSig.value, contourStep: cstep, smooth: brushSmoothSig.value, edgeSelIdx, rivers: to ? to.rivers : undefined, editing: modeSig.value === "edit", decorSelId, decorMultiIds, loopBudget });
+      drawOverlay(octx, cam(), ctx.meta, world, yearNow, ctx.DPR, { layers, selId: selIdForOps, opSel: opSelSig.value, grid: ctx.grid || undefined, wsurf: ctx.wsurf || undefined, multiIds, multiUnitIds, unitSelId, unitLegs: unitLegsSig.value, visMasks: visMaskSig.value, detect: detectSig.value, ruleField: ruleLanded, spotTable: spotTableSig.value, contourStep: cstep, smooth: brushSmoothSig.value, edgeSelIdx, rivers: to ? to.rivers : undefined, editing: modeSig.value === "edit", decorSelId, decorMultiIds, loopBudget, chrome });
       if (loopBudget.skipped) terrPass++;
       terrMs = Math.max(TERR_FRAME_MS, performance.now() - tp - loopBudget.spent);
       const m = modeSig.value;

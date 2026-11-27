@@ -37,7 +37,7 @@ export async function startApp(ctx: ShellCtx, dl: DeepLink, host: Host, libio: L
     const ui = JSON.parse(localStorage.getItem("yutu2.ui") || "{}") || {};
     uiPrefsSig.value = { theme: ui.theme === "dark" ? "dark" : "light", den: ui.den === "tight" ? "tight" : "loose", legend: ui.legend !== false,
       exportScale: [2, 3, 4].includes(ui.exportScale) ? ui.exportScale : 1,
-      relief: (RELIEF_STEPS as readonly number[]).includes(ui.relief) ? ui.relief : 1 };
+      relief: (RELIEF_STEPS as readonly number[]).includes(ui.relief) ? ui.relief : 1, exportFrame: ui.exportFrame === true };
   } catch (e) {}
   initCalTemplates();   // 本机历法模板（建图时的模具，见 data/calstore 头注）；读不到就是没有，不拦启动
   effect(() => {
@@ -49,7 +49,7 @@ export async function startApp(ctx: ShellCtx, dl: DeepLink, host: Host, libio: L
     if (tc) tc.setAttribute("content", p.theme === "dark" ? "#1b1815" : "#f7f4ec");
     try {
       const cur = JSON.parse(localStorage.getItem("yutu2.ui") || "{}") || {};
-      localStorage.setItem("yutu2.ui", JSON.stringify({ ...cur, theme: p.theme, den: p.den, legend: p.legend, exportScale: p.exportScale, relief: p.relief }));
+      localStorage.setItem("yutu2.ui", JSON.stringify({ ...cur, theme: p.theme, den: p.den, legend: p.legend, exportScale: p.exportScale, relief: p.relief, exportFrame: p.exportFrame }));
     } catch (e) {}
   });
   resize();

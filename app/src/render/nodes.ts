@@ -117,14 +117,14 @@ export function pinnedStackH(world: World, T: number, pin: PinCorner, selId?: st
 }
 export function drawPinnedNotes(
   ctx: CanvasRenderingContext2D, cam: Camera, world: World, yearNow: number,
-  opts: OverlayOpts, fcolor: (id: string | null) => string
+  opts: OverlayOpts, fcolor: (id: string | null) => string, box: { x0: number; y0: number; x1: number; y1: number } = { x0: 0, y0: 0, x1: cam.w, y1: cam.h }
 ) {
   const measure: NoteMeasure = (t, f) => { ctx.font = f; return ctx.measureText(t).width; };
   for (const pin of PINS) {
     const left = pin === "nw" || pin === "sw", bottom = pin === "sw" || pin === "se";
-    let cur = bottom ? cam.h - PIN_BASE[pin] : PIN_BASE[pin];
+    let cur = bottom ? box.y1 - PIN_BASE[pin] : box.y0 + PIN_BASE[pin];
     for (const { n, h } of pinnedAt(world, yearNow, pin, opts.selId)) {
-      const y0 = bottom ? cur - h : cur, x = left ? 14 : cam.w - 14, align: NoteAlign = left ? "left" : "right";
+      const y0 = bottom ? cur - h : cur, x = left ? box.x0 + 14 : box.x1 - 14, align: NoteAlign = left ? "left" : "right";
       ctx.save();
       const b = noteBox(measure, n, x, y0, align);
       ctx.fillStyle = "rgba(246,239,220,.85)"; ctx.strokeStyle = "rgba(90,74,38,.5)"; ctx.lineWidth = 1;

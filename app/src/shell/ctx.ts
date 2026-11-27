@@ -11,6 +11,7 @@ import type { Library } from "../data/library.ts";
 import type { DirHandleLike, FolderCache } from "../data/folder.ts";
 import type { TileLayer } from "../core/tiles.ts";
 import type { RouteClient } from "../worker/routeClient.ts";
+import type { FrameRect } from "../core/frame.ts";
 
 /** File System Access 目录句柄（权限方法 TS lib.dom 未收录，结构化补声明；实体来自
     showDirectoryPicker / IndexedDB 持久化的句柄，folder.ts 各函数按 DirHandleLike 消费）。 */
@@ -47,8 +48,8 @@ export interface ShellCtx {
   builtFor: string | null;
   /** 同步重画一帧（frame 启动时挂入；host.resize 设完画布尺寸立即调用——
       设 canvas 宽高即清屏，若等下一帧 rAF 补画，检查器滑开/收起期间 ResizeObserver 逐帧清屏＝空白帧闪烁）。
-      full＝涂域环一次算全（出图要完整）；缺省按帧限时、没算完的由帧循环续画 */
-  repaint: ((full?: boolean) => void) | null;
+      full＝涂域环一次算全（出图要完整）；缺省按帧限时、没算完的由帧循环续画；chrome＝图名、比例尺、角标注排在哪个框里（整幅出图用） */
+  repaint: ((full?: boolean, chrome?: FrameRect) => void) | null;
   /** 开着的图换了网格几何、又有东西要算（设置里改图幅，及它的撤销 / 重做）：host 报给外壳盖加载页。
       不接＝画面先换成粗格帧、算完再变一次 */
   onReframe: (() => void) | null;

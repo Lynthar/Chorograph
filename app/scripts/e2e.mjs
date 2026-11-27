@@ -6,7 +6,7 @@
    另锁一条渲染契约：推演底图（#base=flat）下像素颜色＝底栏读数那一格（GL 与 CPU 兜底各走一遍）——
    不是视觉回归（不比截图），只按格采样。观感底图上两端本不逐像素相同，只锁同视角逐像素差的分布不超过实测水平。
    兜底路径四条：CPU 观感底图连笔补画＝整幅重画（逐字节）、WebGL 上下文丢失后恢复、
-   嵌套形状坏掉的存档不崩、file:// 双击冷启动。先 npm run build 再跑。浏览器可用 E2E_BROWSER 指定。 */
+   嵌套形状坏掉的存档不崩、file:// 双击冷启动；另有出图两种取景（屏上所见＝可见区，整幅＝裁到图廓、相机还原）。先 npm run build 再跑。浏览器可用 E2E_BROWSER 指定。 */
 import { createServer } from "node:http";
 import { readFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -276,6 +276,40 @@ else if (lookGL.gl) {
   else lookNote = `（观感底图两端差 实测/上限：${line}）`;
 }
 
+/* —— 出图取景：屏上所见＝整块可见区；整幅＝图廓那一块，四角是纸、紧挨图廓里面是图，导出之后相机原样还原 —— */
+await send("Page.navigate", { url: `${origin}/?b=${Math.random().toString(36).slice(2)}#map=${encodeURIComponent(mapName)}&preset=${encodeURIComponent("地理")}&lon=100&lat=36&z=0.01` });
+await until("出图用的图开好", `document.getElementById('crumbName')?.textContent === ${JSON.stringify(mapName)} && (c => c && c.width > 0)(document.getElementById('map'))`);
+await erodeQuiet("出图前落定");
+await evalJs(`window.__png = []; const oc = URL.createObjectURL.bind(URL); URL.createObjectURL = b => { if (b instanceof Blob && b.type === 'image/png') window.__png.push(b); return oc(b); }; 1`);
+const PNG_INFO = `(async () => { const b = window.__png[window.__png.length - 1], im = await createImageBitmap(b), c = document.createElement('canvas');
+  c.width = im.width; c.height = im.height; const g = c.getContext('2d'); g.drawImage(im, 0, 0); const px = (x, y) => Array.from(g.getImageData(x, y, 1, 1).data.slice(0, 3)).join(',');
+  return { w: im.width, h: im.height, corner: [px(2, 2), px(im.width - 3, 2), px(2, im.height - 3), px(im.width - 3, im.height - 3)], inner: px(im.width >> 1, Math.round(16 * devicePixelRatio)) }; })()`;
+const VIEW = `(document.getElementById('hud')?.textContent.match(/视角 ([^｜]+)｜ ([\\d.]+)°\\/px/) || []).slice(1).join('|')`;
+const exportOnce = async (label) => {
+  const n = await evalJs(`window.__png.length`);
+  await evalJs(`document.getElementById('btnSettings').click()`);
+  await until(`设置弹层（${label}）`, `!!document.querySelector('button[title^="导出为 PNG 图片"]')`);
+  await evalJs(`document.querySelector('button[title^="导出为 PNG 图片"]').click()`);
+  await until(`出图（${label}）`, `window.__png.length > ${n}`);
+  return evalJs(PNG_INFO);
+};
+const view0 = await evalJs(VIEW), vp = await evalJs(`(r => [Math.round(r.width * devicePixelRatio), Math.round(r.height * devicePixelRatio)])(document.getElementById('canvasWrap').getBoundingClientRect())`);
+const pngView = await exportOnce("屏上所见");
+if (pngView.w !== vp[0] || pngView.h !== vp[1]) errors.push(`屏上所见出图 ${pngView.w}×${pngView.h}，可见区 ${vp[0]}×${vp[1]}`);
+await evalJs(`document.getElementById('btnSettings').click()`);
+await until("设置弹层（改取景）", `!!document.getElementById('sw_prefs')`);
+await evalJs(`document.getElementById('sw_prefs').click()`);
+await until("界面偏好弹层（取景）", `document.querySelectorAll('[aria-labelledby="sw_frame_lab"] button').length === 2`);
+await evalJs(`[...document.querySelectorAll('[aria-labelledby="sw_frame_lab"] button')].find(b => b.textContent === '整幅').click()`);
+await evalJs(`document.querySelector('.x[aria-label="关闭"]')?.click()`);
+const pngWhole = await exportOnce("整幅");
+const view1 = await evalJs(VIEW);
+if (view1 !== view0) errors.push(`整幅出图之后视角没还原：${view0} → ${view1}`);
+if (new Set(pngWhole.corner).size !== 1) errors.push(`整幅出图的四角不都是纸：${pngWhole.corner.join(' / ')}`);
+if (pngWhole.inner === pngWhole.corner[0]) errors.push("整幅出图紧挨北图廓里面也是纸（没裁到图廓）");
+if (!(pngWhole.w < vp[0] || pngWhole.h < vp[1]) || pngWhole.w < 100 || pngWhole.h < 100) errors.push(`整幅出图 ${pngWhole.w}×${pngWhole.h}，可见区 ${vp[0]}×${vp[1]}`);
+const exportNote = `（出图：屏上所见 ${pngView.w}×${pngView.h}，整幅 ${pngWhole.w}×${pngWhole.h}）`;
+
 /* —— WebGL 上下文丢失后恢复（GPU 进程崩溃、驱动重置、后台回收）：恢复后地形重新出图，不留白屏、不报错 —— */
 await send("Page.navigate", { url: `${origin}/?b=${Math.random().toString(36).slice(2)}#map=${encodeURIComponent(mapName)}` });
 await until("GL 开图", `document.getElementById('crumbName')?.textContent === ${JSON.stringify(mapName)} && (c => c && c.width > 0)(document.getElementById('map'))`);
@@ -360,5 +394,5 @@ await until("file:// 示例建图并打开", `(t => t && t !== '—')(document.g
 const err = await evalJs(`document.getElementById('err')?.textContent || ''`);
 if (err) errors.push("#err 非空：" + err);
 if (errors.length) { console.error("✗ e2e 冒烟失败：\n  " + errors.join("\n  ")); process.exit(1); }
-console.log("✓ e2e 冒烟：启动→图库（无长卡顿）→示例建图→开图渲染、推演底图逐格一致（GL/CPU）、CPU 连笔补画＝整幅重画、观感底图两端差不越线（GL/CPU）、WebGL 丢失后恢复、嵌套坏档不崩、只读链接→写入门→接管、导出的只读网页能开、file:// 冷启动，零错误" + lookNote + glNote + (dialogs.length ? `（对话框 ${dialogs.length} 个：${dialogs.map(t => t.split("\n")[0]).join(" / ")}）` : ""));
+console.log("✓ e2e 冒烟：启动→图库（无长卡顿）→示例建图→开图渲染、推演底图逐格一致（GL/CPU）、CPU 连笔补画＝整幅重画、观感底图两端差不越线（GL/CPU）、WebGL 丢失后恢复、嵌套坏档不崩、出图两种取景、只读链接→写入门→接管、导出的只读网页能开、file:// 冷启动，零错误" + lookNote + exportNote + glNote + (dialogs.length ? `（对话框 ${dialogs.length} 个：${dialogs.map(t => t.split("\n")[0]).join(" / ")}）` : ""));
 process.exit(0);

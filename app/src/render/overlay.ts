@@ -66,6 +66,7 @@ export interface OverlayOpts {
   rivers?: TerrainRivers;             // 地形渲染器本帧当水画的河（renderer.terrainOpts 的那一份）：这些段叠加层不再画线
   editing?: boolean;                  // 编辑模式：全部地点可见（对齐旧 nodeVisible）
   loopBudget?: LoopBudget;            // 涂域环首算的本帧额度（缺省＝一次算全）
+  chrome?: FrameRect;                 // 图名、比例尺、屏幕角标注排在哪个框里（CSS px；缺省＝整个视口；整幅出图时是图幅那一块）
 }
 
 /** 焦点部队＝选中 + 框选的部队 id；空＝无焦点态（各圈平铺） */
@@ -133,9 +134,10 @@ export function drawOverlay(
     drawMargin(ctx, cam, rects);
     drawNeatline(ctx, cam, rects);
     if (ticks) labelTicks(ctx, cam, ticks, rects);
-    if (on("notes")) drawPinnedNotes(ctx, cam, world, yearNow, opts, fcolor);   // 屏幕角标注（帧标题/图注块）
-    drawScaleBar(ctx, cam, meta);                          // 图形比例尺（左下，随 PNG 导出）
-    drawTitle(ctx, meta, yearNow);                         // 图名 + 纪年（左上，随 PNG 导出）
+    const box = opts.chrome || { x0: 0, y0: 0, x1: cam.w, y1: cam.h };
+    if (on("notes")) drawPinnedNotes(ctx, cam, world, yearNow, opts, fcolor, box);   // 屏幕角标注（帧标题/图注块）
+    drawScaleBar(ctx, cam, meta, box);                     // 图形比例尺（左下，随 PNG 导出）
+    drawTitle(ctx, meta, yearNow, box);                    // 图名 + 纪年（左上，随 PNG 导出）
   } finally {
     ctx.restore();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -256,15 +258,15 @@ function drawNeatline(ctx: CanvasRenderingContext2D, cam: Camera, rects: FrameRe
 }
 
 /* 图形比例尺（对齐旧 drawScaleBar：制图规范 1-2-5 档，细分到 m；宣纸底衬） */
-function drawScaleBar(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta | undefined) {
-  const H = cam.h;
-  const a = unproject(cam, 12, H - 16), b = unproject(cam, 112, H - 16);
+function drawScaleBar(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta | undefined, box: FrameRect) {
+  const H = box.y1, X = box.x0;
+  const a = unproject(cam, X + 12, H - 16), b = unproject(cam, X + 112, H - 16);
   const kmPerPx = distKm(meta, a[0], a[1], b[0], b[1]) / 100;
   if (!isFinite(kmPerPx) || kmPerPx <= 0) return;
   let nice = 0.001;
   const target = kmPerPx * SCALE_BAR_PX;
   for (const m of [1, 2, 5]) for (let p = 0.001; p <= 100000; p *= 10) { if (m * p <= target) nice = Math.max(nice, m * p); }
-  const px = nice / kmPerPx, x0 = 12, y0 = H - 16;
+  const px = nice / kmPerPx, x0 = X + 12, y0 = H - 16;
   ctx.save();
   ctx.fillStyle = "rgba(246,239,220,.82)"; ctx.fillRect(x0 - 6, y0 - 16, px + 12, 26);
   ctx.strokeStyle = "rgba(90,74,38,.5)"; ctx.lineWidth = 1; ctx.strokeRect(x0 - 6, y0 - 16, px + 12, 26);
@@ -278,13 +280,13 @@ function drawScaleBar(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta | u
 }
 
 /* 图名 + 纪年（对齐旧 drawTitle：左上角楷体描白，随 PNG 导出，方便贴进笔记） */
-function drawTitle(ctx: CanvasRenderingContext2D, meta: Meta | undefined, yearNow: number) {
+function drawTitle(ctx: CanvasRenderingContext2D, meta: Meta | undefined, yearNow: number, box: FrameRect) {
   const m = meta || {};
   const cursor = m.mapKind === "tactical" ? fmtT(calOf(m.calendar), yearNow) : fmtYear(calOf(m.calendar), yearNow, true);
   const t = `${m.名称 || "舆图"} · ${cursor}`;
   ctx.save();
   ctx.font = "bold 17px KaiTi,楷体,serif";
-  ctx.lineWidth = 4; ctx.strokeStyle = "rgba(255,255,255,.82)"; ctx.strokeText(t, 14, 28);
-  ctx.fillStyle = "#3a2f1d"; ctx.fillText(t, 14, 28);
+  ctx.lineWidth = 4; ctx.strokeStyle = "rgba(255,255,255,.82)"; ctx.strokeText(t, box.x0 + 14, box.y0 + 28);
+  ctx.fillStyle = "#3a2f1d"; ctx.fillText(t, box.x0 + 14, box.y0 + 28);
   ctx.restore();
 }

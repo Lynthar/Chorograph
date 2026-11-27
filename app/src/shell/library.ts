@@ -13,7 +13,7 @@ import { blankWorld, clampWorldBBox, countsOf, normalizeWorld, sampleWorld } fro
 import { convertGeoJSON, GEO_CAPS, padBBox, scanGeoJSON, type GeoMapping, type GeoResult, type GeoScan } from "../core/geojson.ts";
 import { paintStep } from "../core/territory.ts";
 import { zoneField } from "../core/climzone.ts";
-import { mapFrame } from "../core/frame.ts";
+import { frameBoxPx, frameFitView, mapFrame } from "../core/frame.ts";
 import { FAC_PALETTE, outsideCount, pullIntoFrame } from "../app/editops.ts";
 import { phasesOf, yearRangeOf } from "../core/time.ts";
 import { validateWorld, formatIssues, worldCap } from "../core/validate.ts";
@@ -606,6 +606,8 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
   }
   /* 出图钳制：合成用 2D 画布的稳妥边长上限与总像素预算（放大期间画布×3 张的内存账） */
   const EXPORT_DIM_CAP = 16384, EXPORT_AREA_CAP = 64_000_000;
+  /** 整幅出图：取景时图廓离可见区边留多少、裁图时图廓外留多少（CSS px；后者罩住外细线 3.5 px 与一线纸边，须小于前者） */
+  const EXPORT_FIT_PAD = 16, EXPORT_EDGE = 10;
   /** 出图实得倍数：偏好档按渲染器上限与像素预算钳；钳了给 ⚠ 回执（静默降档＝「选了 ×4 却糊」没法排查） */
   /** 渲染器还没到手（开图时点了「返回图库」又回到图上，着色器仍在编）＝出不了图，报一声 */
   function exportScaleNow(): number | null {
@@ -627,47 +629,57 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
   /* 合成当前时刻一帧（地形+叠加层;战术图按偏好附图例）——「出图 PNG」与「分帧出图」共用。
      地形层开＝先渲后同任务内读回;关＝垫恒定纸色底（产物不随主题变,既定裁决）。
      scale>1＝高清：CSS 尺寸不动（取景逐位一致），临时把 DPR 与画布像素放大重画、合成完
-     同任务还原——浏览器在任务结束才合成上屏，屏上无闪烁；这是 host.resize 之外唯一的改尺寸点。 */
+     同任务还原——浏览器在任务结束才合成上屏，屏上无闪烁；这是 host.resize 之外唯一的改尺寸点。
+     出图取景「整幅」：同一任务里临时取景到恰好装下图廓、按图幅排图名与比例尺，合成后裁到图廓外扩 EXPORT_EDGE，收尾还原相机。 */
   function composeFrame(scale: number): Promise<Blob | null> {
-    const DPR0 = ctx.DPR, w0 = canvas.width, h0 = canvas.height;
+    const DPR0 = ctx.DPR, w0 = canvas.width, h0 = canvas.height, whole = uiPrefsSig.peek().exportFrame, view0 = { ...ctx.view };
     try {
+      if (whole) { const [cw, ch] = host.cssSize(); host.setView(frameFitView(ctx.meta, cw, ch, EXPORT_FIT_PAD)); }
       if (scale !== 1) {
         ctx.DPR = DPR0 * scale;
         const [w, h] = host.pxSize();   // 可见区 × 新 DPR：存储临时改成恰好出图尺寸（可见区仍由 canvasWrap 定，取景不变）
         canvas.width = w; canvas.height = h;
         ov.width = w; ov.height = h;
       }
-      if (ctx.repaint) ctx.repaint(true);   // 叠加层按当前 DPR 重画且涂域一次算全（屏上那帧可能还在分帧首算）；地形随即再渲一次，同帧幂等
-      const [vw, vh] = host.pxSize();
+      const box = whole ? frameBoxPx(host.cam(), ctx.meta) : null;
+      if (ctx.repaint) ctx.repaint(true, box ?? undefined);   // 叠加层按当前 DPR 重画且涂域一次算全（屏上那帧可能还在分帧首算）；地形随即再渲一次，同帧幂等
+      const [vw, vh] = host.pxSize(), D = ctx.DPR, [cw, ch] = host.cssSize();
       const R = layersSig.peek().terrain ? ctx.R : null;
       if (R) R.render(host.viewBB(), terrainOpts(ctx.meta, ctx.view.degPerPx, layersSig.peek(), uiPrefsSig.peek().relief, terrainStyleSig.peek(), ctx.DPR, [vw, vh], contourStepOf(ctx.meta, ctx.view.degPerPx, ctx.grid, ctx.wsurf, ruleFieldSig.peek(), ctx.ruleField, host.viewBB()).v, zoneField(worldSig.peek()), riverSet(ctx.meta, worldSig.peek(), yearSig.peek(), ctx.view.degPerPx)));
+      /* 取哪一块（CSS px）：整幅＝图廓外扩 EXPORT_EDGE（带上双线图廓与一线纸边），否则整个可见区 */
+      const cx0 = box ? Math.max(0, box.x0 - EXPORT_EDGE) : 0, cy0 = box ? Math.max(0, box.y0 - EXPORT_EDGE) : 0;
+      const cx1 = box ? Math.min(cw, box.x1 + EXPORT_EDGE) : cw, cy1 = box ? Math.min(ch, box.y1 + EXPORT_EDGE) : ch;
+      const sx = box ? Math.round(cx0 * D) : 0, sy = box ? Math.round(cy0 * D) : 0;
+      const sw = box ? Math.min(vw, Math.round(cx1 * D)) - sx : vw, sh = box ? Math.min(vh, Math.round(cy1 * D)) - sy : vh;
       const off = document.createElement("canvas");
-      off.width = vw; off.height = vh;
+      off.width = sw; off.height = sh;
       const g2 = off.getContext("2d")!;
-      if (R) g2.drawImage(canvas, 0, 0, vw, vh, 0, 0, vw, vh);   // 只取可见区（画布可更大）
+      if (R) g2.drawImage(canvas, sx, sy, sw, sh, 0, 0, sw, sh);   // 只取可见区（画布可更大）
       else { g2.fillStyle = PAPER; g2.fillRect(0, 0, off.width, off.height); }
-      g2.drawImage(ov, 0, 0, vw, vh, 0, 0, vw, vh);
-      /* 图例块（战术·本机偏好可关）：内容自动取图内当刻实际出现的;按 DPR 折回 CSS 像素画右下角。
+      g2.drawImage(ov, sx, sy, sw, sh, 0, 0, sw, sh);
+      /* 图例块（战术·本机偏好可关）：内容自动取图内当刻实际出现的;按 DPR 折回 CSS 像素画右下角（整幅时画在图廓里）。
          让开 se 屏幕角标注（图例不上画布，不让位就会压住画布上摆好的图注）——标注层关掉则无须让。 */
       if (ctx.meta.mapKind === "tactical" && uiPrefsSig.peek().legend !== false) {
         const w = worldSig.peek(), T = yearSig.peek(), s = selSig.peek();
         if (w) {
           const reserve = layersSig.peek().notes !== false
             ? pinnedStackH(w, T, "se", s && s.kind === "node" ? s.id : null) : 0;
-          g2.save(); g2.scale(ctx.DPR, ctx.DPR);
-          drawLegend(g2, w, T, off.width / ctx.DPR, off.height / ctx.DPR, reserve, layersSig.peek(), ctx.meta);
+          g2.save(); g2.scale(D, D);
+          if (box) { g2.translate(box.x0 - cx0, box.y0 - cy0); drawLegend(g2, w, T, Math.min(box.x1, cw) - box.x0, Math.min(box.y1, ch) - box.y0, reserve, layersSig.peek(), ctx.meta); }
+          else drawLegend(g2, w, T, off.width / D, off.height / D, reserve, layersSig.peek(), ctx.meta);
           g2.restore();
         }
       }
-      const dpi = 96 * off.width / host.cssSize()[0];
+      const dpi = 96 * off.width / (box ? sw / D : cw);
       return new Promise<Blob | null>(res => off.toBlob(b => res(b), "image/png")).then(b => stampDpi(b, dpi));
     } finally {
       /* toBlob 在调用当刻已取走位图快照，这里还原不影响编码中的产物 */
       if (scale !== 1) {
         ctx.DPR = DPR0;
         canvas.width = w0; canvas.height = h0; ov.width = w0; ov.height = h0;
-        if (ctx.repaint) ctx.repaint();
       }
+      if (whole) host.setView(view0);
+      if ((scale !== 1 || whole) && ctx.repaint) ctx.repaint();
     }
   }
   function downloadBlob(name: string, b: Blob): void {

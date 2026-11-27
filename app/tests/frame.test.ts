@@ -1,7 +1,7 @@
 /* 图幅判据（core/frame）：平面 / 球面部分经跨 / 球面满 360° 三种图幅上的包含、钳制、取景与屏幕矩形 */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { clampToFrame, frameRectsPx, frameView, inFrame, mapFrame, FRAME_SLACK } from "../src/core/frame.ts";
+import { clampToFrame, frameBoxPx, frameFitView, frameRectsPx, frameView, inFrame, mapFrame, FRAME_SLACK } from "../src/core/frame.ts";
 import { project, VIEW_LAT_MAX, type Camera } from "../src/core/projection.ts";
 import { DEFAULT_BBOX, type Meta } from "../src/core/types.ts";
 
@@ -95,5 +95,21 @@ describe("frameRectsPx", () => {
     assert.equal(g.length, 1);
     assert.equal(g[0].x0, -Infinity);
     assert.equal(g[0].x1, Infinity);
+  });
+});
+
+describe("整幅出图的取景（frameFitView / frameBoxPx）", () => {
+  const camOf = (meta: Meta, w: number, h: number, pad: number): Camera => ({ ...frameFitView(meta, w, h, pad), w, h, flat: meta.worldModel === "flat" });
+  it("平面、跨对跖线球面、满经跨三种图幅：取景后图幅恰好装进可见区、一条轴贴着留边", () => {
+    for (const meta of [FLAT, DATELINE, GLOBE]) for (const [w, h] of [[1280, 700], [700, 1100]]) {
+      const cam = camOf(meta, w, h, 16), b = frameBoxPx(cam, meta), eps = 1e-6;
+      assert.ok(b.x0 >= 16 - eps && b.y0 >= 16 - eps && b.x1 <= w - 16 + eps && b.y1 <= h - 16 + eps, `${JSON.stringify(meta.bbox)} ${w}×${h}：${JSON.stringify(b)}`);
+      assert.ok(Math.abs(b.x0 - 16) < 1e-6 || Math.abs(b.y0 - 16) < 1e-6, "两条轴都没贴着留边＝没取到最大");
+      assert.ok(Math.abs((b.x0 + b.x1) / 2 - w / 2) < 1e-6 && Math.abs((b.y0 + b.y1) / 2 - h / 2) < 1e-6, "图幅不居中");
+    }
+  });
+  it("frameRectsPx 那份是有限值时 frameBoxPx 取离视口中心最近的那份，与它相同", () => {
+    const cam: Camera = { lon0: 50, lat0: 25, degPerPx: 0.2, w: 800, h: 600, flat: true };
+    assert.deepEqual(frameBoxPx(cam, FLAT), frameRectsPx(cam, FLAT)[0]);
   });
 });

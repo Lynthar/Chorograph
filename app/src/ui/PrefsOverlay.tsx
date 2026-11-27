@@ -52,6 +52,15 @@ function PrefsCard() {
             ))}
           </div>
         </div>
+        <div class="setrow"><label id="sw_frame_lab">出图取景</label>
+          <div class="seg" role="group" aria-labelledby="sw_frame_lab">
+            <button type="button" class={"tbtn" + (!uiP.exportFrame ? " on" : "")} aria-pressed={!uiP.exportFrame}
+              title="导出屏上看到的这一块" onClick={() => setUiPrefs({ exportFrame: false })}>屏上所见</button>
+            <button type="button" class={"tbtn" + (uiP.exportFrame ? " on" : "")} aria-pressed={uiP.exportFrame}
+              title="出图时临时取景到恰好装下整幅图廓，导出图廓以内；屏上的视角不变" onClick={() => setUiPrefs({ exportFrame: true })}>整幅</button>
+          </div>
+          <span class="sub">整幅时图名、比例尺与图例跟着图廓走</span>
+        </div>
         <div class="setrow" role="group" aria-labelledby="sw_legend_lab"><label id="sw_legend_lab">出图图例</label>
           <label><input type="checkbox" checked={uiP.legend !== false}
             onChange={e => setUiPrefs({ legend: (e.currentTarget as HTMLInputElement).checked })} /> 战术图导出附图例块（派系·兵种·状态，右下角）</label>

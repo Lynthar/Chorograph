@@ -26,7 +26,7 @@ export function HomePanel() {
           <button type="button" class="hm-new" onClick={() => openSettings("create")}>🆕 新建地图</button>
           <button type="button" class="tbtn" title="把舆图导出的 .json 存档作为新图加入，或导入 GeoJSON 地理数据" onClick={() => { importOpenSig.value = true; }}>📥 导入</button>
           <button type="button" class="tbtn" title="自定义架空历法（月名/月长/每日时数）并命名存下，新建地图时可直接选用" onClick={() => { calOverlaySig.value = true; }}>📅 历法</button>
-          <button type="button" class="tbtn" title="主题、密度、山影深浅与出图清晰度（本机偏好，不入存档）" onClick={() => { prefsOpenSig.value = true; }}>⚙ 界面偏好</button>
+          <button type="button" class="tbtn" title="主题、密度、山影深浅与出图清晰度、取景（本机偏好，不入存档）" onClick={() => { prefsOpenSig.value = true; }}>⚙ 界面偏好</button>
           {v.fsSupported && v.source !== "folder" && (
             <button type="button" class="tbtn" title="链接一个本地文件夹作为图库，直接读写其中的 .json（需浏览器支持读写本地文件夹，如 Edge / Chrome）" onClick={() => acts?.linkFolder()}>📁 链接文件夹</button>
           )}
