@@ -648,6 +648,8 @@ export const decorSizeSig = signal(1);                        // 布景印章尺
    笔刷档位改成 1–32 的物理尺度后，再共用一个数就会把「第 30 档」串成 156px 的巨型橡皮；
    分开之后布景橡皮的取值域与手感逐位不变。 */
 export const decorEraseSig = signal(3);
+/** 布景橡皮半径（CSS px）：扫除判据与帧里的半径环同读这一份 */
+export const decorEraseRadiusPx = (): number => 6 + 5 * decorEraseSig.value;
 export const routePtsSig = signal<RoutePoint[]>([]);
 export const routeResSig = signal<ComputedRoute | null>(null);
 export const routeBusySig = signal(false);

@@ -23,7 +23,7 @@ import { worldSig, yearSig, selSig, hoverSig, layersSig, selNode, selEdge, selUn
   inspEditSig, settingsSig, closeSettings, loadStageSig, helpOpenSig, calOverlaySig, geoImportSig, prefsOpenSig, importOpenSig, saveConflictSig, togglePlay, stopPlay,
   opDrawSig, opSelSig, selectOp, clearOpSel, cancelOpDraw, routePtsSig,
   addTypeSig, paintFactionSig, paintLayerSig, paintTerrainSig, terrainAxisSig, terrainAxisOf, climPaintSig, decorKindSig, decorSizeSig,
-  brushSizeSig, brushEraseSig, decorEraseSig, eraNewSig, heightStepMSig, upliftPeakMSig, upliftModeSig, basinFloorMSig,
+  brushSizeSig, brushEraseSig, decorEraseSig, decorEraseRadiusPx, eraNewSig, heightStepMSig, upliftPeakMSig, upliftModeSig, basinFloorMSig,
   mutateWorld, mutateWorldLive, pushHistoryOnce, beginStroke, endStroke, undoWorld, redoWorld,
   deleteNodeAt, deleteUnitAt, deleteEdgeIdx, deleteDecorAt,
   type EditSub, type Sel }
@@ -68,8 +68,6 @@ export interface PointerView {
   readonly opStroke: OpStroke | null;
   /** 框选矩形（拖动中） */
   readonly boxSel: BoxSel | null;
-  /** 布景橡皮半径 px（v0.14 decorEraseAt：随「大小」滑杆） */
-  decorEraseRadius(): number;
 }
 
 export interface PointerDeps {
@@ -329,11 +327,10 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
       applyEra(addDecor(w, ll[0], ll[1], kind, decorSizeSig.value), eraNewSig.peek());
     });
   };
-  const decorEraseRadius = (): number => 6 + 5 * decorEraseSig.value;   // v0.14 decorEraseAt：半径随「橡皮半径」滑杆（自有档位，见 state 头注）
   const decorEraseSweep = (x: number, y: number): void => {
     const w0 = worldSig.peek();
     if (!w0 || !decorPickable()) return;   // 布景层隐藏＝不许盲擦看不见的章
-    const ids = decorIdsInRadius(cam(), ctx.meta, w0, yearSig.peek(), x, y, decorEraseRadius());
+    const ids = decorIdsInRadius(cam(), ctx.meta, w0, yearSig.peek(), x, y, decorEraseRadiusPx());
     if (ids.length) mutateWorldLive(w => { for (const id of ids) removeDecor(w, id); });
   };
   /* 生态笔播撒：随笔在笔刷半径内随机落下当前生态的真实布景印章（与手绘印章完全同质——可单独拾取/选中/
@@ -719,7 +716,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     if (decorStroke) {
       /* 印章/橡皮沿路径按间距推进：lastX/Y 记的是上一次**真落章/真扫除**的位置，故快拖时
          一次 move 会补齐好几枚（原先每个 move 至多一枚＝拖快了就稀稀拉拉）。 */
-      const sp = decorStroke.erase ? Math.max(6, decorEraseRadius() * 0.9) : Math.max(16, 24 * decorSizeSig.value);
+      const sp = decorStroke.erase ? Math.max(6, decorEraseRadiusPx() * 0.9) : Math.max(16, 24 * decorSizeSig.value);
       for (const [x, y] of strokePath(e, decorStroke.lastX, decorStroke.lastY, sp)) {
         if (Math.hypot(x - decorStroke.lastX, y - decorStroke.lastY) < sp) continue;
         if (decorStroke.erase) decorEraseSweep(x, y); else decorPlace(x, y);
@@ -1151,7 +1148,6 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
   return {
     get mxy() { return mxy; },
     get opStroke() { return opStroke; },
-    get boxSel() { return boxSel; },
-    decorEraseRadius
+    get boxSel() { return boxSel; }
   };
 }

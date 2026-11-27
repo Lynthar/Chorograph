@@ -16,7 +16,7 @@ import { brushRadiusCells } from "../core/brush.ts";
 import { dataLon } from "../app/editops.ts";
 import { worldSig, yearSig, selSig, hoverSig, layersSig, selNode, selEdge, selUnit,
   modeSig, editSubSig, linkTypeSig, linkFromSig, opDrawSig, opSelSig,
-  paintFactionSig, paintLayerSig, brushSizeSig, brushEraseSig, brushSmoothSig, terrainAxisSig, terrainAxisOf, isTacSig, upliftModeSig,
+  paintFactionSig, paintLayerSig, brushSizeSig, brushEraseSig, brushSmoothSig, decorEraseSig, decorEraseRadiusPx, terrainAxisSig, terrainAxisOf, isTacSig, upliftModeSig,
   routePtsSig, routeResSig, unitLegsSig, visMaskSig, detectSig, ruleFieldSig, landedRuleField, spotTableSig, editVerSig, gridVerSig, saveConflictSig, erodePhaseSig, erodeProgSig, mesoDownSig, tilesDownSig, readOnlySig, uiPrefsSig, terrainStyleSig }
   from "../app/state.ts";
 import { $ } from "./dom.ts";
@@ -111,7 +111,7 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
       }
       if (m === "edit" && editSubSig.value === "decor" && brushEraseSig.value && ptr.mxy) {   // 布景橡皮半径环
         octx.save(); octx.scale(ctx.DPR, ctx.DPR);
-        octx.beginPath(); octx.arc(ptr.mxy[0], ptr.mxy[1], ptr.decorEraseRadius(), 0, 7);
+        octx.beginPath(); octx.arc(ptr.mxy[0], ptr.mxy[1], decorEraseRadiusPx(), 0, 7);
         octx.lineWidth = 1.4; octx.strokeStyle = "rgba(192,57,43,.9)"; octx.setLineDash([4, 3]); octx.stroke(); octx.setLineDash([]);
         octx.restore();
       }
@@ -146,7 +146,7 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
      （布景图片资产 onload、字体度量就位等都不经 signal），代价只是最多晚一拍上屏。
      ⚠ 这正是不做全量脏标记的理由：ctx.view 是普通对象、ptr 瞬态与资产加载都不是 signal，
      漏一个就成「画面静止不更新」的静默 bug；保底频率把漏判从"永不"降级成"晚 250ms"。
-     ⚠ 新增任何进 paint()／hud 文本的读取源，记得同步进 stamp()。 */
+     ⚠ 新增任何进 paint()／hud 文本的读取源，记得同步进 stamp()（frame-loop.test 逐帧记读取、漏了就红）。 */
   const IDLE_MS = 1000, IDLE_PAINT_MS = 250;
   let sig: unknown[] = [], lastChange = 0, lastPaint = 0;
   const stamp = (): unknown[] => {
@@ -158,7 +158,7 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
       selSig.value, hoverSig.value, modeSig.value, editSubSig.value, opSelSig.value,
       opDrawSig.value, linkTypeSig.value, linkFromSig.value,
       paintFactionSig.value, paintLayerSig.value, terrainAxisSig.value, upliftModeSig.value,
-      brushSizeSig.value, brushEraseSig.value, brushSmoothSig.value,
+      brushSizeSig.value, brushEraseSig.value, brushSmoothSig.value, decorEraseSig.value,
       routePtsSig.value, routeResSig.value, unitLegsSig.value, visMaskSig.value, detectSig.value, ruleFieldSig.value, spotTableSig.value,
       // 外壳可变态（非 signal，只能逐帧比）；elevField/ruleField=侵蚀细化异步换入（引用比较有效；推演底图画规则场）
       ctx.grid, ctx.wsurf, ctx.elevField, ctx.ruleField, ctx.tileLayer, ctx.R, ctx.DPR, ctx.canvas.width, ctx.canvas.height, cw, ch,
@@ -167,8 +167,8 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
       m ? m[0] : -1, m ? m[1] : -1,
       os ? os.pts.length : -1, os ? os.free : false,
       bs ? bs.x1 : -1, bs ? bs.y1 : -1, bs ? bs.moved : false,
-      // 顶栏保存态文案的来源（同样不是 signal，漏了就会「已保存」迟迟不上屏）
-      autosave.pending, ctx.savedAt, ctx.saveErr, ctx.bootNote, ctx.mapId, ctx.source, ctx.lib,
+      // 顶栏保存态文案与 #hud 文本的来源（同样不是 signal，漏了就会「已保存」迟迟不上屏）
+      autosave.pending, ctx.savedAt, ctx.saveErr, ctx.bootNote, ctx.mapId, ctx.source, ctx.lib, ctx.folderDir, ctx.routeClient.usingWorker,
       saveConflictSig.value, erodePhaseSig.value, erodeProgSig.value, mesoDownSig.value, tilesDownSig.value, readOnlySig.value,
       uiPrefsSig.value.relief,   // 山影深浅（本机偏好）进晕渲增益：改了必须重画
       terrainStyleSig.value,     // 底图样式（观感/推演）
@@ -227,7 +227,7 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
     const selN = selNode(world, sel), selE = selEdge(world, sel), selU = selUnit(world, sel);
     const saveTxt = autosave.pending ? (ctx.saveErr ? "●未保存·上次失败" : "●未保存") : ctx.savedAt ? `已存 ${String(ctx.savedAt.getHours()).padStart(2, "0")}:${String(ctx.savedAt.getMinutes()).padStart(2, "0")}` : "";
     $("hud").textContent =
-      `舆图 Chorograph${import.meta.env.DEV ? " · dev" : ""}\n渲染 ${fps} ms/帧 ｜ 视角 ${ctx.view.lon0.toFixed(2)},${ctx.view.lat0.toFixed(2)} ｜ ${ctx.view.degPerPx.toFixed(4)}°/px ｜ ${world ? fmtWhen(calOf(ctx.meta.calendar), ctx.meta.mapKind === "tactical", yearNow) : "SE" + yearNow}\n` +
+      `舆图 Chorograph${import.meta.env?.DEV ? " · dev" : ""}\n渲染 ${fps} ms/帧 ｜ 视角 ${ctx.view.lon0.toFixed(2)},${ctx.view.lat0.toFixed(2)} ｜ ${ctx.view.degPerPx.toFixed(4)}°/px ｜ ${world ? fmtWhen(calOf(ctx.meta.calendar), ctx.meta.mapKind === "tactical", yearNow) : "SE" + yearNow}\n` +
       `${world ? `「${ctx.meta.名称 || "世界"}」 ${world.nodes.length} 地点 / ${world.edges.length} 连线 ｜ ` : ""}${src} ｜ ` +
       `${$("hud").dataset.grid || ""} ｜ ${ctx.R ? ctx.R.rendererName() : "渲染器准备中"} ｜ 寻路 ${ctx.routeClient.usingWorker ? "Worker" : "同步回退"}` +
       (saveTxt ? ` ｜ ${saveTxt}` : "") +
