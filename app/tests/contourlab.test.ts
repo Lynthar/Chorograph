@@ -1,7 +1,7 @@
 /* 等高线注记的纯几何（render/contourlab）：注记等高距的取法、等值线链成折线、按曲率定位。 */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { LAB_MAX_LEVELS, drawContourLabels, labStepFor, placeLabels } from "../src/render/contourlab.ts";
+import { LAB_MAX_LEVELS, drawContourLabels, labStepFor, placeLabels, thinLabels } from "../src/render/contourlab.ts";
 import { tracePolylines, type IsoSurf } from "../src/render/maskraster.ts";
 import { buildGridCells } from "../src/core/grid.ts";
 import { coarseField, waterSurface } from "../src/core/elev.ts";
@@ -22,6 +22,16 @@ describe("等高线注记的等高距（labStepFor）", () => {
     assert.ok(40000 / labStepFor(40000, 200) <= LAB_MAX_LEVELS, "条数封顶");
     assert.strictEqual(labStepFor(0, 200), 1000, "无起伏＝随便，不用于出线");
     assert.strictEqual(labStepFor(4000, 0), 0, "没有首曲线等距＝不标");
+  });
+});
+
+describe("注记的取舍（thinLabels）", () => {
+  it("两两相距不小于 gap、同高程的不小于 gapSame，按给的次序先到先得", () => {
+    const xy = [0, 0, 50, 0, 250, 0, 260, 10, 0, 300], lv = [1, 2, 1, 2, 1];
+    assert.deepStrictEqual(thinLabels(xy, lv, [0, 1, 2, 3, 4], 100, 100), [0, 2, 4]);
+    assert.deepStrictEqual(thinLabels(xy, lv, [1, 3, 0, 2, 4], 100, 100), [1, 3, 4], "次序变了，挑中的跟着变");
+    assert.deepStrictEqual(thinLabels(xy, lv, [0, 1, 2, 3, 4], 5, 5), [0, 1, 2, 3, 4]);
+    assert.deepStrictEqual(thinLabels(xy, lv, [0, 1, 2, 3, 4], 5, 280), [0, 1, 4], "同高程的 280 px 内不再标：0 号挡住 2 号、1 号挡住 3 号；4 号离 0 号 300 px 照标");
   });
 });
 

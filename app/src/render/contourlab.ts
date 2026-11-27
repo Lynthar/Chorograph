@@ -15,6 +15,29 @@ import { tracePolylines, type IsoSurf } from "./maskraster.ts";
 export const LAB_SAMPLE_PX = 7, LAB_SPACING_PX = 340, LAB_MIN_LEN_PX = 110, LAB_SPAN_PX = 30, LAB_MARGIN = 0.15;
 /** 可见区域内注记等高线的条数上限（超了按整数倍抽稀）· 落点离真等值线的容差（CSS px，超了弃标） */
 export const LAB_MAX_LEVELS = 12, LAB_SNAP_PX = 1.5;
+/** 任意两枚注记在屏上至少隔 LAB_GAP_PX、同一个数至少隔 LAB_GAP_SAME_PX（CSS px）：山里线挤，按线定间距的注记会扎堆，
+    同一个数满屏重复又读不出坡向 */
+export const LAB_GAP_PX = 130, LAB_GAP_SAME_PX = LAB_SPACING_PX;
+
+/** 按次序挑注记（扁平 [x,y,…]，lv＝各枚的高程；返回入选的下标）：与已选的距离不小于 gap、同高程的不小于 gapSame。
+    order 是候选按优先级排好的下标 */
+export function thinLabels(xy: number[], lv: number[], order: number[], gap: number, gapSame: number): number[] {
+  const G = Math.max(gap, gapSame), R = Math.ceil(G / gap), cell = new Map<string, number[]>(), out: number[] = [];
+  for (const i of order) {
+    const x = xy[2 * i], y = xy[2 * i + 1], cx = Math.floor(x / gap), cy = Math.floor(y / gap);
+    let ok = true;
+    for (let dx = -R; dx <= R && ok; dx++) for (let dy = -R; dy <= R && ok; dy++)
+      for (const j of cell.get((cx + dx) + "," + (cy + dy)) || []) {
+        const d = (lv[j] === lv[i] ? gapSame : gap);
+        if ((xy[2 * j] - x) ** 2 + (xy[2 * j + 1] - y) ** 2 < d * d) { ok = false; break; }
+      }
+    if (!ok) continue;
+    out.push(i);
+    const k = cx + "," + cy, b = cell.get(k);
+    if (b) b.push(i); else cell.set(k, [i]);
+  }
+  return out;
+}
 
 /** 注记的等高距（抽象单位）：默认标计曲线（5×首曲线）；可见区域内不足两条时改标首曲线，过密时按整数倍抽稀。
     ⚠ 三种结果都是首曲线等距的整数倍——注记必须落在**画出来的**线上，否则数字旁边没有线。 */
@@ -119,6 +142,7 @@ function build(cam: Camera, meta: Meta | undefined, f: RuleField, grid: Grid, ws
   /* 枚举按条数计（不按编号 k 判终止）：外来档的超大高程涂改让 k 超出安全整数，k+1===k 就永不结束；
      labStepFor 给出的条数不超过 LAB_MAX_LEVELS+1，封顶取其两倍 */
   const k0 = step > 0 ? Math.ceil(mn / step - 1e-9) : NaN;
+  const cand: { lon: number; lat: number; m: number; len: number }[] = [], xy: number[] = [];
   if (Number.isSafeInteger(k0) && mxv > mn) {
     const surf: IsoSurf = { w: sw, h: shh, v };
     const sp = LAB_SPACING_PX / LAB_SAMPLE_PX, ml = LAB_MIN_LEN_PX / LAB_SAMPLE_PX, spn = LAB_SPAN_PX / LAB_SAMPLE_PX;
@@ -126,14 +150,18 @@ function build(cam: Camera, meta: Meta | undefined, f: RuleField, grid: Grid, ws
       const level = (k0 + n) * step, m = Math.round(level * U);
       for (const poly of tracePolylines(surf, level)) {
         const pos = placeLabels(poly, sp, ml, spn);
+        let len = 0;
+        for (let i = 2; i < poly.length; i += 2) len += Math.hypot(poly[i] - poly[i - 2], poly[i + 1] - poly[i - 1]);
         for (let t = 0; t + 1 < pos.length; t += 2) {
-          const [ul, lat] = unproject(cam, x0 + pos[t] * LAB_SAMPLE_PX, y0 + pos[t + 1] * LAB_SAMPLE_PX);
+          const px = x0 + pos[t] * LAB_SAMPLE_PX, py = y0 + pos[t + 1] * LAB_SAMPLE_PX, [ul, lat] = unproject(cam, px, py);
           const fix = snap(ul - sh, lat, level);
-          if (fix) items.push({ lon: fix[0], lat: fix[1], m });
+          if (fix) { cand.push({ lon: fix[0], lat: fix[1], m, len }); xy.push(px, py); }
         }
       }
     }
   }
+  const order = cand.map((_, i) => i).sort((a, b) => cand[b].len - cand[a].len || a - b);   // 长线先于小圈
+  for (const i of thinLabels(xy, cand.map(c => c.m), order, LAB_GAP_PX, LAB_GAP_SAME_PX)) items.push({ lon: cand[i].lon, lat: cand[i].lat, m: cand[i].m });
   return { region, dpp: cam.degPerPx, base, items };
 }
 
