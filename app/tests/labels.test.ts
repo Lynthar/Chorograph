@@ -2,7 +2,7 @@
    接线（drawNodes/drawUnits 的候选位次序、当日事件提位、部队让地名）走截图目检。 */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createLabelField } from "../src/render/labels.ts";
+import { claimOutside, createLabelField } from "../src/render/labels.ts";
 
 describe("标签避让场", () => {
   it("先占先得：同位再试被拒；claim 无条件不检查", () => {
@@ -27,5 +27,16 @@ describe("标签避让场", () => {
     assert.equal(f.tryPlace({ x: 90, y: 90, w: 20, h: 12 }), true);    // 跨 (0,0)/(1,0)/(0,1)/(1,1) 四格
     assert.equal(f.tryPlace({ x: 100, y: 95, w: 30, h: 12 }), false, "邻格矩形照样判撞");
     assert.equal(f.tryPlace({ x: 300, y: 300, w: 30, h: 12 }), true, "远处不受影响");
+  });
+  it("图廓外当占位：伸出图廓的标签被拒，图内的照放；满经跨的图东西不占", () => {
+    const f = createLabelField();
+    claimOutside(f, { x0: 100, y0: 50, x1: 700, y1: 550 }, 800, 600);
+    assert.equal(f.tryPlace({ x: 660, y: 200, w: 60, h: 15 }), false, "伸出东图廓");
+    assert.equal(f.tryPlace({ x: 120, y: 40, w: 60, h: 15 }), false, "伸出北图廓");
+    assert.equal(f.tryPlace({ x: 600, y: 200, w: 60, h: 15 }), true, "离东图廓还有几像素");
+    const g = createLabelField();
+    claimOutside(g, { x0: -Infinity, y0: 50, x1: Infinity, y1: 550 }, 800, 600);
+    assert.equal(g.tryPlace({ x: -20, y: 200, w: 60, h: 15 }), true, "满经跨：视口边上的照放");
+    assert.equal(g.tryPlace({ x: 300, y: 545, w: 60, h: 15 }), false, "满经跨：南图廓照样挡");
   });
 });

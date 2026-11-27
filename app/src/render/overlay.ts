@@ -4,7 +4,7 @@
    数百要素直绘足够；万级批量与空间索引在 后段定案。 */
 import { LAYERS } from "../core/constants.ts";
 import { project, SCALE_BAR_PX, unproject, visibleWorldCopies, type Camera } from "../core/projection.ts";
-import { frameRectsPx, type FrameRect } from "../core/frame.ts";
+import { frameRectPx, frameRectsPx, type FrameRect } from "../core/frame.ts";
 import { PAPER } from "./material.ts";
 import { distKm, kmPerDeg, lonCos, wrapLon } from "../core/geo.ts";
 import { calOf, fmtT, fmtYear } from "../core/calendar.ts";
@@ -15,7 +15,7 @@ import { drawRanges, drawUnits } from "./units.ts";
 import { drawFactions, type LoopBudget } from "./factions.ts";
 import { drawEdges, drawOps } from "./edges.ts";
 import { drawNodes, drawNodeRanges, drawPinnedNotes } from "./nodes.ts";
-import { createLabelField } from "./labels.ts";
+import { claimOutside, createLabelField } from "./labels.ts";
 import { drawSpotHeights } from "./spots.ts";
 import { drawContourLabels } from "./contourlab.ts";
 import type { Grid } from "../core/grid.ts";
@@ -116,6 +116,7 @@ export function drawOverlay(
       });
       drawEdges(ctx, c2, meta, world, yearNow, byId, L, opts.edgeSelIdx, opts.grid, opts.rivers);   // 连线（道路/河流/商路）
       const field = createLabelField();   // 标签避让场（每拷贝一场）：线注记/标注 claim → 当日事件→地名→部队 先占先得
+      claimOutside(field, frameRectPx(c2, meta), cam.w, cam.h);   // 图廓外是纸：贴边的地名改到图内一侧
       if (on("arrows")) drawOps(ctx, c2, world, yearNow, opts.selId, opts.opSel, field);
       if (on("nodes")) drawNodes(ctx, c2, meta, world, yearNow, opts, multiSet, fcolor, field);   // 地点记号 + 楷体标签（避让）
       if (on("units")) drawUnits(ctx, c2, meta, world, yearNow,   // 部队【记号】压在地点之上（战场主角）；标签让地名
@@ -197,16 +198,23 @@ function strokeTicks(ctx: CanvasRenderingContext2D, cam: Camera, g: Ticks): void
   ctx.restore();
 }
 
-/** 刻度字只标图幅里的线，贴在可见图幅的下沿与左沿内侧——视口边在纸上时字跟着图廓走 */
+const TICK_FONT_PX = 10;
+/** 刻度字只标图幅里的线，贴在可见图幅的下沿与左沿内侧——视口边在纸上时字跟着图廓走。
+    字在竖线右侧、横线上方；压在东、北图廓上的那条放不下，改到线的另一侧（不伸到纸上） */
 function labelTicks(ctx: CanvasRenderingContext2D, cam: Camera, g: Ticks, rects: FrameRect[]): void {
   const vis = rects.filter(r => r.x1 > 0 && r.x0 < cam.w && r.y1 > 0 && r.y0 < cam.h);
   if (!vis.length) return;
   const yT = Math.max(0, vis[0].y0), yB = Math.min(cam.h, vis[0].y1);
   const xL = Math.max(0, Math.min(...vis.map(r => r.x0)));
   ctx.save();
-  ctx.fillStyle = GRID_TEXT; ctx.font = "10px sans-serif";
-  for (const { p, t } of g.xs) if (vis.some(r => p >= r.x0 - 0.5 && p <= r.x1 + 0.5)) ctx.fillText(t, p + 2, yB - 6);
-  for (const { p, t } of g.ys) if (p >= yT - 0.5 && p <= yB + 0.5) ctx.fillText(t, xL + 3, p - 3);
+  ctx.fillStyle = GRID_TEXT; ctx.font = TICK_FONT_PX + "px sans-serif";
+  for (const { p, t } of g.xs) {
+    const r = vis.find(q => p >= q.x0 - 0.5 && p <= q.x1 + 0.5);
+    if (!r) continue;
+    const w = ctx.measureText(t).width, x = p + 2 + w <= r.x1 - 2 ? p + 2 : p - 2 - w;
+    if (x >= r.x0 + 2) ctx.fillText(t, x, yB - 6);
+  }
+  for (const { p, t } of g.ys) if (p >= yT - 0.5 && p <= yB + 0.5) ctx.fillText(t, xL + 3, p - 3 - TICK_FONT_PX >= yT + 1 ? p - 3 : p + 3 + TICK_FONT_PX);
   ctx.restore();
 }
 

@@ -68,13 +68,15 @@ export function frameView(view: ViewState, meta: Meta | undefined, w: number, h:
   return { lon0: wrapLon(fitAxis(view.lon0 - s, f.lonMin, f.lonMax, half, slack) + s, false), lat0 };
 }
 
-/** 视口里每份图幅拷贝的屏幕矩形（拷贝与叠加层的世界拷贝循环同判：visibleWorldCopies） */
-export function frameRectsPx(cam: Camera, meta: Meta | undefined): FrameRect[] {
+/** 相机（带 lonShift＝其中一份世界拷贝）下那份图幅的屏幕矩形；满经跨的图东西无界 */
+export function frameRectPx(cam: Camera, meta: Meta | undefined): FrameRect {
   const f = mapFrame(meta);
   const y0 = project(cam, f.lonMin, f.latMax)[1], y1 = project(cam, f.lonMin, f.latMin)[1];
-  if (f.wrap) return [{ x0: -Infinity, y0, x1: Infinity, y1 }];
-  return visibleWorldCopies(cam, meta).map(s => {
-    const c: Camera = { ...cam, lonShift: s };
-    return { x0: project(c, f.lonMin, f.latMin)[0], y0, x1: project(c, f.lonMax, f.latMin)[0], y1 };
-  });
+  if (f.wrap) return { x0: -Infinity, y0, x1: Infinity, y1 };
+  return { x0: project(cam, f.lonMin, f.latMin)[0], y0, x1: project(cam, f.lonMax, f.latMin)[0], y1 };
+}
+/** 视口里每份图幅拷贝的屏幕矩形（拷贝与叠加层的世界拷贝循环同判：visibleWorldCopies） */
+export function frameRectsPx(cam: Camera, meta: Meta | undefined): FrameRect[] {
+  if (mapFrame(meta).wrap) return [frameRectPx(cam, meta)];
+  return visibleWorldCopies(cam, meta).map(s => frameRectPx({ ...cam, lonShift: s }, meta));
 }

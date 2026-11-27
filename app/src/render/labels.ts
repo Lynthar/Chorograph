@@ -38,3 +38,14 @@ export function createLabelField(cell = 96): LabelField {
     claim(r) { put(r); }
   };
 }
+
+/** 图廓外当占位（纸随后会盖住那里，贴边的标签改候选位或弃标）：视口外扩 PAD 之内、这份图幅矩形以外的四条 */
+export function claimOutside(f: LabelField, r: { x0: number; y0: number; x1: number; y1: number }, w: number, h: number): void {
+  const P = 40, X0 = -P, Y0 = -P, X1 = w + P, Y1 = h + P;
+  const cl = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
+  const x0 = cl(r.x0, X0, X1), x1 = cl(r.x1, X0, X1), y0 = cl(r.y0, Y0, Y1), y1 = cl(r.y1, Y0, Y1);
+  if (x0 > X0) f.claim({ x: X0, y: Y0, w: x0 - X0, h: Y1 - Y0 });
+  if (x1 < X1) f.claim({ x: x1, y: Y0, w: X1 - x1, h: Y1 - Y0 });
+  if (y0 > Y0 && x1 > x0) f.claim({ x: x0, y: Y0, w: x1 - x0, h: y0 - Y0 });
+  if (y1 < Y1 && x1 > x0) f.claim({ x: x0, y: y1, w: x1 - x0, h: Y1 - y1 });
+}
