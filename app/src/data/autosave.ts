@@ -8,6 +8,11 @@
 export interface Autosave {
   touch(): void;
   flush(): Promise<void>;
+  /**
+   * 收下一次在外面已经发出去的写，它必须写的是此刻的全部改动：防抖作废，flush 等它，它失败了同 save 失败。
+   * 调用方要保证它排在之前在途的那次写后面落库（同一个存储按发出次序收尾即可），否则旧的会盖掉新的。
+   */
+  adopt(write: Promise<void>): void;
   readonly pending: boolean;
   dispose(): void;
 }
@@ -22,6 +27,11 @@ export function createAutosave(save: () => Promise<void> | void, delayMs = 600, 
   let inflight: Promise<void> | null = null;   // 在途 save：flush 须等它（否则「已落盘」谎报）、run 须排队（否则并发写同一文件）
   let dirty = false;
   const mark = (): void => { const d = pending || !!inflight; if (d !== dirty) { dirty = d; if (onDirty) onDirty(d); } };
+  const fail = (e: unknown): void => {
+    pending = true;   // 写失败=改动仍未落盘；即便 save 期间有新 touch，true 也是对的
+    if (onError) onError(e);
+    else console.error("自动保存失败", e);
+  };
   const run = async () => {
     if (timer) { clearTimeout(timer); timer = null; }
     while (inflight) await inflight;           // 串行：慢速写（文件夹库）期间 timer 再触发不并发
@@ -29,11 +39,7 @@ export function createAutosave(save: () => Promise<void> | void, delayMs = 600, 
     pending = false;
     const p = (async () => {
       try { await save(); }
-      catch (e) {
-        pending = true;   // 写失败=改动仍未落盘；即便 save 期间有新 touch，true 也是对的
-        if (onError) onError(e);
-        else console.error("自动保存失败", e);
-      }
+      catch (e) { fail(e); }
     })();
     inflight = p;
     try { await p; } finally { if (inflight === p) inflight = null; mark(); }
@@ -48,6 +54,18 @@ export function createAutosave(save: () => Promise<void> | void, delayMs = 600, 
     async flush() {
       while (inflight) await inflight;         // 先等在途（此前在途中 pending 已复位，flush 会假性早退）
       if (pending) await run();
+    },
+    adopt(write) {
+      if (timer) { clearTimeout(timer); timer = null; }
+      pending = false;
+      const prev = inflight;
+      const p = (async () => {
+        try { await write; }
+        catch (e) { fail(e); }
+        if (prev) await prev;   // 之前在途的那次也收尾了才算都落盘（它自带失败处理，不会拒绝）
+      })();
+      inflight = p;
+      void p.finally(() => { if (inflight === p) inflight = null; mark(); });
     },
     get pending() { return pending; },
     dispose() {

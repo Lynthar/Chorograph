@@ -1,8 +1,8 @@
 /* 多标签提醒（BroadcastChannel 协议层）：同一浏览器里两个标签开着**同一张图**时互相告知。
    起因：图库写入是「整份覆盖」（library.save 无条件 put 整个 world），两边各自保存会**互相静默
    吃掉**对方的改动——2026-07-27 双标签实测：A 加的地点在 B 保存后从库里消失，全程零提示。
-   ⚠ **只提醒不拦截**（用户拍板）：对方标签已关闭时的陈旧覆盖依然会发生；提醒的作用是
-   「别让这个局面发生」，不是「发生了兜住」。真要兜住得在 save 里加版本守卫（另账）。
+   ⚠ **只提醒不拦截**（用户拍板）：兜住陈旧覆盖的是 save 里的版本守卫（guard.ts）。
+   离页那一刻的写不读版本号，写不写只看这里记的「收到过别的标签存这张图」（savedElsewhere）。
    本模块不碰 DOM——BroadcastChannel 的创建与 onmessage 接线在外壳，这里只有协议与纯判定，
    便于 node:test 锁语义（同 worker/routeProto.ts 之例）。 */
 
@@ -47,6 +47,8 @@ export interface TabSync {
   setMap(map: string | null): void;
   /** 本标签刚把当前图写进图库 */
   saved(): void;
+  /** 开着这张图以来收到过别的标签存它的广播（换图复位） */
+  savedElsewhere(): boolean;
   /** 收到广播（raw 未校验） */
   receive(raw: unknown): void;
 }
@@ -62,6 +64,7 @@ export function createTabSync(tab: string, post: (m: TabMsg | TabHello) => void,
       if (map) post({ t: "open", map, tab });
     },
     saved() { if (st.map) post({ t: "saved", map: st.map, tab }); },
+    savedElsewhere() { return st.warned.saved; },
     receive(raw) {
       if (!isTabMsg(raw)) return;
       const act = onTabMsg(st, raw);

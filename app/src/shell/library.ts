@@ -79,10 +79,22 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
     t => showToast(t, { err: true })
   );
   if (bc) bc.onmessage = e => tabs.receive(e.data);
-  /* 还有改动没落盘时离开页面（关标签、跳走、刷新）先拦一下：离页那一刻的保存是先读后写，页面被冻住或销毁时写等不到读的回调，
-     那一笔会丢。浏览器弹自带的确认框，框开着时页面照常跑，这里催的那一次保存趁这会儿落盘。
+  /* 还有改动没落盘时离开页面（关标签、跳走、刷新）先拦一下，浏览器弹自带的确认框，框开着时页面停住。
+     写在弹框之前交出去（leaveWrite），点了离开旧页剩下的那点时间也够它落盘；走不了那条就照旧先读后写。
      只在脏的时候挂着：常挂的 beforeunload 会让有的浏览器不把页面收进往返缓存 */
-  const leaveGuard = (e: BeforeUnloadEvent): void => { void autosave.flush(); e.preventDefault(); e.returnValue = true; };
+  const leaveGuard = (e: BeforeUnloadEvent): void => { if (!leaveWrite()) void autosave.flush(); e.preventDefault(); e.returnValue = true; };
+  const viewSnap = () => ({ view: { lon0: ctx.view.lon0, lat0: ctx.view.lat0, degPerPx: ctx.view.degPerPx }, year: yearSig.peek() });
+  /* 离页那一刻不读版本号就写（lib.saveNow）：页面停住之后，先读后写的回调等不到。不读就不知道别处写没写过，
+     所以收到过别的标签存这张图的广播、冲突未决、写失败过、只读、文件夹图库都不走这条。返回 false＝没写 */
+  function leaveWrite(): boolean {
+    const w = worldSig.peek(), lib = ctx.lib;
+    if (!w || !lib || !ctx.mapId || ctx.source !== "browser" || readOnlySig.peek() || saveConflictSig.peek() || ctx.saveErr
+        || tabs.savedElsewhere() || !autosave.pending) return false;
+    const p = lib.saveNow(ctx.mapId, w, viewSnap());
+    if (!p) return false;
+    autosave.adopt(p.then(ver => { ctx.baseVer = ver; ctx.savedAt = new Date(); ctx.saveErr = null; tabs.saved(); }));
+    return true;
+  }
   const autosave = createAutosave(async () => {
     const w = worldSig.peek();
     /* 这三种本就没有落盘一说，返回不算谎报：没开图＝无事可存；图库打不开与只读分享图
@@ -96,7 +108,7 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
        return＝pending 归零＝顶栏谎报「已自动保存」，而改动其实还困在内存里。 */
     const pend = saveConflictSig.peek();
     if (pend) throw staleError({ base: pend.base, cur: pend.cur });
-    const snapV = { view: { lon0: ctx.view.lon0, lat0: ctx.view.lat0, degPerPx: ctx.view.degPerPx }, year: yearSig.peek() };
+    const snapV = viewSnap();
     if (ctx.source === "folder" && ctx.folderDir) {
       // 写失败不再静默：抛给 autosave 的失败路径→底栏红字+保持●未保存（审计「假已保存」修复）
       const r = await folderWriteWorld(ctx.folderDir, ctx.mapId, w, ctx.baseVer);
@@ -286,7 +298,7 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
   /* 切图/离开前把视角与纪年快照回写（浏览器库→条目；文件夹库→foldercache） */
   function snapView(): void {
     if (!ctx.lib || !ctx.mapId) return;
-    const snap = { view: { lon0: ctx.view.lon0, lat0: ctx.view.lat0, degPerPx: ctx.view.degPerPx }, year: yearSig.value };
+    const snap = viewSnap();
     if (ctx.source === "folder" && ctx.folderDir) {
       fcachePatch(ctx.fcache, ctx.folderDir.name, ctx.mapId, snap);
       ctx.lib.kvSet("foldercache", ctx.fcache).catch(() => {});
@@ -881,7 +893,7 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
   function bindLib(): void {
     libActionsSig.value = libActions;
     ctx.onReframe = () => { void reframeStage(); };
-    addEventListener("pagehide", () => { autosave.flush(); snapView(); });
+    addEventListener("pagehide", () => { if (!leaveWrite()) void autosave.flush(); snapView(); });
     document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") { autosave.flush(); snapView(); } });
   }
   /* 画布快照缩略图（v0.14 captureThumb：280×175 jpeg；地形先补渲一帧保证 WebGL 缓冲有效，再叠加 overlay） */

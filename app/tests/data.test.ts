@@ -393,6 +393,54 @@ describe("自动保存调度", () => {
     await f;
     assert.deepStrictEqual(seen, [true, false, true, false], "重试成功才干净");
   });
+  it("adopt：收下外面发出的写——防抖作废、改动算交出去，flush 等它，落盘才报干净", async () => {
+    let saves = 0, release!: () => void;
+    const seen: boolean[] = [];
+    const as = createAutosave(() => { saves++; }, 20, () => {}, d => seen.push(d));
+    as.touch();
+    as.adopt(new Promise<void>(r => { release = r; }));
+    assert.strictEqual(as.pending, false);
+    let flushed = false;
+    const f = as.flush().then(() => { flushed = true; });
+    await tick(40);
+    assert.deepStrictEqual([saves, flushed, seen], [0, false, [true]], "防抖不再触发 save；写没完 flush 不返回、仍算脏");
+    release();
+    await f;
+    assert.deepStrictEqual(seen, [true, false]);
+  });
+  it("adopt：之前在途的那次也收尾了才算都落盘；新改动照常排在后面", async () => {
+    const rel: (() => void)[] = [];
+    let saves = 0;
+    const as = createAutosave(() => new Promise<void>(r => { saves++; rel.push(r); }), 1);
+    as.touch();
+    await tick(10);                       // save#1 在途
+    as.touch();
+    let releaseW!: () => void;
+    as.adopt(new Promise<void>(r => { releaseW = r; }));
+    let flushed = false;
+    const f = as.flush().then(() => { flushed = true; });
+    releaseW();
+    await tick(10);
+    assert.strictEqual(flushed, false, "save#1 还没完");
+    rel[0]();
+    await f;
+    assert.strictEqual(saves, 1, "adopt 收下的写已含全部改动，不再补一轮 save");
+    as.touch();
+    const f2 = as.flush();
+    await tick(5);
+    rel[1]();
+    await f2;
+    assert.deepStrictEqual([saves, as.pending], [2, false]);
+  });
+  it("adopt 的写失败同 save 失败：pending 复位为 true、onError 上报、一直算脏", async () => {
+    const errs: unknown[] = [], seen: boolean[] = [];
+    const as = createAutosave(() => {}, 1000, e => errs.push(e), d => seen.push(d));
+    as.touch();
+    as.adopt(Promise.reject(new Error("配额满了")));
+    await tick(5);
+    assert.deepStrictEqual([as.pending, errs.length, seen], [true, 1, [true]]);
+    as.dispose();
+  });
 });
 
 describe("多标签提醒（tabsync 协议）", () => {
@@ -431,6 +479,18 @@ describe("多标签提醒（tabsync 协议）", () => {
     assert.strictEqual(saves.length, 3, "本端每次落盘都广播");
     for (const m of saves) b.s.receive(m);
     assert.deepStrictEqual(b.warns, [TAB_WARN_SAVED], "对端只提醒一次");
+  });
+  it("savedElsewhere：收到别的标签存这张图才为真（离页的写据此不写），他图、自己、只是开着都不算，换图复位", () => {
+    const a = mk("A");
+    a.s.setMap("browser:m1");
+    a.s.receive({ t: "saved", map: "browser:m9", tab: "B" });
+    a.s.receive({ t: "saved", map: "browser:m1", tab: "A" });
+    a.s.receive({ t: "open", map: "browser:m1", tab: "B" });
+    assert.strictEqual(a.s.savedElsewhere(), false);
+    a.s.receive({ t: "saved", map: "browser:m1", tab: "B" });
+    assert.strictEqual(a.s.savedElsewhere(), true);
+    a.s.setMap("browser:m2");
+    assert.strictEqual(a.s.savedElsewhere(), false);
   });
   it("启动招呼：发一条不带图键的 boot；活着的标签收到不回应、不提醒（它只为逐出往返缓存里的旧页）", () => {
     const a = mk("A"), b = mk("B");
@@ -570,6 +630,74 @@ describe("陈旧写入守卫（guard）", () => {
     const v = await lib.save(e.id, mkWorld("丁"), {}, cur + 1000, cur);      // 接受新基准后照样写得进
     assert.strictEqual((await lib.getWorld(e.id))!.meta.名称, "丁");
     assert.strictEqual((await lib.getEntry(e.id))!.updatedAt, v);
+  });
+
+  /* 离页那一刻的写：不读库、在调用栈里交出并提交。条目靠本实例见过的那份拼，没见过就不写 */
+  it("浏览器库 saveNow：本实例没读过也没写过这张图的条目就不写、返回 null", async () => {
+    const name = "test-db-" + (++seq);
+    const a = await openLibrary(name), b = await openLibrary(name);
+    const e = await a.create(mkWorld("甲"));
+    assert.strictEqual(b.saveNow(e.id, mkWorld("乙")), null);
+    assert.strictEqual((await a.getWorld(e.id))!.meta.名称, "甲");
+    await b.getWorldAt(e.id);
+    await b.saveNow(e.id, mkWorld("乙"));
+    assert.strictEqual((await a.getWorld(e.id))!.meta.名称, "乙", "读过之后就能写");
+    a.close(); b.close();
+  });
+
+  it("浏览器库 saveNow：名称、统计与快照同 save，本实例写下的缩略图与建图时间留着；返回的版本可当下一次 save 的基准", async () => {
+    const lib = await freshLib();
+    const e = await lib.create(mkWorld("甲"), { createdAt: 50, updatedAt: 100 });
+    await lib.patchEntry(e.id, { thumb: "data:t" }, false);   // 之后不再读库：条目只能来自 create 与 patchEntry 记下的
+    const w = { ...(mkWorld("乙") as object), nodes: [{ id: "a", type: "city", lon: 1, lat: 2 }] } as never;
+    const v = await lib.saveNow(e.id, w, { view: { lon0: 5, lat0: 6, degPerPx: 0.1 }, year: 3100 })!;
+    const ent = (await lib.getEntry(e.id))!;
+    assert.deepStrictEqual([ent.name, ent.counts.nodes, ent.thumb, ent.createdAt, ent.updatedAt, ent.year], ["乙", 1, "data:t", 50, v, 3100]);
+    assert.deepStrictEqual(ent.view, { lon0: 5, lat0: 6, degPerPx: 0.1 });
+    assert.strictEqual((await lib.getWorld(e.id))!.meta.名称, "乙");
+    const v2 = await lib.save(e.id, mkWorld("丙"), {}, v + 10, v);
+    assert.strictEqual((await lib.getEntry(e.id))!.updatedAt, v2, "拿 saveNow 的版本当基准，不会自己拦自己");
+    await lib.save(e.id, mkWorld("丙"), { year: 3200 }, undefined, v2);
+    await lib.saveNow(e.id, mkWorld("丁"));
+    assert.strictEqual((await lib.getEntry(e.id))!.year, 3200, "save 写下的快照不被倒回");
+  });
+
+  it("浏览器库 saveNow 不读版本号：别处写过也照写（写不写由调用方判）", async () => {
+    const name = "test-db-" + (++seq);
+    const a = await openLibrary(name), b = await openLibrary(name);
+    const e = await a.create(mkWorld("甲"));
+    const vb = (await b.getWorldAt(e.id)).entry!.updatedAt;
+    await new Promise(r => setTimeout(r, 2));
+    await a.saveNow(e.id, mkWorld("本标签"));
+    await assert.rejects(() => b.save(e.id, mkWorld("别处"), {}, undefined, vb), isStaleError, "版本推过了：别处的守卫照样认得出这次写");
+    await b.save(e.id, mkWorld("别处"), {}, e.updatedAt + 1000);
+    await a.saveNow(e.id, mkWorld("本标签又改"));
+    assert.strictEqual((await a.getWorld(e.id))!.meta.名称, "本标签又改");
+    a.close(); b.close();
+  });
+
+  it("浏览器库 saveNow 排在之前发出的 save 后面落库：库里与最后一个返回的版本都是 saveNow 那份", async () => {
+    const lib = await freshLib();
+    const e = await lib.create(mkWorld("甲"));
+    await lib.getWorldAt(e.id);
+    const p1 = lib.save(e.id, mkWorld("在途"), {}, undefined, e.updatedAt);   // 还在读条目
+    const p2 = lib.saveNow(e.id, mkWorld("最后"))!;
+    const order: string[] = [];
+    await Promise.all([p1.then(() => order.push("save")), p2.then(() => order.push("saveNow"))]);
+    assert.deepStrictEqual(order, ["save", "saveNow"]);
+    assert.strictEqual((await lib.getWorld(e.id))!.meta.名称, "最后");
+    assert.strictEqual((await lib.getEntry(e.id))!.updatedAt, await p2);
+  });
+
+  it("浏览器库 saveNow：同步出的错走返回的 promise、不抛出调用栈，库里不动", async () => {
+    const lib = await freshLib();
+    const e = await lib.create(mkWorld("甲"));
+    await lib.getWorldAt(e.id);
+    let p: Promise<number> | null = null;
+    assert.doesNotThrow(() => { p = lib.saveNow(e.id, { ...(mkWorld("坏") as object), f: () => 1 } as never); });
+    await assert.rejects(p!);
+    assert.strictEqual((await lib.getWorld(e.id))!.meta.名称, "甲");
+    assert.strictEqual((await lib.getEntry(e.id))!.updatedAt, e.updatedAt);
   });
 
   it("浏览器库：getWorldAt 一趟读出世界与条目（守卫基准与内存快照同源）", async () => {

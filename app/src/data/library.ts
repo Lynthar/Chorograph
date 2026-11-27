@@ -42,6 +42,13 @@ export interface Library {
       base=本标签上次见到的 updatedAt——给了就在**同事务内**做陈旧写入守卫（guard.ts），
       拦下时抛 staleError 且一字不写。返回落库后的 updatedAt，调用方据此更新基准。 */
   save(id: string, world: World, snap?: EntrySnap, at?: number, base?: number | null): Promise<number>;
+  /**
+   * 不读就写：世界与条目在本调用栈里交给存储并提交，之后页面停住或销毁也落盘（离页那一刻用）。
+   * 条目按本实例上次读到或写下的那份拼，名称、统计与快照字段同 save；返回落库后的 updatedAt。
+   * 调用方必须先确认别处没写过这张图：这里不读版本号、不做陈旧写入守卫，别处的改动会被整份盖掉。
+   * @returns 本实例没读过也没写过这张图的条目时返回 null，什么都不写
+   */
+  saveNow(id: string, world: World, snap?: EntrySnap): Promise<number> | null;
   /** 打补丁到条目（undefined 值忽略——与旧版 upsertEntry 同语义）；bump=推更新时间 */
   patchEntry(id: string, patch: Partial<MapEntry>, bump: boolean): Promise<void>;
   remove(id: string): Promise<void>;
@@ -66,6 +73,9 @@ export async function openLibrary(dbName: string = LIB_DB): Promise<Library> {
     if (!d.objectStoreNames.contains("kv")) d.createObjectStore("kv");
   });
 
+  /* 本实例上次读到或写下的条目：saveNow 不读库，靠它拼条目。本实例的每条写路径都要更新它，
+     漏一条＝离页那一笔把本标签自己刚写的缩略图、视角等倒回旧值 */
+  const seen = new Map<string, MapEntry>();
   const lib: Library = {
     async list() {
       const all = await reqP<MapEntry[]>(db.transaction("meta", "readonly").objectStore("meta").getAll());
@@ -81,6 +91,7 @@ export async function openLibrary(dbName: string = LIB_DB): Promise<Library> {
       const t = db.transaction(["maps", "meta"], "readonly");   // 一个事务读两个 store＝内容与版本同源
       const world = (await reqP(t.objectStore("maps").get(id))) as World ?? null;
       const entry = (await reqP(t.objectStore("meta").get(id))) as MapEntry ?? null;
+      if (entry) seen.set(id, { ...entry });
       return { world, entry };
     },
     async create(world, over = {}) {
@@ -94,6 +105,7 @@ export async function openLibrary(dbName: string = LIB_DB): Promise<Library> {
       t.objectStore("maps").put(w, entry.id);
       t.objectStore("meta").put(entry);
       await txDone(t);
+      seen.set(entry.id, { ...entry });
       return entry;
     },
     async save(id, world, snap = {}, at, base) {
@@ -117,8 +129,25 @@ export async function openLibrary(dbName: string = LIB_DB): Promise<Library> {
       ent.updatedAt = now;
       t.objectStore("maps").put(world, id);
       metaStore.put(ent);
+      t.commit();   // 写完就提交：离页时这一单若还在途，等不到页面自己收尾
       await txDone(t);
+      seen.set(id, { ...ent });
       return now;
+    },
+    saveNow(id, world, snap = {}) {
+      const prev = seen.get(id);
+      if (!prev) return null;
+      let ent: MapEntry, done: Promise<void>;
+      try {   // 同步抛（克隆失败、连接已关）也走返回的 promise：调用方在 beforeunload 里，抛出去就不弹确认框了
+        ent = applyDefined<MapEntry>({ ...prev, name: (world.meta && world.meta.名称) || "未命名", counts: countsOf(world) }, snap);
+        ent.updatedAt = Date.now();
+        const t = db.transaction(["maps", "meta"], "readwrite");
+        t.objectStore("maps").put(world, id);
+        t.objectStore("meta").put(ent);
+        done = txDone(t);
+        t.commit();
+      } catch (e) { return Promise.reject(e); }
+      return done.then(() => { seen.set(id, ent); return ent.updatedAt; });
     },
     async patchEntry(id, patch, bump) {
       const t = db.transaction("meta", "readwrite");
@@ -129,6 +158,7 @@ export async function openLibrary(dbName: string = LIB_DB): Promise<Library> {
       if (bump) e.updatedAt = Date.now();
       store.put(e);
       await txDone(t);
+      seen.set(id, { ...e });
     },
     async remove(id) {
       const t = db.transaction(["maps", "meta", "kv"], "readwrite");
@@ -137,6 +167,7 @@ export async function openLibrary(dbName: string = LIB_DB): Promise<Library> {
       const kv = t.objectStore("kv");
       if ((await reqP(kv.get("lastMap"))) === id) kv.delete("lastMap");
       await txDone(t);
+      seen.delete(id);
     },
     async kvGet(k) { return (await reqP(db.transaction("kv", "readonly").objectStore("kv").get(k))) as never; },
     async kvSet(k, v) {
