@@ -398,9 +398,19 @@ import type { TerrainRenderer, TerrainRenderOpts } from "./renderer.ts";
 const hexV = (hex: string): [number, number, number] =>
   [parseInt(hex.slice(1, 3), 16) / 255, parseInt(hex.slice(3, 5), 16) / 255, parseInt(hex.slice(5, 7), 16) / 255];
 
+/** 排在链接之后的 fence 报完成＝链接已在 GPU 进程里做完，此后查链接状态不再让主线程等（Firefox 没有并行编译扩展，靠它）。
+    fence 的状态只在任务之间变，隔一个定时器查一次；上下文丢了或等满一分钟就返回，由调用方的同步查询收场。 */
+async function linkSettled(gl: WebGL2RenderingContext): Promise<void> {
+  const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  if (!sync) return;
+  gl.flush();
+  for (const t0 = performance.now(); gl.getSyncParameter(sync, gl.SYNC_STATUS) !== gl.SIGNALED && !gl.isContextLost() && performance.now() - t0 < 60000;) await new Promise(r => setTimeout(r, 16));
+  gl.deleteSync(sync);
+}
+
 /** 编译+链接着色器程序；任一步失败得 null（不 throw——探针、实建与上下文恢复共用）。
-    有 KHR_parallel_shader_compile 就在后台编、轮询完成态：查编译或链接状态会让主线程等到编完，冷缓存时是十几秒。
-    链接之前不许查各段的编译状态（同样会等）；没有这个扩展的浏览器（Firefox）在查链接状态那一刻同步等。 */
+    查编译或链接状态会让主线程等到编完（冷缓存十几秒）：有 KHR_parallel_shader_compile 就轮询它的完成态，没有就等 linkSettled。
+    链接之前不许查各段的编译状态（同样会等）。 */
 async function compileProgram(gl: WebGL2RenderingContext): Promise<WebGLProgram | null> {
   const par = gl.getExtension("KHR_parallel_shader_compile");
   const mk = (type: number, src: string): WebGLShader | null => {
@@ -412,6 +422,7 @@ async function compileProgram(gl: WebGL2RenderingContext): Promise<WebGLProgram 
   if (!vs || !fs || !pr) return null;
   gl.attachShader(pr, vs); gl.attachShader(pr, fs); gl.linkProgram(pr);
   if (par) while (!gl.getProgramParameter(pr, par.COMPLETION_STATUS_KHR)) await new Promise(r => setTimeout(r, 16));   // 上下文丢了也报完成
+  else await linkSettled(gl);
   if (gl.getProgramParameter(pr, gl.LINK_STATUS)) return pr;
   for (const o of [vs, fs]) if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) console.warn("着色器编译失败：", gl.getShaderInfoLog(o));
   console.warn("着色器链接失败：", gl.getProgramInfoLog(pr));
@@ -427,7 +438,7 @@ const GL_ATTRS: WebGLContextAttributes = { antialias: false, alpha: false, depth
 /** 探针：一次性 canvas 上把同一份着色器编译+链接一遍，成功才让真 canvas 走 GL。
     因 canvas 一旦 getContext("webgl2") 即永久锁进 GL 模式——若之后编译失败退 CPU，
     terrainCPU 的 getContext("2d") 会返 null 令首帧崩（审计：救命兜底自毁）。探针在真
-    canvas 之前预判，用后即以 WEBGL_lose_context 释放。真 canvas 上再编同一份源码命中浏览器的着色器缓存（实测十几毫秒）。 */
+    canvas 之前预判，用后即以 WEBGL_lose_context 释放。真 canvas 上再编同一份源码：Chromium 命中着色器缓存（十几毫秒），Firefox 没有这层缓存、要再编一遍。 */
 async function probeGL(): Promise<boolean> {
   try {
     const gl = document.createElement("canvas").getContext("webgl2", GL_ATTRS);
