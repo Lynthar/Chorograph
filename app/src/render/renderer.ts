@@ -91,13 +91,17 @@ export interface TerrainRenderer {
   dispose(): void;
 }
 
-/** 着色器在后台编（冷缓存十几秒），编完或判定退 CPU 才兑现；期间主线程不等 */
+/**
+ * 着色器在后台编（冷缓存十几秒），编完或判定退 CPU 才兑现；期间主线程不等。
+ * @returns null＝着色器没建成而 canvas 已锁进 GL（见 createTerrainGL 的 "stale"），在它上面建不了任何渲染器：调用方必须刷新页面，下一次会走探针、正常退 CPU
+ */
 export async function createTerrainRenderer(
   canvas: HTMLCanvasElement, opts?: { force?: "cpu" | "webgl2" }
-): Promise<TerrainRenderer> {
+): Promise<TerrainRenderer | null> {
   if (opts?.force !== "cpu") {
     try {
       const gl = await createTerrainGL(canvas);
+      if (gl === "stale") return null;
       if (gl) return gl;
     } catch (e) {
       console.warn("WebGL2 初始化失败，退回 CPU 瓦片：", e);

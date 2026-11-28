@@ -438,7 +438,7 @@ const GL_ATTRS: WebGLContextAttributes = { antialias: false, alpha: false, depth
 /** 探针：一次性 canvas 上把同一份着色器编译+链接一遍，成功才让真 canvas 走 GL。
     因 canvas 一旦 getContext("webgl2") 即永久锁进 GL 模式——若之后编译失败退 CPU，
     terrainCPU 的 getContext("2d") 会返 null 令首帧崩（审计：救命兜底自毁）。探针在真
-    canvas 之前预判，用后即以 WEBGL_lose_context 释放。真 canvas 上再编同一份源码：Chromium 命中着色器缓存（十几毫秒），Firefox 没有这层缓存、要再编一遍。 */
+    canvas 之前预判，用后即以 WEBGL_lose_context 释放。真 canvas 上再编同一份源码：Chromium 命中着色器缓存（十几毫秒），Firefox 没有这层缓存、要再编一遍（所以有下面 SHADER_OK_KEY 那个记号）。 */
 async function probeGL(): Promise<boolean> {
   try {
     const gl = document.createElement("canvas").getContext("webgl2", GL_ATTRS);
@@ -450,9 +450,24 @@ async function probeGL(): Promise<boolean> {
   } catch { return false; }
 }
 
-/** 创建渲染器；环境无 WebGL2 或着色器建不出时得 null（由 renderer.ts 工厂决定走 CPU 兜底） */
-export async function createTerrainGL(canvas: HTMLCanvasElement): Promise<TerrainRenderer | null> {
-  if (!(await probeGL())) return null;   // 探针先行：不过则不碰真 canvas，工厂安全退 CPU
+/** 「这份着色器在本机编得过」的记号（localStorage）：值＝着色器源码与浏览器版本的指纹，对得上就不跑探针、直接在真 canvas 上编。
+    只在探针过后真 canvas 那一遍仍超过 SHADER_SLOW_MS 时才记（没命中着色器缓存：Firefox 两遍各几秒）；命中缓存的浏览器照旧每次探针。 */
+const SHADER_OK_KEY = "yutu2.glok", SHADER_SLOW_MS = 300;
+function shaderTag(): string {
+  let h = 0x811c9dc5 | 0;
+  for (const s of [VS, FS, navigator.userAgent]) for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+  return (h >>> 0).toString(36);
+}
+
+/**
+ * 创建渲染器。
+ * @returns null＝环境无 WebGL2 或着色器建不出，canvas 没被占，调用方可以在它上面建 CPU 兜底；
+ *   "stale"＝信了记号、跳过探针，真 canvas 上却没编过（换了显卡或驱动）：canvas 已锁进 GL、退不了 CPU，记号已清，调用方刷新页面走回探针那条路
+ */
+export async function createTerrainGL(canvas: HTMLCanvasElement): Promise<TerrainRenderer | null | "stale"> {
+  let tag = "", trusted = false;
+  try { tag = shaderTag(); trusted = localStorage.getItem(SHADER_OK_KEY) === tag; } catch { /* 存储不可用：照旧跑探针 */ }
+  if (!trusted && !(await probeGL())) return null;   // 探针先行：不过则不碰真 canvas，工厂安全退 CPU
   const glMaybe = canvas.getContext("webgl2", GL_ATTRS);
   if (!glMaybe) return null;
   const gl = glMaybe;   // 固化非空绑定，供下方闭包捕获（避免联合类型收窄不传入闭包）
@@ -683,8 +698,13 @@ export async function createTerrainGL(canvas: HTMLCanvasElement): Promise<Terrai
     gl.uniform2f(U("uGridSpan"), grid.bb.lonMax - grid.bb.lonMin, grid.bb.latMax - grid.bb.latMin);
   }
 
-  const p0 = await compileProgram(gl);
-  if (!p0) return null;   // 探针过后此处基本必过；稳妥兜底
+  const t0 = performance.now(), p0 = await compileProgram(gl);
+  if (!p0) {
+    if (!trusted) return null;   // 探针过后此处基本必过；稳妥兜底
+    try { localStorage.removeItem(SHADER_OK_KEY); } catch { return null; }   // 清不掉就不让调用方刷新：刷新后还信这个记号，没完没了
+    return "stale";
+  }
+  if (!trusted && tag && performance.now() - t0 > SHADER_SLOW_MS) try { localStorage.setItem(SHADER_OK_KEY, tag); } catch { /* 记不下：下次照旧探针 */ }
   initProgram(p0);
 
   /* 上下文丢失/恢复（GPU 进程崩溃、驱动重置、后台标签回收）：
