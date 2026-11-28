@@ -173,8 +173,11 @@ const ERODE_ANCHORS: Record<string, Anchor> = {
   POST_DIFF: grid("细级收尾扩散轮数"),
   WARP1: grid("类型格距的倍数（长波扭曲幅度）"),
   WARP2: grid("类型格距的倍数（短波扭曲幅度）"),
+  WARP1_LAM_CELLS: grid("类型格距的倍数（长波扭曲的波长）"),
+  WARP2_LAM_CELLS: grid("类型格距的倍数（短波扭曲的波长）"),
   TYPE_FEATHER: grid("类型格距的倍数（羽化半距）"),
   DETAIL_AMP: none("抽象高程（表面细节幅度，乘坡度键）"),
+  DETAIL_LAM_CELLS: grid("参照细格的倍数（表面细节的波长）"),
   DETAIL_SLOPE_K: grid("每参照细格的抽象坡折成细节键的增益"),
   DETAIL_SLOPE_CAP: none("细节键的上限"),
   EPS: grid("抽象高程/格（填洼的排水梯度）"),
@@ -227,12 +230,17 @@ const NESTED_ANCHORS: Record<string, Anchor> = {
 const GEN2_ANCHORS: Record<string, Anchor> = {
   MACRO_CAP: grid("宏观格数预算"),
   GEN2_SEED_MAX: none("种子值域"),
+  BELT_MIN: extent("宏观格边的倍数（构造带的宽度下限）"),
+  CORRIDOR_W2: extent("宏观格边平方的倍数（射线走廊半宽的平方）"),
+  MID_GAP: extent("宏观格边的倍数（中轴判据的对岸点间距）"),
   PI: none("数学常数"),
   TAU: none("数学常数"),
   D2R: none("每度的弧度"),
   G12: none("噪声梯度向量表"),
   COAST_G: none("海岸噪声逐倍频幅度比"),
   COAST_OCT: none("海岸噪声倍频数"),
+  COAST_RES_MACRO: extent("宏观格边的倍数（一个倍频每波长至少几格）"),
+  COAST_RES_CELLS: grid("网格格边的倍数（一个倍频每波长至少几格）"),
   CO_LIN: extent("缺省图幅上的 km，乘图幅线尺度比 ks"),
   CO_LOUT: extent("缺省图幅上的 km，乘 ks"),
   CO_ZONE: extent("缺省图幅上的 km，乘 ks"),
@@ -282,6 +290,7 @@ const GEN2_ANCHORS: Record<string, Anchor> = {
   CF_DESERT: none("判据位"),
   CF_GRASS: none("判据位"),
   CF_FOREST: none("判据位"),
+  COAST_NEAR_KM: phys("km（格心离海多近算沿海）"),
   SHELF_BREAK_M: phys("m"),
   SHELF_KM: phys("km"),
   SLOPE_TAN: phys("坡度（tan）"),
@@ -442,5 +451,13 @@ describe("静态守卫：尺度常数都登记了锚定方式", () => {
     const stale = Object.keys(SUFFIX_EXCEPT).filter(nm => !all.some(x => x.nm === nm && x.w && x.w !== x.by))
       .map(nm => `SUFFIX_EXCEPT 放行的 ${nm} 已不存在或已与后缀一致：从例外表删掉`);
     assert.deepStrictEqual([...bad, ...stale], [], [...bad, ...stale].join("\n"));
+  });
+  it("格距不直接乘除数字字面量：格数、格距的倍数都要起名并登记（半格除外）", () => {
+    const STEP = "(?:[\\w$]+\\.)*(?:step|fstep|rstep|rstepB|cstep|pstep|cell)\\b", NUM = "(\\d+(?:\\.\\d+)?)";
+    const re = new RegExp(`(?<![\\w.])${NUM}\\s*\\*\\s*${STEP}|(?<![\\w$.])${STEP}\\s*[*/]\\s*${NUM}(?![\\w.])`, "g");
+    const half = (m: RegExpMatchArray): boolean => (m[1] ?? m[2]) === "0.5" || /\/\s*2$/.test(m[0]);   // 取一半（格心到格边、跨度的中点）不是尺度常数
+    const bad = ANCHOR_TABLES.flatMap(([f, t]) => [...stripComments(readFileSync(path.join(SRC, f), "utf8")).matchAll(re)]
+      .filter(m => !half(m)).map(m => `${f}：「${m[0]}」把格距直接乘除了数字——给这个倍数起个名字（按格的带 _CELLS），登记到 ${t}`));
+    assert.deepStrictEqual(bad, [], bad.join("\n"));
   });
 });

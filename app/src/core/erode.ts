@@ -169,10 +169,13 @@ const POST_DIFF = 3;        // 收尾追加扩散轮数（批5 曾 8＝把手雕
    高频抖动而环仍是环（「珊瑚项圈」实拍），长波才把山缘扭出进退错落的山嘴与山坳；
    合幅 ≤1.8 格＝近岸水陆掩码错位可控。雕痕(hovGrid)不扭＝落在用户画的地方，水域不扭＝基准面逐位 */
 const WARP1 = 1.2, WARP2 = 0.6;     // ×粗格距
+/* 两个八度的波长（×粗格距）。它俩与 DETAIL_LAM_CELLS 不在 KNOB_FP 里（进了＝全部旧图的场缓存换代）：改值要 EALGO+1 */
+const WARP1_LAM_CELLS = 9, WARP2_LAM_CELLS = 3.5;
 const TYPE_FEATHER = 0.6;           // 类型基面 4 抽头帐篷羽化半距（×粗格距）：单格宽的类型陡坎摊成 ~2 格
                                     //   山前缓坡带，方齿台阶角被抹圆（晕渲实拍「两圈方齿」之药）
 const DETAIL_AMP = 0.15;            // 侵蚀后表面细节幅（λ≈3 细格）：扩散磨不掉的收尾质感；
                                     //   ⚠ 只作细脆度地板，大了＝全图均匀砂纸（首版 0.5 踩过、0.25 仍偏噪）
+const DETAIL_LAM_CELLS = 3;         // 表面细节的波长（×参照细格）
 /* 细节的键＝坡度键（2026-09-02 起去掉类型/雕体系数键）：**粗糙度的老实判据是坡度**——低而陡的
    雕崖该嶙峋、高而缓的丘顶该平滑；类型键曾让整片山地丘陵不分坡缓坡陡一律满幅细糙＝夸张修正后
    仍读作均匀颗粒。坡度取**侵蚀后**的最终场（沟壁天然带糙），逐格中央差读快照防次序依赖。 */
@@ -330,7 +333,7 @@ export function erodeInput(meta: Meta | undefined, hov: HeightOverride[] | undef
   const cg = coarseGeom(cols, rows, step, step / workScaleOf(m, cols, rows));
   /* 中尺度图：只在地貌涂改换掉了地貌时挂增量（涂出来的闭合洼地靠它不被细级填洼填平）与起伏权重；没涂过的图两样都不挂，键与输出照旧 */
   const rel = menv ? landformRel(grid) : null;
-  const lfd = (menv ? !!rel : cg && carveLam(cg.cstep * Math.sqrt(kmx * kmy)) > 0) ? landformDelta(m, grid) : null;
+  const lfd = (menv ? !!rel : cg && carveLam(edgeKm(cg.cstep, kmx, kmy)) > 0) ? landformDelta(m, grid) : null;
   /* 母图快照：山地度按类型基底；河道跟着用户在那一格上的涂改走（第二版的快照先经 floorPaint 限过，河不上坡） */
   const sc = sd ? snapChan(m, grid) : null;
   let chan = sc;
@@ -665,7 +668,7 @@ function erodeSetup(inp: ErodeInput) {
   let noHov = true;
   for (let k = 0; k < inp.hovGrid.length && noHov; k++) if (inp.hovGrid[k] !== 0) noHov = false;
   /* 类型基面域扭曲（两八度）与羽化半距在循环外定死 */
-  const fw1 = 1 / (9 * step), fw2 = 1 / (3.5 * step), wA1 = WARP1 * step, wA2 = WARP2 * step, ft = TYPE_FEATHER * step;
+  const fw1 = 1 / (WARP1_LAM_CELLS * step), fw2 = 1 / (WARP2_LAM_CELLS * step), wA1 = WARP1 * step, wA2 = WARP2 * step, ft = TYPE_FEATHER * step;
   const reliefU = RELIEF_M / inp.unitM;
   /** 一点的初始场（细级与粗级共用）：类型基面按域扭曲采样＋4 抽头帐篷羽化（水域不扭不羽＝基准面逐位、
       雕痕不扭＝落在用户画的地方）＋雕痕＋起伏，写入 dstB/dstH[i]。山地度两路取大：类型路＝基面高程
@@ -713,6 +716,9 @@ function coarseGeom(cols: number, rows: number, step: number, rstep: number): { 
   const cstep = rstep * COARSE_K, CC = Math.ceil(cols * step / cstep - 1e-9), CR = Math.ceil(rows * step / cstep - 1e-9);
   return CC < COARSE_MIN || CR < COARSE_MIN ? null : { cstep, CC, CR };
 }
+/** 格边的公里数（经向与纬向每度公里的几何平均）：粗级的物理扩散与涂改的磨平按它折算，erodeInput 挂不挂地貌增量与粗级用不用参照面同读这一个。
+    起伏的防混叠门另按纬向格边（step × kmy），它的取样坐标就是纬向公里；两种别并，并了球面图的场跟着变 */
+function edgeKm(stepDeg: number, kmx: number, kmy: number): number { return stepDeg * Math.sqrt(kmx * kmy); }
 /** 粗级扩散里涂改那一份被参照面抵掉的比例 λ（σ² = 轮数 × 系数 × 格边² / 2，涂改只被磨到 COARSE_CARVE_SIG_KM）：粗格边 ≤ 约 3.33 km 时 ≤ 0＝不抵 */
 function carveLam(cKm: number): number { return 1 - 2 * COARSE_CARVE_SIG_KM * COARSE_CARVE_SIG_KM / (COARSE_ITERS * cKm * cKm * COARSE_DIFF); }
 
@@ -752,7 +758,7 @@ function carveOf(inp: ErodeInput, S: ReturnType<typeof erodeSetup>): CoarseCarve
     }
   }
   h0.set(hc);
-  const cKm = cstep * Math.sqrt(kmx * kmy), dPhys = 4 * COARSE_D_KM2 / (cKm * cKm);
+  const cKm = edgeKm(cstep, kmx, kmy), dPhys = 4 * COARSE_D_KM2 / (cKm * cKm);
   let dcell: Float64Array | null = null;
   if (dPhys > COARSE_DIFF && tc.includes(1)) {
     dcell = new Float64Array(nc);
@@ -873,7 +879,7 @@ export function erodeField(inp: ErodeInput): ElevField {
      把基座里的细噪声磨掉三成＝「雕形回糊」病根之二）；键＝max(系数, 坡度键)（见 DETAIL_SLOPE_K 注），
      平原近零、水域恒 0。在钳制之前＝地板天花之约不破。 */
   if (DETAIL_AMP > 0) {
-    const dF = 1 / (3 * rstepB), dx2 = (seed % 83) * 1.7 + 9.1, dy2 = (seed % 79) * 1.13 + 27.4;
+    const dF = 1 / (DETAIL_LAM_CELLS * rstepB), dx2 = (seed % 83) * 1.7 + 9.1, dy2 = (seed % 79) * 1.13 + 27.4;
     const fD = rowFbm();   // 本段自己的行滑窗（按行扫描）
     h2.set(h);   // 坡度读快照（h 正被逐格改写）
     for (let r = 0; r < FR; r++) {

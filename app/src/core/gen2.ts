@@ -21,6 +21,8 @@ export function landFrac(style: Gen2Style, t: number): number {
 export const MACRO_CAP = 16384;
 /** 随机种子的值域：v2 没有 v1 那样的相位周期，取用户好认的六位数以内 */
 export const GEN2_SEED_MAX = 999999;
+/** 板块骨架里按宏观格边取的三个量（格边的倍数）：构造带的宽度下限 · 射线走廊的半宽（0.6 格）的平方 · 中轴判据里相邻两格的最近对岸点至少相隔几格 */
+const BELT_MIN = 2, CORRIDOR_W2 = 0.36, MID_GAP = 3;
 
 export interface Gen2Params { bb: BBox; sphere: boolean; kmd: number; seed: number; style: Gen2Style; land: number; mtn: number; isl: number; unitM: number }
 export function gen2Params(m: Meta): Gen2Params {
@@ -88,6 +90,8 @@ function fbm3(px: number, py: number, pz: number, lamKm: number, oct: number, se
 }
 /** 海岸噪声逐倍频幅度比：0.6 ≈ Hurst 0.75，岸线分维约 1.25；0.5（fbm3）的岸线分维趋于 1＝光滑弧 */
 const COAST_G = 0.66, COAST_OCT = 9;
+/** 海岸噪声一个倍频要几格才算解得开（每波长的格数）：宏观格取到 COAST_RES_MACRO 为止，更细的由网格接着取到 COAST_RES_CELLS */
+const COAST_RES_MACRO = 3.5, COAST_RES_CELLS = 2.5;
 /** 海岸带（km，按图幅缩放）：陆侧爬升距离 · 海侧下降距离 · 噪声强的带宽；CO_AMP 是噪声幅度 */
 const CO_LIN = 450, CO_LOUT = 300, CO_ZONE = 700, CO_AMP = 6, CO_WARP = 0.35, CO_HW = 300, CO_LAM = 1600, CO_HWK = 0.2;
 /** 近岸岛带（km，按图幅缩放）：离岸中心距 · 半宽 · 噪声波长；CO_ISL 是「近岸岛多少」拉满时的幅度、ISL_T 起岛门槛 */
@@ -325,7 +329,7 @@ function buildScene(p: Gen2Params, ks: number, G: MacroGeom): Scene {
   const act = new Float64Array(n);
   for (let i = 0; i < n; i++) act[i] = Math.max(dAnd[i] < Infinity ? 1 - sstep((dAnd[i] - 150) / 450) : 0, dBA[i] < Infinity ? 0.7 * (1 - sstep((dBA[i] - 250) / 300)) : 0);
   const act0 = act.slice();   // 只含板块边界：热点链与构造性海岸随后会往 act 里加，挑构造性海岸的方向只能读这一份
-  const W = (km: number): number => Math.max(km, 2 * cell);
+  const W = (km: number): number => Math.max(km, BELT_MIN * cell);
   const Dand = 160, Wand = W(120), Wcol = W(260), Darc = 150, Warc = W(70), Wtr = W(90), Wsh = W(80);
   /* 陆核总面积≈目标陆地面积（群岛取其四成五，其余归岛弧与热点）：陆壳远多于目标时分位阈值会切进陆核内部，在陆核之间的低处漏出内海 */
   const cMax = isl ? 0.3 : 1;
@@ -475,7 +479,7 @@ function buildScene(p: Gen2Params, ks: number, G: MacroGeom): Scene {
     const passive = (i: number): boolean => { const r = (i / cols) | 0, q = i - r * cols; return r > 0 && q > 0 && r < rows - 1 && q < cols - 1 && plates[lab[i]].cont && act0[i] <= 0.05 && dCoast[i] >= 150 * ks; };
     /** 射线走廊：形心 C 沿切向 e 前方、离射线半格以内的格，按离 C 的远近排 */
     const corridor = (C: Pt, N: Pt, e: Pt): number[] => {
-      const cor: [number, number][] = [], w2 = 0.36 * cell * cell;
+      const cor: [number, number][] = [], w2 = CORRIDOR_W2 * cell * cell;
       for (let i = 0; i < n; i++) {
         const v = tang(sub(P[i], C), N), s = dot(v, e);
         if (s <= 0) continue;
@@ -564,7 +568,7 @@ function buildScene(p: Gen2Params, ks: number, G: MacroGeom): Scene {
   for (let i = 0; i < n; i++) { const L = c[i] >= th0; dIn[i] = L ? Infinity : 0; dOut[i] = L ? 0 : Infinity; pIn[i] = pOut[i] = i; }
   distField(dIn, pIn, lab0, G); distField(dOut, pOut, lab0, G);
   for (let r = 0; r < rows; r++) for (let q = 0; q < cols; q++) {   // 中轴：相邻两格的最近对岸点相隔 3 格以上且远过到岸距离的 1.4 倍（岸线小凸起伸出的假分支不算）
-    const i = r * cols + q, L = c[i] >= th0, pay = L ? pIn : pOut, di = L ? dIn[i] : dOut[i], far = Math.max(3 * cell, 1.4 * di), far2 = far * far;
+    const i = r * cols + q, L = c[i] >= th0, pay = L ? pIn : pOut, di = L ? dIn[i] : dOut[i], far = Math.max(MID_GAP * cell, 1.4 * di), far2 = far * far;
     mid[i] = Infinity;
     for (let k = 0; k < 4; k++) {
       const nr = r + D4R[k], nq = q + D4C[k]; if (nr < 0 || nq < 0 || nr >= rows || nq >= cols) continue;
@@ -636,7 +640,7 @@ export function buildMacro(p: Gen2Params): Macro {
   const shelfW = new Float64Array(n), c = new Float64Array(n), U = new Float64Array(n), K = new Float64Array(n), plat = new Float64Array(n), bowl = new Float64Array(n), camp = new Float64Array(n), cwarp = new Float64Array(3 * n);
   const coastLam = (isl ? 500 : CO_LAM) * ks;
   let coastK = 0;
-  while (coastK < COAST_OCT && coastLam / (1 << coastK) >= 3.5 * cell) coastK++;   // 宏观格只取解得开的倍频（每波长 ≥3.5 格），更细的留给网格分辨率
+  while (coastK < COAST_OCT && coastLam / (1 << coastK) >= COAST_RES_MACRO * cell) coastK++;   // 宏观格只取解得开的倍频（每波长 ≥3.5 格），更细的留给网格分辨率
   for (let r = 0; r < rows; r++) for (let q = 0; q < cols; q++) {
     const i = r * cols + q, P = Pts[i], W = sc.warpKm, wl = W * 3;
     const Q = { x: P.x + W * fbm3(P.x, P.y, P.z, wl, 3, sd + 1), y: P.y + W * fbm3(P.x, P.y, P.z, wl, 3, sd + 2), z: P.z + (p.sphere ? W * fbm3(P.x, P.y, P.z, wl, 3, sd + 3) : 0) };
@@ -1022,6 +1026,8 @@ const COMP: string[] = LANDFORM_ORDER.flatMap(lf => ECOS.map(e => e === "none" ?
 const WATER_CLS = LF_IDX.water * ECOS.length, SALT_CLS = LF_IDX.plain * ECOS.length + 5;
 /** 地类判定里与高程无关的逐格判据（位，buildFine 定）：宏观与中尺度两次判定共用，高程与起伏各取各的 */
 const CF_COAST = 1, CF_SALT = 2, CF_MARSH = 4, CF_DESERT = 8, CF_GRASS = 16, CF_FOREST = 32;
+/** 沿海判据：格心离海不超过这么多公里 */
+const COAST_NEAR_KM = 15;
 /** 林线（米）：森林只长在它以下 */
 export const treeOf = (p: Gen2Params, lat: number): number => { const al = lat < 0 ? -lat : lat; return p.sphere ? Math.max(0, 4000 - 70 * Math.max(0, al - 20)) : 2400; };
 /** 高山 / 山地 / 丘陵的判据（米）：只看高程与周围一个宏观格内的起伏；都不是＝null（平原或沿海，另看判据位）。战术图的母图快照按细地形重判地貌也用它 */
@@ -1276,7 +1282,7 @@ function buildFine(p: Gen2Params, M: Macro, g: FieldGeom): Gen2Fine {
   const Ms = M.s, Mh = M.h, Mr = M.relief, Mm = M.moist, Mw = M.wet, Ml = M.lake, Mf = M.shelf, Ma = M.camp;
   /* 海岸噪声接着宏观格往细里取，到每波长 ≥2.5 格为止；只在幅度够得着海岸的格上算（band＝细倍频幅度和） */
   let kf = M.coastK, fineSum = 0;
-  for (let a = 1, k = 0; k < COAST_OCT; k++, a *= COAST_G) if (k >= M.coastK && M.coastLam / (1 << k) >= 2.5 * step * p.kmd) { kf = k + 1; fineSum += a; }
+  for (let a = 1, k = 0; k < COAST_OCT; k++, a *= COAST_G) if (k >= M.coastK && M.coastLam / (1 << k) >= COAST_RES_CELLS * step * p.kmd) { kf = k + 1; fineSum += a; }
   fineSum /= COAST_NORM;
   const deep = new Uint8Array(n);
   const Md = M.mid, Mc = M.cwarp;
@@ -1405,7 +1411,7 @@ function buildFine(p: Gen2Params, M: Macro, g: FieldGeom): Gen2Fine {
         }
         if (outlet[i] >= 0) e = M.lakeS[outlet[i]];
         const mo = MO[i];
-        cf[i] = (dSea[i] <= 15 ? CF_COAST : 0) | (SA[i] >= 0.5 ? CF_SALT : 0) | (mo > 0.42 && WT[i] > WET_MARSH ? CF_MARSH : 0)
+        cf[i] = (dSea[i] <= COAST_NEAR_KM ? CF_COAST : 0) | (SA[i] >= 0.5 ? CF_SALT : 0) | (mo > 0.42 && WT[i] > WET_MARSH ? CF_MARSH : 0)
           | (mo < 0.14 && (!p.sphere || al < 55) ? CF_DESERT : 0) | (mo < 0.26 ? CF_GRASS : 0) | (mo > 0.48 ? CF_FOREST : 0);
         k = classOf(e, RL[i], cf[i], tree);
       }
