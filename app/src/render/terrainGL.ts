@@ -674,10 +674,15 @@ export async function createTerrainGL(canvas: HTMLCanvasElement): Promise<Terrai
     if (!(tex && grid === texFor && wsurf === texWS)) {
       if (tex) gl.deleteTexture(tex);
       const data = new Float32Array(grid.cols * grid.rows * 2);
-      for (let r = 0; r < grid.rows; r++) for (let c = 0; c < grid.cols; c++) {
-        const k = r * grid.cols + c, i = k * 2;
-        data[i] = wsurf[k];
-        data[i + 1] = compositeIndex(grid.cells[r][c]);
+      for (let r = 0; r < grid.rows; r++) {
+        const row = grid.cells[r];
+        let last = "", idx = compositeIndex(last);   // 一行里连着的同一个串只查一次表
+        for (let c = 0; c < grid.cols; c++) {
+          const k = r * grid.cols + c, i = k * 2, s = row[c];
+          if (s !== last) { last = s; idx = compositeIndex(s); }
+          data[i] = wsurf[k];
+          data[i + 1] = idx;
+        }
       }
       tex = gl.createTexture();
       gl.activeTexture(gl.TEXTURE0);

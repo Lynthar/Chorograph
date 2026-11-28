@@ -2,7 +2,9 @@
    夹具是 8×8 格、1°/格的纯平原图（基底处处 0.16，粗格上包络与模糊都不起作用），按需涂一片海或一个两格的湖 */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { buildGridCells, type Grid } from "../src/core/grid.ts";
+import { createHash } from "node:crypto";
+import { buildGridCells, gridGeom, type Grid } from "../src/core/grid.ts";
+import { blankTacticalWorld } from "../src/core/tactical.ts";
 import { baseElev, buildElevField, buildSurface, fieldPlusDelta, waterSurface, LAND_FLOOR, NO_WATER, SHORE_LAND } from "../src/core/elev.ts";
 import { erodeField, erodeInput, erodeKey } from "../src/core/erode.ts";
 import type { HeightOverride, Meta, TerrainOverride } from "../src/core/types.ts";
@@ -159,5 +161,44 @@ describe("涂低的地在增量合成与侵蚀里都不被抬回类型地板", (
     near(b.elev0[L], a.elev0[L] - 0.1);
     assert.strictEqual(b.elev0[at(gl, 6, 6)], a.elev0[at(gl, 6, 6)], "陆格基底不动");
     assert.notStrictEqual(erodeKey(a), erodeKey(b));
+  });
+});
+
+/* 战术图的细格上包络、模糊与海床坡都起作用：涂了山、丘陵、湖、海、沼泽与一格水塘之后，基面、水面与粗格场的位型钉在这里。
+   这几样是每张图的读数与侵蚀输入的来源——改 core/elev 里它们的写法（循环次序、边界怎么拆、哪些量留着不重算）而位型变了，
+   已有的图读数跟着变、场缓存全作废；真要改数值，这里的钉子与侵蚀的键一起换，并先想旧图 */
+describe("基面、水面与粗格场逐位钉着（战术图细格）", () => {
+  const TM: Meta = { ...blankTacticalWorld({ 名称: "钉", lon: 110, lat: 34, diaKm: 8, battleYear: 0 }, "2026-11-28").meta, relief: 0.7 };
+  const G0 = gridGeom(TM), cell = (c: number, r: number) => ({ lon: +(G0.bb.lonMin + (c + 0.5) * G0.step).toFixed(6), lat: +(G0.bb.latMin + (r + 0.5) * G0.step).toFixed(6), step: +G0.step.toFixed(7) });
+  const block = (c0: number, r0: number, c1: number, r1: number, t: string): TerrainOverride[] => {
+    const o: TerrainOverride[] = [];
+    for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) o.push({ ...cell(c, r), t });
+    return o;
+  };
+  const OV = [...block(30, 30, 55, 50, "mountain"), ...block(20, 25, 29, 60, "hill"), ...block(38, 36, 46, 42, "water"), ...block(0, 0, 7, 79, "water"), ...block(8, 10, 10, 30, "plain/marsh"),
+    ...block(8, 40, 9, 70, "coast"), ...block(65, 65, 65, 65, "water"), ...block(60, 8, 72, 14, "hill/forest"), ...block(41, 43, 41, 43, "hill")];   // 末一格丘陵只从上下挨着湖：湖面由它定
+  const HOV: HeightOverride[] = [{ ...cell(37, 39), dh: -0.2 }, { ...cell(47, 39), dh: -0.2 }, { ...cell(42, 35), dh: -0.2 }, { ...cell(70, 70), dh: -0.5 }, { ...cell(33, 33), dh: 0.3 }];
+  const h = (a: Float32Array): string => createHash("sha1").update(Buffer.from(a.buffer, a.byteOffset, a.byteLength)).digest("hex").slice(0, 12);
+  const pins = (m: Meta, ov: TerrainOverride[]): { g: Grid; p: string[] } => {
+    const g = buildGridCells(m, ov, 0), sf = buildSurface(m, HOV, g, 0);
+    return { g, p: [h(baseElev(m, g)), h(waterSurface(m, g)), h(buildElevField(m, [], g, 0)), h(sf.field), h(sf.wsurf)] };
+  };
+  it("海、图幅外是陆地、不带起伏、每度公里数另一份（同一批格类型，水格离岸的公里数不同）", () => {
+    assert.strictEqual(G0.cols, 200);
+    assert.deepStrictEqual(pins(TM, OV).p, ["c4e8632f0417", "8a004ec269a5", "9ed6dc84a42f", "4856fcc9d1a7", "038f43fcbe54"]);
+    assert.deepStrictEqual(pins({ ...TM, outside: "land" }, OV).p, ["f37e12387dd8", "65a573da19ac", "8641100df437", "6eb109437bd1", "96edfc629373"]);
+    assert.deepStrictEqual(pins({ ...TM, relief: 0 }, OV).p, ["c4e8632f0417", "8a004ec269a5", "c4e8632f0417", "631d1516f0da", "cb8c7e6eb3ff"]);
+    assert.deepStrictEqual(pins({ ...TM, kmPerDeg: 90 }, OV).p, ["2283c79d84f1", "8a004ec269a5", "1845c300004c", "588a76ec345c", "2df5a11628c5"]);
+  });
+  it("几份涂改轮着建网格：上一个网格留下的东西不串进下一个；类型高度与水域都没变的新网格拿到同一份基面", () => {
+    const A = OV, B = [...OV, ...block(60, 40, 70, 50, "plain/forest")], C = [...OV, ...block(47, 39, 47, 39, "water")];
+    /* 这一组只比四样：基面、水面、带涂改的粗格场与它的水面 */
+    const four = (ov: TerrainOverride[]): { g: Grid; p: string[] } => { const x = pins(TM, ov); return { g: x.g, p: [x.p[0], x.p[1], x.p[3], x.p[4]] }; };
+    const pa = ["c4e8632f0417", "8a004ec269a5", "4856fcc9d1a7", "038f43fcbe54"], pc = ["6d87d05bb144", "47e7b1ac330f", "08be86d0544b", "13b78927d598"];
+    const a = four(A), b = four(B);
+    assert.deepStrictEqual(a.p, pa);
+    assert.deepStrictEqual(b.p, pa, "多一片林：类型高度没变");
+    assert.strictEqual(baseElev(TM, b.g), baseElev(TM, a.g));
+    for (const [ov, want] of [[C, pc], [A, pa], [C, pc], [B, pa], [C, pc], [A, pa]] as const) assert.deepStrictEqual(four(ov).p, want);
   });
 });

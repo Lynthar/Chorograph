@@ -109,6 +109,7 @@ export function pickPeaks(t: PeakTable, f: ElevField, o: PickOpts): SpotHeight[]
 export function waterSpots(grid: Grid, wsurf: Float32Array, unitM: number, km: { kmx: number; kmy: number }, sepKm: number, minCells = 4): SpotHeight[] {
   const { cols, rows } = grid, n = cols * rows;
   const water = waterMask(grid);
+  if (!water.includes(1)) return [];   // 图上没有水：不必为它开三份整幅的数组
   const comp = new Int32Array(n).fill(-1), dist = new Int32Array(n).fill(-1), q = new Int32Array(n);
   const near = (i: number, fn: (j: number) => void): boolean => {   // 四邻回调；返回是否贴图幅边
     const c = i % cols, r = (i - c) / cols;

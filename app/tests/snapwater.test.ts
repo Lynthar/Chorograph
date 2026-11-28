@@ -3,8 +3,9 @@
    第 3–6 行、第 3–6 列是一片湖，水面 90 m。样点与格同网格，水域上的样点存水面 */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { buildGridCells, gridGeom, type Grid } from "../src/core/grid.ts";
-import { buildSurface, elevUnitM } from "../src/core/elev.ts";
+import { baseElev, buildSurface, elevUnitM } from "../src/core/elev.ts";
 import { packSnap, snapField, snapFillBase, snapOk } from "../src/core/snap.ts";
 import type { Meta, TerrainOverride, TerrainSnap } from "../src/core/types.ts";
 
@@ -61,6 +62,27 @@ describe("母图快照第三版：把水涂成陆", () => {
     const ov = block(3, 4, 3, 6, "plain"), w0 = surf(s3), w1 = surf(s3, ov), f3 = field(s3, ov);
     for (let r = 3; r <= 6; r++) for (let c = 5; c <= 6; c++) assert.strictEqual(w1[at(c, r)], w0[at(c, r)], `(${c},${r}) 的湖面变了`);
     for (let r = 3; r <= 6; r++) for (let c = 3; c <= 4; c++) assert.ok(f3[at(c, r)] * U >= 92 - 1e-3, `(${c},${r}) ${(f3[at(c, r)] * U).toFixed(1)} m`);
+  });
+  it("带海带湖的图上几种涂法：基面、粗格场与水面逐位钉着（两版的读法都在线上）", () => {
+    const h = (a: Float32Array): string => createHash("sha1").update(Buffer.from(a.buffer, a.byteOffset, a.byteLength)).digest("hex").slice(0, 12);
+    const OVS: TerrainOverride[][] = [block(8, 11, 6, 12, "mountain"), block(12, 15, 8, 12, "hill"), [...block(4, 5, 4, 6, "plain"), ...block(7, 9, 2, 8, "mountain")], [...block(3, 6, 3, 6, "hill"), ...block(12, 19, 0, 19, "plain")]];
+    const pin = (s: TerrainSnap, ov: TerrainOverride[]): string => { const g = gridOf(s, ov), sf = buildSurface(M, [], g, 0); return [h(baseElev(M, g)), h(sf.field), h(sf.wsurf)].join(" "); };
+    assert.deepStrictEqual(OVS.map(ov => pin(s2, ov)), ["84d794f10530 91ca8d32084c 766f1910e73c", "8ae2d1ee1499 55703b91307e 766f1910e73c", "dacb1ff42950 c6b4e9706565 38b181154087", "9d2e1433a371 82c4db1eb3dc 75a417a7fc32"]);
+    assert.deepStrictEqual(OVS.map(ov => pin(s3, ov)), ["84d794f10530 91ca8d32084c 766f1910e73c", "ed9268b58b3d 3e64d6230052 766f1910e73c", "dacb1ff42950 0826f722c019 6c2ebe8d02df", "9d2e1433a371 2480e3331293 75a417a7fc32"]);
+  });
+  it("湖岸一圈在快照里是山地：换地貌格的合成基面用它自己那份水面（岸当平原算出来的），不是主基面的", () => {
+    const h = (a: Float32Array): string => createHash("sha1").update(Buffer.from(a.buffer, a.byteOffset, a.byteLength)).digest("hex").slice(0, 12);
+    const ring = (c: number, r: number): boolean => c >= 1 && c <= 8 && r >= 1 && r <= 8 && !lake(c, r);
+    const cls2 = new Uint16Array(N * N), hm2 = new Float32Array(N * N);
+    for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) {
+      const i = at(c, r);
+      if (c >= 12) { cls2[i] = 1; hm2[i] = 0; } else if (lake(c, r)) { cls2[i] = 2; hm2[i] = 900; } else if (ring(c, r)) { cls2[i] = 3; hm2[i] = 1200 + 40 * ((c + r) % 3); } else hm2[i] = 160 - 10 * c;
+    }
+    const hi = packSnap(BB, G.step, N, N, ["plain", "water", "water", "mountain"], 1, cls2, G.step, N, N, hm2);
+    const OVS: TerrainOverride[][] = [block(7, 8, 2, 7, "hill"), block(5, 6, 3, 6, "hill"), [...block(1, 2, 3, 6, "plain"), ...block(3, 4, 3, 4, "mountain")]];
+    const pin = (v: 2 | 3, ov: TerrainOverride[]): string => { const g = gridOf({ ...hi, v }, ov), sf = buildSurface(M, [], g, 0); return [h(baseElev(M, g)), h(sf.field), h(sf.wsurf)].join(" "); };
+    assert.deepStrictEqual(OVS.map(ov => pin(2, ov)), ["35fb4083ee19 e0ddcb0a4529 285fc48d1961", "11c6bdd20b84 8f0e4ba3b458 5cca5ab476e6", "4b1cd7ba7ebe 8751ee9b922d 9543c12b09d6"]);
+    assert.deepStrictEqual(OVS.map(ov => pin(3, ov)), ["35fb4083ee19 e0ddcb0a4529 285fc48d1961", "11c6bdd20b84 2753e1520913 14f52fd422c9", "4b1cd7ba7ebe 70256c66cda9 9543c12b09d6"]);
   });
   it("陆上换地貌与第二版逐位相同", () => {
     const ov = block(7, 10, 9, 13, "hill"), f3 = field(s3, ov), f2 = field(s2, ov);

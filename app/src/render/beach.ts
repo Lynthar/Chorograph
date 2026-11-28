@@ -1,7 +1,7 @@
 /* 滩带的离水场：每格「还在带内多少格」与那片水的水面。两个地形渲染器同读（GL 传成纹理、CPU 直接取），
    只战术图用——格子不环绕。带宽上限：海（水面恰为 0）FX.beachW 格、内陆湖 FX.beachLakeW 格，
    再不超过水体里离陆地最远的那格到陆地的格数——小水塘只有一圈淡边。 */
-import { waterMask } from "../core/elev.ts";
+import { sameBits, waterMask } from "../core/elev.ts";
 import type { Grid } from "../core/grid.ts";
 import { FX } from "./material.ts";
 
@@ -70,6 +70,8 @@ function build(kind: Uint8Array, cols: number, rows: number): BandGeom {
 /* 上一份离水几何：水陆种类逐格没变（只涂了陆地、或湖面只是升降）就沿用，不重算 */
 let last: { kind: Uint8Array; cols: number; geom: BandGeom } | null = null;
 const fieldMemo = new WeakMap<Float32Array, { grid: Grid; data: Float32Array }>();
+/* 上一份滩带场与它的两样输入：水域掩码还是那个数组、水面逐位没变（地貌笔只涂了陆地，每个 move 换一个 Grid）就交出同一份 */
+let lastField: { water: Uint8Array; cols: number; wsurf: Float32Array; data: Float32Array } | null = null;
 /**
  * 滩带场：每格两项——[还在带内多少格（≤0＝带外）, 那片水的水面]。
  * @param grid 类型网格
@@ -79,7 +81,9 @@ const fieldMemo = new WeakMap<Float32Array, { grid: Grid; data: Float32Array }>(
 export function bandField(grid: Grid, wsurf: Float32Array): Float32Array {
   const hit = fieldMemo.get(wsurf);
   if (hit && hit.grid === grid) return hit.data;
-  const water = waterMask(grid), n = water.length, kind = new Uint8Array(n);
+  const water = waterMask(grid), n = water.length, lf = lastField;
+  if (lf && lf.water === water && lf.cols === grid.cols && sameBits(lf.wsurf, wsurf)) { fieldMemo.set(wsurf, { grid, data: lf.data }); return lf.data; }
+  const kind = new Uint8Array(n);
   for (let i = 0; i < n; i++) kind[i] = water[i] ? (wsurf[i] === 0 ? SEA : 1) : LAND;
   const same = last && last.cols === grid.cols && last.kind.length === n && last.kind.every((v, i) => v === kind[i]);
   const geom = same ? last!.geom : build(kind, grid.cols, grid.rows);
@@ -87,6 +91,7 @@ export function bandField(grid: Grid, wsurf: Float32Array): Float32Array {
   const { m, src } = geom, data = new Float32Array(n * 2);
   for (let i = 0; i < n; i++) { data[i * 2] = m[i]; data[i * 2 + 1] = src[i] >= 0 ? wsurf[src[i]] : 0; }
   fieldMemo.set(wsurf, { grid, data });
+  lastField = { water, cols: grid.cols, wsurf, data };
   return data;
 }
 

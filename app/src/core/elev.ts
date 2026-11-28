@@ -67,14 +67,31 @@ export function shrinkField(f: ElevField, k: number): ElevField {
     水域格天花=max(WATER_CEIL, 本次粗格场该格值)——涂水后残留的陆高须压进水面，否则新画的
     水面上浮着旧地形的干斑；取粗格场而非类型表，内陆湖才不会在等待窗里被按回海平面。 */
 export function fieldPlusDelta<F extends ElevField>(fine: F, base: Float32Array, now: Float32Array, geom: FieldGeom, cells?: string[][], free?: Uint8Array | null, drop?: Float32Array | null, sf?: Surface | null): F {
-  const d = deltaOf(base, now, geom, drop);
+  const d = deltaOf(base, now, geom, drop, { cells, free, sf });
   return d ? applyDelta(fine, d, now, geom, cells, free, sf) : fine;
 }
 /** 粗格增量 now − base 与它的变化范围（粗格闭区间）；两份逐位相同且没有 drop 格＝null。
     drop＝细场在这些粗格上的细节作废多少（0..1，dropWeights 给）：取 1 的地方不叠增量、改取 now 的双线性，之间按权重混 */
-export interface CoarseDelta { diff: Float32Array; c0: number; r0: number; c1: number; r1: number; drop?: Float32Array | null }
-export function deltaOf(base: Float32Array, now: Float32Array, geom: FieldGeom, drop?: Float32Array | null): CoarseDelta | null {
-  const { cols, rows } = geom;
+export interface CoarseDelta { diff: Float32Array; c0: number; r0: number; c1: number; r1: number; drop?: Float32Array | null;
+  /** deltaOf 带 aux 时才有：这一份的粗格输入与它对上一份的变化范围（applyDelta 内部用） */
+  tag?: DeltaTag }
+/** applyDelta 除增量之外还要读的粗格输入（同它的 cells / free / sf 三个参数） */
+export interface DeltaAux { cells?: string[][]; free?: Uint8Array | null; sf?: Surface | null }
+/** 一次 deltaOf 的粗格输入。id＝这一份的记号；since＝对同一个 base 的上一份，哪个粗格范围里有输入变了（闭区间，c1 < c0＝一格没变） */
+interface DeltaTag { id: object; since: { id: object; c0: number; r0: number; c1: number; r1: number } | null;
+  now: Float32Array; drop: Float32Array | null; cells: string[][] | null; free: Uint8Array | null; low: Float32Array | null; wsurf: Float32Array | null;
+  cols: number; rows: number; d: CoarseDelta | null }
+/* 只留最近一份（连同它的 base）：按 base 各留一份的话，撤销用的那几份旧工作档各拖着一代粗格输入不放 */
+let deltaLast: { base: Float32Array; tag: DeltaTag } | null = null;
+/**
+ * @param aux 给了就按 base 记住这一份输入：下一次同一个 base 再来，逐格比出哪片变了（CoarseDelta.tag），applyDelta 只重算那片；
+ *   输入全是同一批数组时直接交出上一份结果。同一次重建里给工作档、精修与各块合成时传同一组数组，各自的上一份才接得上
+ */
+export function deltaOf(base: Float32Array, now: Float32Array, geom: FieldGeom, drop?: Float32Array | null, aux?: DeltaAux): CoarseDelta | null {
+  const { cols, rows } = geom, sf = aux ? aux.sf : null;
+  const tag: DeltaTag | null = aux ? { id: {}, since: null, now, drop: drop || null, cells: aux.cells || null, free: aux.free || null, low: sf ? sf.low : null, wsurf: sf ? sf.wsurf : null, cols, rows, d: null } : null;
+  const last = tag && deltaLast && deltaLast.base === base ? deltaLast.tag : undefined, cmp = !!last && last.cols === cols && last.rows === rows && last.free === tag!.free;
+  if (cmp && last!.now === now && last!.drop === tag!.drop && last!.cells === tag!.cells && last!.low === tag!.low && last!.wsurf === tag!.wsurf) return last!.d;
   let c0 = cols, c1 = -1, r0 = rows, r1 = -1;
   for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
     if (now[r * cols + c] !== base[r * cols + c] || (drop && drop[r * cols + c])) {
@@ -82,10 +99,41 @@ export function deltaOf(base: Float32Array, now: Float32Array, geom: FieldGeom, 
       if (r < r0) r0 = r; if (r > r1) r1 = r;
     }
   }
+  if (tag) {
+    if (cmp) tag.since = { id: last!.id, ...changedBox(last!, tag) };
+    deltaLast = { base, tag };
+  }
   if (c1 < 0) return null;
   const diff = new Float32Array(rows * cols);
   for (let i = 0; i < rows * cols; i++) diff[i] = now[i] - base[i];
-  return { diff, c0, r0, c1, r1, drop: drop || null };
+  const d: CoarseDelta = { diff, c0, r0, c1, r1, drop: drop || null };
+  if (tag) { d.tag = tag; tag.d = d; }
+  return d;
+}
+/** 两份粗格输入逐格比，变了的格的包围盒。浮点数组按位型比；一边没有的（drop、low）当全 0；格类型按串比 */
+function changedBox(a: DeltaTag, b: DeltaTag): { c0: number; r0: number; c1: number; r1: number } {
+  const { cols, rows } = b, n = cols * rows, box = Int32Array.of(cols, rows, -1, -1);   // c0, r0, c1, r1
+  const all = (): void => { box[0] = 0; box[1] = 0; box[2] = cols - 1; box[3] = rows - 1; };
+  boxBits(a.now, b.now, n, cols, box);
+  for (const [x, y] of [[a.drop, b.drop], [a.low, b.low]]) {
+    if (x && y) boxBits(x, y, n, cols, box);
+    else if (x || y) { const z = (x || y)!; for (let i = 0; i < n; i++) if (z[i] !== 0) boxAdd(box, i, cols); }
+  }
+  if (a.wsurf && b.wsurf) boxBits(a.wsurf, b.wsurf, n, cols, box); else if (a.wsurf !== b.wsurf) all();
+  if (a.cells !== b.cells) {
+    if (!a.cells || !b.cells) all();
+    else for (let r = 0; r < rows; r++) { const ra = a.cells[r], rb = b.cells[r]; if (ra !== rb) for (let c = 0; c < cols; c++) if (ra[c] !== rb[c]) boxAdd(box, r * cols + c, cols); }
+  }
+  return { c0: box[0], r0: box[1], c1: box[2], r1: box[3] };
+}
+function boxAdd(box: Int32Array, i: number, cols: number): void {
+  const r = (i / cols) | 0, c = i - r * cols;
+  if (c < box[0]) box[0] = c; if (r < box[1]) box[1] = r; if (c > box[2]) box[2] = c; if (r > box[3]) box[3] = r;
+}
+function boxBits(x: Float32Array, y: Float32Array, n: number, cols: number, box: Int32Array): void {
+  if (x === y) return;
+  const u = new Uint32Array(x.buffer, x.byteOffset, n), v = new Uint32Array(y.buffer, y.byteOffset, n);
+  for (let i = 0; i < n; i++) if (u[i] !== v[i]) boxAdd(box, i, cols);
 }
 /** 地貌轴不同的格的作废权重（a、b 是同几何的两份类型格；一格都没有＝null）：不同的格连同周围 core 格取 1，再往外 fade 格线性降到 0（按方窗距离）。
     only＝只在这些格里找不同（外扩不受它限）。渐降是因为侵蚀过的地面整体比粗格场低几米，一格之内切换会留一道坎，晕渲把它画成细线 */
@@ -138,7 +186,8 @@ export function dropWeights(meta: Meta | undefined, from: Grid, to: Grid, only: 
 }
 /** 把一份粗格增量羽化进细场 fine（语义见 fieldPlusDelta；free＝不钳陆地地板的粗格，即画的盆地 Grid.meso.basin，盆底可低于类型地板与海面）。fine 可以只是图幅的一块（分块精修），原点须落在细格网上；
     补丁窗碰不到这块＝返回 fine 本身（引用不变）。
-    sf＝now 所出的那份 Surface：涂改合计为负的粗格上陆地地板随涂改下移，改以该格水面的判据线为底（不传＝地板不动，被涂低的地停在类型地板上） */
+    sf＝now 所出的那份 Surface：涂改合计为负的粗格上陆地地板随涂改下移，改以该格水面的判据线为底（不传＝地板不动，被涂低的地停在类型地板上）。
+    d 带着 deltaOf 的 aux 时，这一回的结果按 fine.data 记着、下一回只重算变了的那片：fine.data 与返回的数组都不许原地改，改了下一回照抄的就是错的 */
 export function applyDelta<F extends ElevField>(fine: F, d: CoarseDelta, now: Float32Array, geom: FieldGeom, cells?: string[][], free?: Uint8Array | null, sf?: Surface | null): F {
   const { cols, rows } = geom, { diff, c0, r0, c1, r1, drop } = d, low = sf ? sf.low : null;
   /* 补丁窗＝变化粗格 [c0..c1]×[r0..r1] 的双线性支撑域折到细格（k=粗细步长比），外留 1 格余量；
@@ -148,31 +197,60 @@ export function applyDelta<F extends ElevField>(fine: F, d: CoarseDelta, now: Fl
   const fc0 = Math.max(0, Math.floor(k * (c0 - 0.5) - 0.5) - 1 - oc), fc1 = Math.min(fine.cols - 1, Math.ceil(k * (c1 + 1.5) - 0.5) + 1 - oc);
   const fr0 = Math.max(0, Math.floor(k * (r0 - 0.5) - 0.5) - 1 - or), fr1 = Math.min(fine.rows - 1, Math.ceil(k * (r1 + 1.5) - 0.5) + 1 - or);
   if (fc1 < fc0 || fr1 < fr0) return fine;
-  const data = fine.data.slice();
-  for (let r = fr0; r <= fr1; r++) {
-    const lat = fine.bb.latMin + (r + 0.5) * fine.step;
-    const pr = cells ? Math.max(0, Math.min(rows - 1, Math.floor((lat - geom.bb.latMin) / geom.step))) : 0;
-    for (let c = fc0; c <= fc1; c++) {
-      const i = r * fine.cols + c;
-      const lon = fine.bb.lonMin + (c + 0.5) * fine.step;
-      let v = fine.data[i] + elevBilinear(diff, geom, lon, lat);
-      if (drop) { const m = elevBilinear(drop, geom, lon, lat); if (m > 0) v += (elevBilinear(now, geom, lon, lat) - v) * m; }
-      if (cells) {
-        const pc = Math.max(0, Math.min(cols - 1, Math.floor((lon - geom.bb.lonMin) / geom.step)));
-        const p = terrainProps(cells[pr][pc]);
-        /* 水域天花取**本次粗格场**的该格值（＝所属水体的水面下切后的床面），不取类型表：
-           类型表只有一个 −0.35，拿它当天花会把内陆湖在等待窗里按回海平面、侵蚀落地又弹回来。 */
-        const k = pr * cols + pc, lo = low ? low[k] : 0;
-        v = p.lf === "water" ? Math.min(v, Math.max(WATER_CEIL, now[k]))
-          : free && free[k] ? v
-          : lo < 0 ? Math.max(v, Math.min(Math.min(LAND_FLOOR, p.elev) + lo, fine.data[i]), sf!.wsurf[k] + SHORE_LAND)
-          : Math.max(v, Math.min(Math.min(LAND_FLOOR, p.elev), fine.data[i]));
+  /* 细格闭区间 [ra..rb]×[ca..cb] 上的合成：只读 fine.data，写 data */
+  const run = (data: Float32Array, ra: number, rb: number, ca: number, cb: number): void => {
+    for (let r = ra; r <= rb; r++) {
+      const lat = fine.bb.latMin + (r + 0.5) * fine.step;
+      const pr = cells ? Math.max(0, Math.min(rows - 1, Math.floor((lat - geom.bb.latMin) / geom.step))) : 0;
+      for (let c = ca; c <= cb; c++) {
+        const i = r * fine.cols + c;
+        const lon = fine.bb.lonMin + (c + 0.5) * fine.step;
+        let v = fine.data[i] + elevBilinear(diff, geom, lon, lat);
+        if (drop) { const m = elevBilinear(drop, geom, lon, lat); if (m > 0) v += (elevBilinear(now, geom, lon, lat) - v) * m; }
+        if (cells) {
+          const pc = Math.max(0, Math.min(cols - 1, Math.floor((lon - geom.bb.lonMin) / geom.step)));
+          const p = terrainProps(cells[pr][pc]);
+          /* 水域天花取**本次粗格场**的该格值（＝所属水体的水面下切后的床面），不取类型表：
+             类型表只有一个 −0.35，拿它当天花会把内陆湖在等待窗里按回海平面、侵蚀落地又弹回来。 */
+          const k = pr * cols + pc, lo = low ? low[k] : 0;
+          v = p.lf === "water" ? Math.min(v, Math.max(WATER_CEIL, now[k]))
+            : free && free[k] ? v
+            : lo < 0 ? Math.max(v, Math.min(Math.min(LAND_FLOOR, p.elev) + lo, fine.data[i]), sf!.wsurf[k] + SHORE_LAND)
+            : Math.max(v, Math.min(Math.min(LAND_FLOOR, p.elev), fine.data[i]));
+        }
+        data[i] = v;
       }
-      data[i] = v;
     }
-  }
+  };
+  /* 上一回对这份细场合成的结果还在、这一份粗格输入又接着上一份：没变的地方照抄，只动三处——旧窗里新窗外的还原成细场原值，
+     新窗里旧窗外的补算，输入变了的那片重算。一格的结果只由它四周的粗格输入与它在不在窗里定 */
+  const t = d.tag && d.tag.now === now && d.tag.cells === (cells || null) && d.tag.free === (free || null) && d.tag.low === low && d.tag.wsurf === (sf ? sf.wsurf : null) ? d.tag : null;
+  const gk = [fine.cols, fine.rows, fine.step, fine.bb.lonMin, fine.bb.latMin, cols, rows, geom.step, geom.bb.lonMin, geom.bb.latMin].join();
+  const s = t ? t.since : null, e = t ? patchLast.get(fine.data) : undefined, prev = e && e.gk === gk ? e.out.deref() : undefined;
+  let data: Float32Array;
+  if (e && prev && e.id === t!.id) data = prev;   // 同一份输入又来一次
+  else if (s && e && prev && e.id === s.id) {
+    const same = e.fc0 === fc0 && e.fc1 === fc1 && e.fr0 === fr0 && e.fr1 === fr1;
+    if (same && s.c1 < s.c0) data = prev;
+    else {
+      data = prev.slice();
+      if (!same) {
+        for (let r = e.fr0; r <= e.fr1; r++) for (let c = e.fc0; c <= e.fc1; c++) if (r < fr0 || r > fr1 || c < fc0 || c > fc1) data[r * fine.cols + c] = fine.data[r * fine.cols + c];
+        run(data, fr0, Math.min(fr1, e.fr0 - 1), fc0, fc1);
+        run(data, Math.max(fr0, e.fr1 + 1), fr1, fc0, fc1);
+        run(data, Math.max(fr0, e.fr0), Math.min(fr1, e.fr1), fc0, Math.min(fc1, e.fc0 - 1));
+        run(data, Math.max(fr0, e.fr0), Math.min(fr1, e.fr1), Math.max(fc0, e.fc1 + 1), fc1);
+      }
+      if (s.c1 >= s.c0) run(data, Math.max(fr0, Math.floor(k * (s.r0 - 0.5) - 0.5) - 1 - or), Math.min(fr1, Math.ceil(k * (s.r1 + 1.5) - 0.5) + 1 - or),
+        Math.max(fc0, Math.floor(k * (s.c0 - 0.5) - 0.5) - 1 - oc), Math.min(fc1, Math.ceil(k * (s.c1 + 1.5) - 0.5) + 1 - oc));
+    }
+  } else { data = fine.data.slice(); run(data, fr0, fr1, fc0, fc1); }
+  if (t) patchLast.set(fine.data, { id: t.id, gk, fc0, fc1, fr0, fr1, out: new WeakRef(data) });
   return { ...fine, data };
 }
+/** applyDelta 上一回的结果，按细场的数组记：id＝那一回用的粗格输入的记号，gk＝两份几何，fc0..fr1＝那一回的补丁窗。
+    结果只弱引用着——它在屏上就一直在；留着强引用，换下来的旧工作档每份都多拖一张整幅的合成场 */
+const patchLast = new WeakMap<Float32Array, { id: object; gk: string; fc0: number; fc1: number; fr0: number; fr1: number; out: WeakRef<Float32Array> }>();
 
 /** 默认高程标定：1 抽象单位 = 2000 米（雪线 0.82≈1640m、示意山 0.9≈1800m 的合理观感） */
 export function elevUnitM(meta: Meta | undefined): number {
@@ -414,43 +492,50 @@ function genHField(m: Meta, grid: FieldGeom): Float32Array {
   genHMemo = { key, h };
   return h;
 }
-/** 8 邻倒角下包络（前向 + 后向两趟即收敛）：b[i] = min(b[i], b[j] + 代价)，代价按轴向距离给 */
+/** 8 邻倒角下包络（前向 + 后向两趟即收敛）：b[i] = min(b[i], b[j] + 代价)，代价按轴向距离给。
+    邻格的值留在局部变量里少读内存（出界的记 Infinity）；刚写下的那一格要取 fround——下一格读到的是存进数组之后的单精度值。 */
 function chamferMin(b: Float32Array, cols: number, rows: number, cx: number, cy: number, cd: number): void {
-  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
-    const i = r * cols + c; let v = b[i];
-    if (c > 0) v = Math.min(v, b[i - 1] + cx);
-    if (r > 0) { v = Math.min(v, b[i - cols] + cy); if (c > 0) v = Math.min(v, b[i - cols - 1] + cd); if (c < cols - 1) v = Math.min(v, b[i - cols + 1] + cd); }
-    b[i] = v;
+  const L = cols - 1, fr = Math.fround;
+  for (let r = 0; r < rows; r++) {
+    const o = r * cols, u0 = o - cols;
+    let ul = Infinity, u = r > 0 ? b[u0] : Infinity, ur = r > 0 && L > 0 ? b[u0 + 1] : Infinity, left = Infinity;
+    for (let c = 0; c < cols; c++) {
+      left = fr(Math.min(Math.min(b[o + c], left + cx), Math.min(u + cy, Math.min(ul + cd, ur + cd))));
+      b[o + c] = left;
+      ul = u; u = ur; ur = r > 0 && c + 2 < cols ? b[u0 + c + 2] : Infinity;
+    }
   }
-  for (let r = rows - 1; r >= 0; r--) for (let c = cols - 1; c >= 0; c--) {
-    const i = r * cols + c; let v = b[i];
-    if (c < cols - 1) v = Math.min(v, b[i + 1] + cx);
-    if (r < rows - 1) { v = Math.min(v, b[i + cols] + cy); if (c < cols - 1) v = Math.min(v, b[i + cols + 1] + cd); if (c > 0) v = Math.min(v, b[i + cols - 1] + cd); }
-    b[i] = v;
+  for (let r = rows - 1; r >= 0; r--) {
+    const o = r * cols, d0 = o + cols, lo = r < rows - 1;
+    let dr = Infinity, d = lo ? b[d0 + L] : Infinity, dl = lo && L > 0 ? b[d0 + L - 1] : Infinity, right = Infinity;
+    for (let c = L; c >= 0; c--) {
+      right = fr(Math.min(Math.min(b[o + c], right + cx), Math.min(d + cy, Math.min(dr + cd, dl + cd))));
+      b[o + c] = right;
+      dr = d; d = dl; dl = lo && c - 2 >= 0 ? b[d0 + c - 2] : Infinity;
+    }
   }
 }
-/** 分离式方框模糊三趟（≈高斯 σ≈r+0.5）：边缘钳制延伸、就地改写；r<1 直接返回＝粗格图不动 */
+/** 分离式方框模糊三趟（≈高斯 σ≈r+0.5）：边缘钳制延伸、就地改写；r<1 直接返回＝粗格图不动。
+    每行、每列各是一个滑动和，先加进窗的、再减出窗的。纵向按行走、每列留一个和（S）只为少跳内存——
+    同一列里加减的次序不许变，变了和的舍入跟着变，基面差一位。 */
 function boxBlur3(f: Float32Array, cols: number, rows: number, r: number): void {
   if (r < 1) return;
-  const tmp = new Float32Array(f.length), w = 2 * r + 1;
-  const cl = (v: number, hi: number) => v < 0 ? 0 : v > hi ? hi : v;
+  const tmp = new Float32Array(f.length), w = 2 * r + 1, S = new Float64Array(cols), L = cols - 1, B = rows - 1;
+  const xa = Math.min(cols, r), xb = Math.max(xa, L - r);   // [xa, xb)：窗的两头都不出界
   for (let p = 0; p < 3; p++) {
-    for (let y = 0; y < rows; y++) {   // 横向：滑动和
+    for (let y = 0; y < rows; y++) {   // 横向
       const o = y * cols;
-      let s = 0;
-      for (let k = -r; k <= r; k++) s += f[o + cl(k, cols - 1)];
-      for (let x = 0; x < cols; x++) {
-        tmp[o + x] = s / w;
-        s += f[o + cl(x + r + 1, cols - 1)] - f[o + cl(x - r, cols - 1)];
-      }
+      let s = 0, x = 0;
+      for (let k = -r; k <= r; k++) s += f[o + (k < 0 ? 0 : k > L ? L : k)];
+      for (; x < xa; x++) { tmp[o + x] = s / w; s += f[o + (x + r + 1 > L ? L : x + r + 1)] - f[o]; }
+      for (; x < xb; x++) { tmp[o + x] = s / w; s += f[o + x + r + 1] - f[o + x - r]; }
+      for (; x < cols; x++) { tmp[o + x] = s / w; s += f[o + L] - f[o + (x - r < 0 ? 0 : x - r)]; }
     }
-    for (let x = 0; x < cols; x++) {   // 纵向
-      let s = 0;
-      for (let k = -r; k <= r; k++) s += tmp[cl(k, rows - 1) * cols + x];
-      for (let y = 0; y < rows; y++) {
-        f[y * cols + x] = s / w;
-        s += tmp[cl(y + r + 1, rows - 1) * cols + x] - tmp[cl(y - r, rows - 1) * cols + x];
-      }
+    S.fill(0);                         // 纵向
+    for (let k = -r; k <= r; k++) { const o = (k < 0 ? 0 : k > B ? B : k) * cols; for (let x = 0; x < cols; x++) S[x] += tmp[o + x]; }
+    for (let y = 0; y < rows; y++) {
+      const o = y * cols, a = (y + r + 1 > B ? B : y + r + 1) * cols, z = (y - r < 0 ? 0 : y - r) * cols;
+      for (let x = 0; x < cols; x++) { const s = S[x]; f[o + x] = s / w; S[x] = s + (tmp[a + x] - tmp[z + x]); }
     }
   }
 }
@@ -461,56 +546,117 @@ function boxBlur3(f: Float32Array, cols: number, rows: number, r: number): void 
    meta.outside==="land"（图幅外是陆地）时无海可言，被图幅切开的湖也按湖算。
    ⚠ 陆格也记一份（相邻水体水面取最小、无水邻＝0；画的盆地里无水邻＝NO_WATER，那里的干地可以低于海面）：渲染端按格最近取，湖面不晕开一格则
      湖岸线被粗格边切成方块；取最小＝夹在高低两湖之间的陆地不被高的那个淹掉。 */
-function waterSurfaceOf(t: Float32Array, water: Uint8Array, cols: number, rows: number, inland: boolean, seaSeed: Uint8Array | null, dry: Uint8Array | null): { ws: Float32Array; bodies: WaterBodies } {
-  const n = cols * rows, lab = new Int32Array(n).fill(-1), surf: number[] = [], seas: number[] = [], st: number[] = [];
-  const DR = [0, 0, 1, -1], DC = [1, -1, 0, 0];
-  for (let s0 = 0; s0 < n; s0++) {
-    if (!water[s0] || lab[s0] >= 0) continue;
-    const id = surf.length;
-    let sea = false, lo = Infinity;
-    lab[s0] = id; st.push(s0);
-    while (st.length) {
-      const i = st.pop()!, r = (i / cols) | 0, c = i % cols;
-      if ((!inland && (r === 0 || c === 0 || r === rows - 1 || c === cols - 1)) || (seaSeed && seaSeed[i])) sea = true;
-      for (let k = 0; k < 4; k++) {
-        const nr = r + DR[k], nc = c + DC[k];
-        if (nr < 0 || nc < 0 || nr >= rows || nc >= cols) continue;
-        const j = nr * cols + nc;
-        if (!water[j]) lo = Math.min(lo, t[j]);
-        else if (lab[j] < 0) { lab[j] = id; st.push(j); }
-      }
-    }
-    surf.push(sea || !isFinite(lo) ? 0 : lo);   // 整幅皆水（无岸）同样按海平面
-    seas.push(sea || !isFinite(lo) ? 1 : 0);
+function waterSurfaceOf(t: Float32Array, water: Uint8Array, tp: WaterTopo, inland: boolean, seaSeed: Uint8Array | null, dry: Uint8Array | null): { ws: Float32Array; bodies: WaterBodies } {
+  const { cols, rows, lab, edge, rim } = tp, n = cols * rows, nb = edge.length;
+  const sea = new Uint8Array(nb), lo = new Float64Array(nb).fill(Infinity), surf = new Float64Array(nb);
+  if (!inland) sea.set(edge);
+  if (seaSeed && nb) for (let i = 0; i < n; i++) if (seaSeed[i] && lab[i] >= 0) sea[lab[i]] = 1;
+  for (let k = 0; k < rim.length; k++) {   // 岸线最低的陆格：只有岸格挨得着水
+    const j = rim[k], c = j % cols, v = t[j];
+    if (c > 0 && lab[j - 1] >= 0) lo[lab[j - 1]] = Math.min(lo[lab[j - 1]], v);
+    if (c < cols - 1 && lab[j + 1] >= 0) lo[lab[j + 1]] = Math.min(lo[lab[j + 1]], v);
+    if (j >= cols && lab[j - cols] >= 0) lo[lab[j - cols]] = Math.min(lo[lab[j - cols]], v);
+    if (j + cols < n && lab[j + cols] >= 0) lo[lab[j + cols]] = Math.min(lo[lab[j + cols]], v);
+  }
+  for (let b = 0; b < nb; b++) {
+    if (sea[b] || !isFinite(lo[b])) sea[b] = 1; else surf[b] = lo[b];   // 整幅皆水（无岸）同样按海平面
   }
   const ws = new Float32Array(n);
-  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
-    const i = r * cols + c;
-    if (water[i]) { ws[i] = surf[lab[i]]; continue; }
+  if (dry) for (let i = 0; i < n; i++) if (dry[i] && !water[i]) ws[i] = NO_WATER;
+  if (nb) for (let i = 0; i < n; i++) if (lab[i] >= 0) ws[i] = surf[lab[i]];
+  for (let k = 0; k < rim.length; k++) {
+    const i = rim[k], r = (i / cols) | 0, c = i - r * cols;
     let v = Infinity;
     for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
       const nr = r + dr, nc = c + dc;
       if (nr < 0 || nc < 0 || nr >= rows || nc >= cols) continue;
-      if (water[nr * cols + nc]) v = Math.min(v, surf[lab[nr * cols + nc]]);
+      if (lab[nr * cols + nc] >= 0) v = Math.min(v, surf[lab[nr * cols + nc]]);
     }
-    ws[i] = isFinite(v) ? v : dry && dry[i] ? NO_WATER : 0;
+    ws[i] = v;
   }
-  return { ws, bodies: { lab, sea: Uint8Array.from(seas), surf: Float32Array.from(surf) } };
+  return { ws, bodies: { lab, sea, surf: Float32Array.from(surf) } };
 }
 /** 连通水体（4 邻）：lab＝每格所属水体号（陆格 −1），sea＝该水体算海（水面钉 0），surf＝不看高程涂改时的水面 */
 interface WaterBodies { lab: Int32Array; sea: Uint8Array; surf: Float32Array }
+/** 水域掩码定下来的那些量（按掩码数组记忆，数组都只读）：lab＝连通水体号（4 邻，陆格 −1），edge＝各水体碰不碰图幅边，
+    rim＝岸格（八邻里有水的陆格，格号升序），dist＝水格到最近陆格的距离（按格距的三个代价记） */
+interface WaterTopo { cols: number; rows: number; lab: Int32Array; edge: Uint8Array; rim: Int32Array; dist: { cx: number; cy: number; cd: number; d: Float32Array } | null }
+const topoMemo = new WeakMap<Uint8Array, WaterTopo>();
+function waterTopo(water: Uint8Array, cols: number, rows: number): WaterTopo {
+  const hit = topoMemo.get(water);
+  if (hit && hit.cols === cols && hit.rows === rows) return hit;
+  const n = cols * rows, lab = new Int32Array(n).fill(-1), edge: number[] = [], st: number[] = [], rim: number[] = [];
+  const DR = [0, 0, 1, -1], DC = [1, -1, 0, 0];
+  for (let s0 = 0; s0 < n; s0++) {
+    if (!water[s0] || lab[s0] >= 0) continue;
+    const id = edge.length;
+    let e = 0;
+    lab[s0] = id; st.push(s0);
+    while (st.length) {
+      const i = st.pop()!, r = (i / cols) | 0, c = i % cols;
+      if (r === 0 || c === 0 || r === rows - 1 || c === cols - 1) e = 1;
+      for (let k = 0; k < 4; k++) {
+        const nr = r + DR[k], nc = c + DC[k];
+        if (nr < 0 || nc < 0 || nr >= rows || nc >= cols) continue;
+        const j = nr * cols + nc;
+        if (water[j] && lab[j] < 0) { lab[j] = id; st.push(j); }
+      }
+    }
+    edge.push(e);
+  }
+  if (edge.length) for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    if (water[r * cols + c]) continue;
+    let near = false;
+    for (let dr = -1; dr <= 1 && !near; dr++) for (let dc = -1; dc <= 1; dc++) {
+      const nr = r + dr, nc = c + dc;
+      if (nr >= 0 && nc >= 0 && nr < rows && nc < cols && water[nr * cols + nc]) { near = true; break; }
+    }
+    if (near) rim.push(r * cols + c);
+  }
+  const tp: WaterTopo = { cols, rows, lab, edge: Uint8Array.from(edge), rim: Int32Array.from(rim), dist: null };
+  topoMemo.set(water, tp);
+  return tp;
+}
+/** 水格到最近陆格的距离（陆格 0；同一份掩码、同一组代价只算一次） */
+function shoreDist(tp: WaterTopo, water: Uint8Array, cx: number, cy: number, cd: number): Float32Array {
+  const hit = tp.dist;
+  if (hit && hit.cx === cx && hit.cy === cy && hit.cd === cd) return hit.d;
+  const d = new Float32Array(water.length);
+  for (let i = 0; i < d.length; i++) if (water[i]) d[i] = Infinity;
+  chamferMin(d, tp.cols, tp.rows, cx, cy, cd);
+  tp.dist = { cx, cy, cd, d };
+  return d;
+}
 
 /* —— 按 Grid 实例记忆的派生场（水域掩码 / 基底与水面 / 基底+起伏）——
    ⚠ 键是 Grid 的引用，值却还读 meta：调用方须保证一个 Grid 实例只与一份 meta 配对
    （host 按 terrMetaKey 换键即换 Grid），否则改「图幅外」「起伏」后旧场还魂。数组都是共享只读的。 */
 const waterMemo = new WeakMap<Grid, Uint8Array>();
-/** 每格水域掩码（1＝地貌 water）：基底、起伏钳制、侵蚀输入与水面标高共用一份，别各自再扫一遍 terrainProps */
+let waterLast: { cols: number; rows: number; w: Uint8Array } | null = null;
+/** 两个等长的 Float32Array 逐位相同（按位型比：+0 与 −0 不算同，NaN 的位型对上才算同） */
+export function sameBits(a: Float32Array, b: Float32Array): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  const x = new Uint32Array(a.buffer, a.byteOffset, a.length), y = new Uint32Array(b.buffer, b.byteOffset, b.length);
+  for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
+  return true;
+}
+/** 每格水域掩码（1＝地貌 water）：基底、起伏钳制、侵蚀输入与水面标高共用一份，别各自再扫一遍 terrainProps。
+    内容与上一份相同的新 Grid 拿到的就是上一份那个数组：地貌笔每个 move 换一个 Grid，没动到水的，按掩码记的量都不重算 */
 export function waterMask(grid: Grid): Uint8Array {
   let w = waterMemo.get(grid);
   if (w) return w;
   const { cols, rows, cells } = grid;
   w = new Uint8Array(cols * rows);
-  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) w[r * cols + c] = terrainProps(cells[r][c]).lf === "water" ? 1 : 0;
+  for (let r = 0; r < rows; r++) {
+    const row = cells[r], o = r * cols;
+    let last = "", v = 0;   // 一行里连着的同一个串只查一次表
+    for (let c = 0; c < cols; c++) { const s = row[c]; if (s !== last) { last = s; v = terrainProps(s).lf === "water" ? 1 : 0; } w[o + c] = v; }
+  }
+  const p = waterLast;
+  let same = !!p && p.cols === cols && p.rows === rows;
+  for (let i = 0; same && i < w.length; i++) if (w[i] !== p!.w[i]) same = false;
+  if (same) w = p!.w; else waterLast = { cols, rows, w };
   waterMemo.set(grid, w);
   return w;
 }
@@ -531,44 +677,78 @@ function baseFields(meta: Meta | undefined, grid: Grid): BaseFields {
   const dxKm = step * kmd * cosc, dyKm = step * kmd, ddKm = Math.hypot(dxKm, dyKm);
   const U = elevUnitM(m);
   const gLand = Math.tan(BASE_SLOPE_DEG * Math.PI / 180) * 1000 / U;   // 抽象/km
-  const gSea = Math.tan(SEABED_SLOPE_DEG * Math.PI / 180) * 1000 / U;
+  const K: BaseK = { cols, rows, lx: gLand * dxKm, ly: gLand * dyKm, ld: gLand * ddKm, dx: dxKm, dy: dyKm, dd: ddKm,
+    gSea: Math.tan(SEABED_SLOPE_DEG * Math.PI / 180) * 1000 / U, blur: Math.round(BASE_BLUR_KM / Math.max(dxKm, dyKm)) };
   /* v2：中尺度到了，基底与派生地类都取它（地类随中尺度基底重判）；没到取宏观那份 */
   const v2 = isGen2(m) ? gen2Fine(m, grid) : null, vb = v2 ? (grid.meso ? grid.meso.base : v2.base) : null, vc = grid.meso ? grid.meso.cls : null;
   const gen = m.terrain === "auto" && !v2 ? genHField(m, grid) : null;
-  const t = new Float32Array(n), water = waterMask(grid);
-  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
-    const i = r * cols + c, p = terrainProps(cells[r][c]);
-    t[i] = p.elev;
-    if (gen && genLandformOf(gen[i], m) === p.lf) t[i] = elevFromGenH(gen[i], m);
-    else if (v2 && LANDFORM_ORDER[vc ? (vc[i] / ECO_ORDER.length) | 0 : v2.lf[i]] === p.lf) t[i] = vb![i];   // 没被涂过（现类型＝派生类型）取 v2 基底
+  const t = new Float32Array(n), water = waterMask(grid), tp = waterTopo(water, cols, rows), wet = tp.edge.length > 0;
+  for (let r = 0; r < rows; r++) {
+    const row = cells[r];
+    let last = "", p = terrainProps(last);   // 一行里连着的同一个串只查一次表
+    for (let c = 0; c < cols; c++) {
+      const i = r * cols + c, s = row[c];
+      if (s !== last) { last = s; p = terrainProps(s); }
+      t[i] = p.elev;
+      if (gen && genLandformOf(gen[i], m) === p.lf) t[i] = elevFromGenH(gen[i], m);
+      else if (v2 && LANDFORM_ORDER[vc ? (vc[i] / ECO_ORDER.length) | 0 : v2.lf[i]] === p.lf) t[i] = vb![i];   // 没被涂过（现类型＝派生类型）取 v2 基底
+    }
   }
-  let seed: Uint8Array | null = null;   // v2：生成器的海格（没被涂成别的）作海的种子——整球图与「图幅外＝陆地」下碰图幅边判不出海
-  if (v2) { seed = new Uint8Array(n); for (let i = 0; i < n; i++) if (v2.sea[i] && water[i]) seed[i] = 1; }
-  /* 母图快照：哪片水是海由快照定（没被涂成别的的海格作种子），碰图幅边不算——战术图切到一半的湖仍是湖 */
-  const sn = grid.snap;
-  if (sn) { seed = new Uint8Array(n); for (let i = 0; i < n; i++) if (sn.sea[i] && water[i]) seed[i] = 1; }
-  const { ws, bodies } = waterSurfaceOf(t, water, cols, rows, m.outside === "land" || !!sn, seed, grid.meso ? grid.meso.basin : null);
-  const b = new Float32Array(n), d = new Float32Array(n);
-  for (let i = 0; i < n; i++) { b[i] = water[i] ? ws[i] : t[i]; d[i] = water[i] ? Infinity : 0; }
-  chamferMin(b, cols, rows, gLand * dxKm, gLand * dyKm, gLand * ddKm);   // 陆地：水格作源（海=0，湖=湖面），坡不超山前坡
-  boxBlur3(b, cols, rows, Math.round(BASE_BLUR_KM / Math.max(dxKm, dyKm)));   // 磨掉块缘折角（水格此刻是水面，随即被海床式覆盖）
-  for (let i = 0; i < n; i++) if (water[i]) b[i] = ws[i];                // 补包络前把水源复位到水面（模糊抬过它们）
-  chamferMin(b, cols, rows, gLand * dxKm, gLand * dyKm, gLand * ddKm);   // 补一次：只降不升，把被模糊抬起的岸线压回
-  chamferMin(d, cols, rows, dxKm, dyKm, ddKm);                           // 水：到最近陆格的距离 km
-  for (let i = 0; i < n; i++) if (water[i]) b[i] = Math.max(t[i], ws[i] - 0.35, ws[i] + SHORE_E - gSea * d[i]);
-  else if (b[i] < ws[i]) b[i] = ws[i];                                   // 模糊后的陆地不许跌破身旁的水面（钳制参照系之约）
-  /* 第二版的母图快照：换掉地貌的格的类型基面按「周围都是平原」另算、不低于平原——快照里的地类只是画面，它们的类型高度不往涂上去的地貌里渗 */
+  /* 海的种子：v2 是生成器的海格（没被涂成别的）——整球图与「图幅外＝陆地」下碰图幅边判不出海；
+     母图快照由快照定（没被涂成别的的海格），碰图幅边不算——战术图切到一半的湖仍是湖 */
+  const sn = grid.snap, src = sn ? sn.sea : v2 ? v2.sea : null;
+  let seed: Uint8Array | null = null;
+  if (src && wet) { seed = new Uint8Array(n); for (let i = 0; i < n; i++) if (src[i] && water[i]) seed[i] = 1; }
+  const dry = grid.meso ? grid.meso.basin : null;
+  const { ws, bodies } = waterSurfaceOf(t, water, tp, m.outside === "land" || !!sn, seed, dry);
+  let b = baseOf(0, K, t, wet ? water : null, wet || dry ? ws : null, tp);
+  /* 第二版的母图快照：换掉地貌的格的类型基面按「周围都是平原」另算、不低于平原——快照里的地类只是画面，它们的类型高度不往涂上去的地貌里渗。
+     快照图没有生成器的底稿，t 就是类型表里的值，合成的那两份直接从它拼 */
   const sw = snapSwap(grid);
   if (sw) {
-    const alt = baseFields(m, { bb, step, cols, rows, cells: cells.map((row, r) => row.map((t, c) => (sw[r * cols + c] || water[r * cols + c] ? t : "plain"))) }).base;
+    const pe = terrainProps("plain").elev, ta = new Float32Array(n).fill(pe);
+    for (let i = 0; i < n; i++) if (sw[i] || water[i]) ta[i] = t[i];
+    const alt = baseOf(1, K, ta, wet ? water : null, wet ? waterSurfaceOf(ta, water, tp, m.outside === "land", null, null).ws : null, tp);
     /* 第三版：原是水的那些格另算一份、剩下的水也当平原——它们的底已是水面，再按近岸坡压一遍，涂山地与涂丘陵在离岸几公里内都被压成平地 */
     const fill = snapFill(grid);
-    const alt2 = fill ? baseFields(m, { bb, step, cols, rows, cells: cells.map((row, r) => row.map((t, c) => (sw[r * cols + c] ? t : "plain"))) }).base : null;
+    let alt2 = fill ? alt : null;   // 图上已经没有水：两份是同一份输入
+    if (fill && wet) { const tb = new Float32Array(n).fill(pe); for (let i = 0; i < n; i++) if (sw[i]) tb[i] = t[i]; alt2 = baseOf(2, K, tb, null, null, tp); }
+    b = b.slice();   // 主基面那份留在 baseOf 里给下一个 Grid 比，不能就地改
     for (let i = 0; i < n; i++) if (sw[i]) b[i] = Math.max(LANDFORM.plain.elev, fill && fill[i] ? alt2![i] : alt[i]);
   }
   const out = { base: b, wsurf: ws, bodies };
   baseMemo.set(grid, out);
   return out;
+}
+/** 基面数值部分的常数：lx / ly / ld＝山前坡在横、纵、斜一步上的落差，dx / dy / dd＝一步的公里数，blur＝模糊半径（格） */
+interface BaseK { cols: number; rows: number; lx: number; ly: number; ld: number; dx: number; dy: number; dd: number; gSea: number; blur: number }
+/* 基面数值部分上一回的输入与结果（主基面、换地貌格的两份合成基面各一槽）：输入逐位相同就直接交出上一回的结果。
+   地貌笔每个 move 换一个 Grid，类型高度没变的（只动了生态、合成基面里只多了平原）不必重算；交出去的数组只读。 */
+const baseRuns: ({ K: BaseK; t: Float32Array; water: Uint8Array | null; ws: Float32Array | null; base: Float32Array } | null)[] = [null, null, null];
+/**
+ * 类型高度 → 连续基面：水格作源压山前坡的包络、模糊、再压一次包络，水格自岸边起按海床坡变深。
+ * @param water 水域掩码；图上没有水格传 null
+ * @param ws 与 t 成对的每格水面（waterSurfaceOf）；处处为 0 传 null
+ */
+function baseOf(slot: number, K: BaseK, t: Float32Array, water: Uint8Array | null, ws: Float32Array | null, tp: WaterTopo): Float32Array {
+  const hit = baseRuns[slot], { cols, rows } = K, n = t.length;
+  const sameK = !!hit && (Object.keys(K) as (keyof BaseK)[]).every(k => hit.K[k] === K[k]);
+  if (hit && sameK && hit.water === water && !hit.ws === !ws && sameBits(hit.t, t) && (!ws || sameBits(hit.ws!, ws))) return hit.base;
+  if (slot === 0 && !sameK) baseRuns[1] = baseRuns[2] = null;   // 换了图：合成基面那两槽不留
+  const b = t.slice();
+  if (water) for (let i = 0; i < n; i++) if (water[i]) b[i] = ws![i];
+  chamferMin(b, cols, rows, K.lx, K.ly, K.ld);   // 陆地：水格作源（海=0，湖=湖面），坡不超山前坡
+  boxBlur3(b, cols, rows, K.blur);               // 磨掉块缘折角（水格此刻是水面，随即被海床式覆盖）
+  if (water) for (let i = 0; i < n; i++) if (water[i]) b[i] = ws![i];   // 补包络前把水源复位到水面（模糊抬过它们）
+  chamferMin(b, cols, rows, K.lx, K.ly, K.ld);   // 补一次：只降不升，把被模糊抬起的岸线压回
+  if (water) {
+    const d = shoreDist(tp, water, K.dx, K.dy, K.dd);   // 水：到最近陆格的距离 km
+    for (let i = 0; i < n; i++) if (water[i]) b[i] = Math.max(t[i], ws![i] - 0.35, ws![i] + SHORE_E - K.gSea * d[i]);
+    else if (b[i] < ws![i]) b[i] = ws![i];       // 模糊后的陆地不许跌破身旁的水面（钳制参照系之约）
+  } else if (ws) { for (let i = 0; i < n; i++) if (b[i] < ws[i]) b[i] = ws[i]; }
+  else for (let i = 0; i < n; i++) if (b[i] < 0) b[i] = 0;
+  baseRuns[slot] = { K, t, water, ws, base: b };
+  return b;
 }
 const swapMemo = new WeakMap<Grid, Uint8Array | null>();
 /** 第二版起的快照图上地貌被涂改换掉的陆格（1；按 Grid 记忆，一格都没有、或是第一版＝null） */
@@ -600,24 +780,8 @@ function snapFill(grid: Grid): Uint8Array | null {
   fillMemo.set(grid, out);
   return out;
 }
-const rimMemo = new WeakMap<Grid, Int32Array>();
-/** 岸格：八邻里有水的陆格（按 Grid 记忆） */
-function rimCells(grid: Grid): Int32Array {
-  let rim = rimMemo.get(grid);
-  if (rim) return rim;
-  const { cols, rows } = grid, water = waterMask(grid), out: number[] = [];
-  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
-    if (water[r * cols + c]) continue;
-    let near = false;
-    for (let dr = -1; dr <= 1 && !near; dr++) for (let dc = -1; dc <= 1; dc++) {
-      const nr = r + dr, nc = c + dc;
-      if (nr >= 0 && nc >= 0 && nr < rows && nc < cols && water[nr * cols + nc]) { near = true; break; }
-    }
-    if (near) out.push(r * cols + c);
-  }
-  rimMemo.set(grid, rim = Int32Array.from(out));
-  return rim;
-}
+/** 岸格：八邻里有水的陆格（格号升序） */
+const rimCells = (grid: Grid): Int32Array => waterTopo(waterMask(grid), grid.cols, grid.rows).rim;
 
 /** 整幅高程场（行主序 rows×cols，与 grid.cells 对齐）。relief 与涂改全无 → 逐格 === 连续基底 baseElev。
     ⚠ 起伏与侵蚀细分场同走 core/relief 的同一采样器，只是参照细格取粗格边——粗帧与定形后的真形
@@ -649,10 +813,10 @@ export function buildSurface(meta: Meta | undefined, hov: HeightOverride[] | und
   const amp = Math.max(0, Math.min(1, +(m.relief as number) || 0));
   const { cols, rows } = grid, n = cols * rows;
   const { base, wsurf: ws0, bodies } = baseFields(m, grid), water = waterMask(grid);
-  const rel = reliefField(m, grid), f = rel.slice();   // 涂改逐笔叠在记忆的「基底+起伏」上
-  const sd = snapDh(m, grid);
-  let stamped = false, pu: Float32Array | null = null;
-  if (sd) { for (let i = 0; i < n; i++) f[i] += sd[i]; stamped = true; }   // 母图快照：垫在用户涂改之下的一层
+  const rel = reliefField(m, grid), sd = snapDh(m, grid);
+  let f: Float32Array, stamped = false, pu: Float32Array | null = null;   // 涂改逐笔叠在记忆的「基底+起伏」上
+  if (sd) { f = new Float32Array(n); for (let i = 0; i < n; i++) f[i] = rel[i] + sd[i]; stamped = true; }   // 母图快照：垫在用户涂改之下的一层
+  else f = rel.slice();
   (hov || []).forEach(o => {
     if (!activeAt(o, yearNow)) return;
     const dh = dhOf(o, m); if (!dh) return;
@@ -851,6 +1015,8 @@ export function baseMountainness(meta: Meta | undefined, grid: Grid): Float32Arr
   envMemo.set(grid, out);
   return out;
 }
+/** 起伏场上一回的输入与结果（单槽，数组只读） */
+let reliefLast: { key: string; env: Float32Array | null; water: Uint8Array; base: Float32Array; f: Float32Array } | null = null;
 /** 基底 + 起伏（涂改之前的场，按 Grid 记忆）；relief=0 ＝ 基底逐位拷贝 */
 function reliefField(m: Meta, grid: Grid): Float32Array {
   const hit = reliefMemo.get(grid);
@@ -863,16 +1029,23 @@ function reliefField(m: Meta, grid: Grid): Float32Array {
   const sc = m.worldModel !== "flat" ? [(bb.lonMin + bb.lonMax) / 2, (bb.latMin + bb.latMax) / 2] as const : null;
   const env = grid.meso ? grid.meso.env : null;   // 中尺度图：起伏按包络、只加两格以下的带（同 core/erode）
   const relief = makeRelief(seed, step * kmd, kmd, sc, env ? RELIEF_MESO_CELLS * step * kmd : Infinity), reliefU = RELIEF_M / elevUnitM(m);
+  /* 一格的起伏只由这一格的基底、山地度与位置定：基底与上一回逐位相同的陆格照抄上一回的结果，噪声只在基底变了的格上重取。
+     基底恰为 0 的不抄（+0 与 −0 比出来相等，加上起伏却可以差一个符号位） */
+  const key = [seed, amp, bb.lonMin, bb.latMin, bb.lonMax, bb.latMax, step, cols, rows, kmd, !!sc, reliefU].join();
+  const p = reliefLast && reliefLast.key === key && reliefLast.env === env ? reliefLast : null;
+  if (p && p.base === base && p.water === water) { reliefMemo.set(grid, p.f); return p.f; }
+  const pb = p ? p.base : null, pw = p ? p.water : null, pf = p ? p.f : null;
   const f = new Float32Array(rows * cols);
   for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
     const i = r * cols + c;
     let e: number = base[i];
     if (amp > 0 && !water[i]) {
       const mm = amp * (env ? env[i] : mountainness(e));
-      if (mm > 0) e += relief(bb.lonMin + (c + 0.5) * step, bb.latMin + (r + 0.5) * step, mm) * reliefU;
+      if (mm > 0) e = pb && e === pb[i] && e !== 0 && !pw![i] ? pf![i] : e + relief(bb.lonMin + (c + 0.5) * step, bb.latMin + (r + 0.5) * step, mm) * reliefU;
     }
     f[i] = e;
   }
+  reliefLast = { key, env, water, base, f };
   reliefMemo.set(grid, f);
   return f;
 }

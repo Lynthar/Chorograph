@@ -91,7 +91,7 @@ export function createTileManager(d: TileDeps, memCapBytes: number): TileManager
       if (!prev || prev[0] !== s.raw || prev[1] !== s.base || prev[2] !== now || prev[3] !== drop) {
         a = s.raw;
         if (now && grid && s.base !== now) {
-          if (!deltas.has(s.base)) deltas.set(s.base, deltaOf(s.base, now, grid, drop));
+          if (!deltas.has(s.base)) deltas.set(s.base, deltaOf(s.base, now, grid, drop, { cells: grid.cells, free: grid.meso ? grid.meso.basin : null, sf }));
           const dl = deltas.get(s.base);
           if (dl) a = applyDelta(tileField(plan.geom, i, s.raw), dl, now, grid, grid.cells, grid.meso ? grid.meso.basin : null, sf).data;
         }

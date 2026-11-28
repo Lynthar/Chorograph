@@ -84,11 +84,13 @@ describe("滩带的离水场（render/beach）", () => {
     const { g: g2, b: b2, ws: ws2 } = field(block(0, 0, 19, N - 1));
     assert.strictEqual(bandField(g2, ws2), b2);
   });
-  it("只涂了陆地的新网格：场与原来逐格相同", () => {
+  it("只涂了陆地的新网格：水域与水面都没变，拿到的就是原来那个数组；涂掉一格水就换新的", () => {
     const sea = block(0, 0, 19, N - 1);
     const a = field(sea).b, c = field([...sea, { lon: 103.05, lat: 33.05, t: "hill" }]).b;
-    assert.notStrictEqual(a, c);
-    assert.deepStrictEqual(c, a);
+    assert.strictEqual(c, a);
+    const d = field([...sea, { lon: 101.95, lat: 33.05, t: "plain" }]).b;
+    assert.notStrictEqual(d, a);
+    assert.notStrictEqual(m(d, 19, 30), m(a, 19, 30), "岸线挪了一格，那里的带内格数跟着变");
   });
   it("双线性取样：格心取格值、两格之间线性、出格取边格", () => {
     const { b } = field(block(0, 0, 19, N - 1)), o = new Float64Array(2);
