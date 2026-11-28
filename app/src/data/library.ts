@@ -43,7 +43,8 @@ export interface Library {
       拦下时抛 staleError 且一字不写。返回落库后的 updatedAt，调用方据此更新基准。 */
   save(id: string, world: World, snap?: EntrySnap, at?: number, base?: number | null): Promise<number>;
   /**
-   * 不读就写：世界与条目在本调用栈里交给存储并提交，之后页面停住或销毁也落盘（离页那一刻用）。
+   * 不读就写：世界与条目在本调用栈里交给存储并提交，之后页面停住也落盘（离页那一刻用）。
+   * 页面随即销毁时 Chromium 照样落盘；Firefox 要存储那头做完才算，大图来不及（确认框停留的那点时间够它做完）。
    * 条目按本实例上次读到或写下的那份拼，名称、统计与快照字段同 save；返回落库后的 updatedAt。
    * 调用方必须先确认别处没写过这张图：这里不读版本号、不做陈旧写入守卫，别处的改动会被整份盖掉。
    * @returns 本实例没读过也没写过这张图的条目时返回 null，什么都不写
