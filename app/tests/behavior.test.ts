@@ -2537,6 +2537,17 @@ describe("渲染材质表", () => {
     const oldS = 2 * NRM0 * (1 + FX.macroW) * kmPerDeg(S) * 1000 / 2000;
     close(shadeGain(S, 0.00275) * oldS, 96, 0);
   });
+  it("每张图的晕渲夸张（meta.exag）：替换格边档、缩放档照旧；没设或出了合法域就按格边自动，且与改前逐位相同", () => {
+    const M: Meta = { worldModel: "flat", kmPerDeg: 111.19, mapKind: "tactical", bbox: { lonMin: 0, lonMax: 0.5396, latMin: 0, latMax: 0.5396 }, gridN: 600 };
+    const oldE = 2 * NRM0 * (1 + FX.macroW) * 111.19 * 1000 / 2000;
+    close(shadeGain({ ...M, exag: 2 }, 0.00005) * oldE, 2, 9);   // 放大看＝设的倍数
+    close(shadeGain({ ...M, exag: 2 }, 0.05) * oldE, 1, 9);      // 整幅照样减半
+    for (const bad of [0.1, 1000, NaN, "4" as unknown as number]) assert.strictEqual(shadeGain({ ...M, exag: bad }, 0.0005), shadeGain(M, 0.0005), "域外按自动：" + bad);
+    const kmd = 111.19, cell = gridStepDeg(M) * kmd;
+    assert.strictEqual(shadeGain(M, 0.0005), exagFor(cell, 0.0005 * kmd) * 2000 / (2 * NRM0 * (1 + FX.macroW) * kmd * 1000), "没设时逐位是改前的式子");
+    assert.ok(validateWorld({ meta: { exag: 1000 }, nodes: [] }).warnings.some(w => w.path === "meta.exag"));
+    assert.ok(!validateWorld({ meta: { exag: 4 }, nodes: [] }).warnings.some(w => w.path === "meta.exag"));
+  });
   it("八度门控：整幅视角（≈33px/度）恒零＝旧缩放档观感保持；放大单调增到 1", () => {
     assert.strictEqual(octaveGate(33, MICRO_F0), 0, "fit 视角下微八度基频必须为零");
     assert.strictEqual(octaveGate(14, MICRO_F0), 0, "更远视角同理");

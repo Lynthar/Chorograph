@@ -2,7 +2,7 @@
    反照率抖动 / 坡度岩化敏感度。GL（uniform 数组）与 CPU 兜底（直接调用）共用同一张表与同一个
    八度门控——两端观感同构的判据收在这里，别在渲染器里各写一份数值。
    ⚠ 另立一张表、不给 LANDFORM/ECO/terrainProps 加字段（它们是平价逐位比对对象，同 NODE_CATS 之例）。 */
-import { CLIMATE, SNOW_LAT_M, WATER_EPS, parseComposite, allComposites, snowLatM } from "../core/constants.ts";
+import { CLIMATE, EXAG_RANGE, SNOW_LAT_M, WATER_EPS, parseComposite, allComposites, snowLatM } from "../core/constants.ts";
 import { elevUnitM, SUP_DASH_PX, SUP_HI_PX, SUP_LO_PX } from "../core/elev.ts";
 import { tget } from "../core/util.ts";
 import { hash2, vnoise } from "../core/noise.ts";
@@ -247,10 +247,16 @@ export function exagFor(cellKm: number, kmPerPx: number): number {
   const t = Math.max(0, Math.min(1, (Math.log(Math.max(1e-9, pxPerCell)) - Math.log(FX.zoomPxLo)) / (Math.log(FX.zoomPxHi) - Math.log(FX.zoomPxLo))));
   return eCell * (FX.zoomKLo + (1 - FX.zoomKLo) * t);
 }
-/** 渲染器法线增益：旧式每度法线（细节路 2·NRM0 + 宏观路 ×macroW）换算成 E 倍真实坡度 */
+/** 本图设了的晕渲夸张（meta.exag，替换格边档、缩放档照旧）；没设或出了 EXAG_RANGE＝null */
+export function exagSetOf(meta: Meta | undefined): number | null {
+  const v = meta && meta.exag;
+  return typeof v === "number" && v >= EXAG_RANGE[0] && v <= EXAG_RANGE[1] ? v : null;
+}
+/** 渲染器法线增益：旧式每度法线（细节路 2·NRM0 + 宏观路 ×macroW）换算成 E 倍真实坡度；没设夸张时与改前逐位相同 */
 export function shadeGain(meta: Meta | undefined, degPerPx: number): number {
-  const kmd = kmPerDeg(meta), U = elevUnitM(meta);
-  return exagFor(gridStepDeg(meta) * kmd, degPerPx * kmd) * U / (2 * NRM0 * (1 + FX.macroW) * kmd * 1000);
+  const kmd = kmPerDeg(meta), U = elevUnitM(meta), cellKm = gridStepDeg(meta) * kmd, set = exagSetOf(meta);
+  const e = set == null ? exagFor(cellKm, degPerPx * kmd) : set * exagFor(cellKm, degPerPx * kmd) / exagFor(cellKm, 0);
+  return e * U / (2 * NRM0 * (1 + FX.macroW) * kmd * 1000);
 }
 
 /** 微八度基频（1/度）：接续宏观 fbm4 频谱（1.1×2³=8.8/度）的下一档 */

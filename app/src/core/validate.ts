@@ -3,7 +3,7 @@
    · fatal：旧版导入门槛拒绝的（无 meta/nodes 非数组）+ 会让 normalize/渲染直接崩的（数组成员不是对象）；
    · warning：normalizeWorld 会补齐/改写的、以及悬空引用等数据质量问题——照常打开，仅提示写手。
    注意分级红线：凡旧版能打开的档，这里绝不能报 fatal（"旧档无损打开"是 验收）。 */
-import { ALL_KINDS, CERTAINTY, CLIMATE, DECOR, EDGE_STYLE, EVENT_TYPES, LEGACY_KIND, LEGACY_TYPE, MZ_MAX, NODE_STYLE, UNIT_KINDS, isValidTerrain } from "./constants.ts";
+import { ALL_KINDS, CERTAINTY, CLIMATE, DECOR, EDGE_STYLE, EVENT_TYPES, EXAG_RANGE, LEGACY_KIND, LEGACY_TYPE, MZ_MAX, NODE_STYLE, UNIT_KINDS, isValidTerrain } from "./constants.ts";
 import { parseStrength } from "./units.ts";
 import { tget } from "./util.ts";
 import { ERODE_MODES } from "./erode.ts";
@@ -75,6 +75,8 @@ export function validateWorld(w: unknown): ValidateResult {
     W("meta.climate", `未知气候档 ${JSON.stringify(meta.climate)}（按未设定处理：出厂配色与雪线、无林线、不随纬度）`);
   if (meta.erode != null && !tget(ERODE_MODES, meta.erode as string))
     W("meta.erode", `未知侵蚀计算档 ${JSON.stringify(meta.erode)}（按「自动」处理）`);
+  if (meta.exag != null && !(isNum(meta.exag) && meta.exag >= EXAG_RANGE[0] && meta.exag <= EXAG_RANGE[1]))
+    W("meta.exag", `晕渲夸张须在 ${EXAG_RANGE[0]}–${EXAG_RANGE[1]} 之间（现为 ${JSON.stringify(meta.exag)}），按「自动」处理`);
   if (meta.bbox != null) {
     const b = meta.bbox as Record<string, unknown>;
     if (!isObj(b) || !isNum(b.lonMin) || !isNum(b.lonMax) || !isNum(b.latMin) || !isNum(b.latMax)

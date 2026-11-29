@@ -18,7 +18,7 @@ import { calOf, parseYearForm } from "../core/calendar.ts";
 import { DEFAULT_BBOX } from "../core/types.ts";
 import type { CalendarCfg, Climate, GenStyle, Meta, TerrainMode, TplKind, WorldModel } from "../core/types.ts";
 import { CLIMATE, CLIMATE_ORDER, PERIOD_NAME } from "../core/constants.ts";
-import { SNOW_M } from "../render/material.ts";
+import { SNOW_M, exagFor, exagSetOf } from "../render/material.ts";
 import { tget } from "../core/util.ts";
 import { gridGeom, gridStepDeg } from "../core/grid.ts";
 import { kmPerDeg, flatKmPerDeg } from "../core/geo.ts";
@@ -35,6 +35,9 @@ const randSeed = (v2: boolean) => Math.floor(Math.random() * (v2 ? GEN2_SEED_MAX
 const v2Style = (st: unknown): Gen2Style => st === "multi" || st === "isles" ? st : st === "archipelago" ? "isles" : "mono";
 const v1Style = (st: unknown): GenStyle => st === "archipelago" ? "archipelago" : "continent";
 const GEN2_STYLES: [Gen2Style, string][] = [["mono", "单块大陆"], ["multi", "多块大陆"], ["isles", "群岛"]];
+
+/** 「晕渲夸张」下拉的档（倍）；档外的存档值另立「（自定义）」一项 */
+const EXAG_CHOICES = [1, 2, 4, 8, 16, 32, 64, 128];
 
 /** 时代（战术图专有；创建与设置同一行）：现代解锁雷达等近现代账目。普通函数直接返回节点，不是组件（同 KeyRow 之训） */
 function PeriodRow({ modern }: { modern: boolean }) {
@@ -325,6 +328,8 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
       if (outEl) { if (outEl.value === "land") mm.outside = "land"; else delete mm.outside; }   // 图幅外（缺键=海）
       const climEl = box.current!.querySelector<HTMLSelectElement>("#sw_climate");
       if (climEl) { if (tget(CLIMATE, climEl.value)) mm.climate = climEl.value as Climate; else delete mm.climate; }   // 气候档（缺键=出厂雪线）
+      const exEl = box.current!.querySelector<HTMLSelectElement>("#sw_exag");
+      if (exEl) { const v = parseFloat(exEl.value); if (v > 0) mm.exag = v; else delete mm.exag; }   // 晕渲夸张（缺键＝按格边自动；只动观感）
       const cmEl = box.current!.querySelector<HTMLInputElement>("#sw_contourm");
       if (cmEl) { const v = parseFloat(cmEl.value); if (v > 0) mm.contourM = v; else delete mm.contourM; }   // 最细等高距（缺键=10；只动观感）
       const perEl = periodEl();
@@ -609,6 +614,20 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
         <input type="number" id="sw_contourm" min={0} step={5} defaultValue={base && base.contourM != null ? String(base.contourM) : ""} placeholder="留空＝10" />
         <span class="sub" title="整幅同一时刻只有一套等高距，随缩放与地势自动在 10、20、50、100 米……里挑，每第 5 条加粗；这里定它最密到几米。平原为主的图常填 10，山地为主的填 50～100。只改画面">等高线最密到几米一条；缩小时自动变疏</span>
       </div>
+      {!create && (() => {
+        const cur = exagSetOf(m), auto = Math.round(exagFor(gridStepDeg(m) * kmPerDeg(m), 0));
+        return (
+          <div class="setrow"><label for="sw_exag">晕渲夸张</label>
+            {/* ⚠ 选中态落在 option 的 selected 上：核心 Preact 的 <select defaultValue> 不生效；档外值另立一项，免得「什么都不改点应用」抹掉它 */}
+            <select id="sw_exag">
+              <option value="" selected={cur == null}>自动（按格子大小，这张图约 {auto} 倍）</option>
+              {EXAG_CHOICES.map(v => <option key={v} value={String(v)} selected={cur === v}>{v} 倍</option>)}
+              {cur != null && !EXAG_CHOICES.includes(cur) && <option value={String(cur)} selected>（自定义）{cur} 倍</option>}
+            </select>
+            <span class="sub" title="放大看时坡度按真实值的几倍打光，缩到整幅时减半。自动＝按格子大小定：格子越粗，图上一格的坡越缓，夸张就越大，程序化地形靠它显出山形；用真实高程画的图坡度本来就对，选 1～8 倍更接近地图集。本机偏好「山影深浅」再乘在它上面">坡度按真实值的几倍打光；只改画面，随时可改</span>
+          </div>
+        );
+      })()}
       {!create && (
         /* 图幅外只定碰到图幅边的水体是海还是内陆湖；图廓外一律铺纸，与它无关 */
         <div class="setrow" role="group" aria-labelledby="sw_out_lab"><label id="sw_out_lab">图幅外</label>
