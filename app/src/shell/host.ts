@@ -5,7 +5,7 @@ import { isGen2, mesoKey, riverParams, type Gen2MesoField, type GenRiver, type U
 import { snapField } from "../core/snap.ts";
 import { snapInput, type SnapSource } from "../core/tactical.ts";
 import { genRiverEdgesOf } from "../core/world.ts";
-import { buildElevField, buildSurface, coarseField, fieldPlusDelta, dropWeights, upliftCells, type ElevField, type RuleField, type Surface } from "../core/elev.ts";
+import { buildElevField, buildSurface, coarseField, edgeSeaCells, fieldPlusDelta, dropWeights, upliftCells, type ElevField, type RuleField, type Surface } from "../core/elev.ts";
 import { erodeBasis, erodeGate, erodeInput, erodeKey, hovSig, ultraInput, upscaleOf, workNest, type ErodeInput, erodeMode } from "../core/erode.ts";
 import { tilePlan, type TilePlan } from "../core/tiles.ts";
 import type { NestBase, NestSrc } from "../core/nested.ts";
@@ -13,7 +13,7 @@ import { fieldCacheGet, fieldCachePut } from "../data/fieldcache.ts";
 import { tileCacheGet, tileCachePut } from "../data/tilecache.ts";
 import { mesoCacheGet, mesoCachePut } from "../data/mesocache.ts";
 import { createTileManager } from "./tiles.ts";
-import { worldSig, yearSig, gridVerSig, erodePhaseSig, erodeProgSig, rendererSig, ruleFieldSig, tilesDownSig, mesoDownSig, cellsVerSig, inStroke, mutateWorldLive, readOnlySig, selSig } from "../app/state.ts";
+import { worldSig, yearSig, gridVerSig, edgeSeaSig, erodePhaseSig, erodeProgSig, rendererSig, ruleFieldSig, tilesDownSig, mesoDownSig, cellsVerSig, inStroke, mutateWorldLive, readOnlySig, selSig } from "../app/state.ts";
 import { syncGenRivers } from "../app/editops.ts";
 import { terrMetaKey } from "../app/history.ts";
 import { $ } from "./dom.ts";
@@ -544,6 +544,7 @@ export function createHost(ctx: ShellCtx): Host {
     lastEg = eg; lastEh = ehSig;
     sfNow = buildSurface(ctx.meta, hovs, ctx.grid!, yearSig.value);
     ctx.wsurf = sfNow.wsurf;
+    { const n = edgeSeaCells(ctx.meta, ctx.grid!, sfNow.wsurf); if (n !== edgeSeaSig.peek()) edgeSeaSig.value = n; }
     const coarseNow = sfNow.field;   // 含涂改的粗格场：显示与规则的增量来源
     /* 手动 / 关闭档且侵蚀的 Grid 与高程涂改都没换＝侵蚀输入一字没变：不撤单、不发单、不换场，只把之后的涂改增量叠回已定形的场（精修在屏也留着）——
        「笔落即最终」的落点就在这里。关闭档从无工作档，走不到这一支。

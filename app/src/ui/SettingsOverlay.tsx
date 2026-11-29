@@ -23,7 +23,7 @@ import { tget } from "../core/util.ts";
 import { gridGeom, gridStepDeg } from "../core/grid.ts";
 import { kmPerDeg, flatKmPerDeg } from "../core/geo.ts";
 import { brushRadiusCells, brushActualKm, fmtBrushKm, BRUSH_NOTCHES } from "../core/brush.ts";
-import { calOverlaySig, calTemplatesSig, closeSettings, isTacSig, libActionsSig, mutateWorld, prefsOpenSig, selSig, settingsSig, showToast, worldSig, readOnlySig, type SettingsMode } from "../app/state.ts";
+import { calOverlaySig, calTemplatesSig, closeSettings, edgeSeaSig, isTacSig, libActionsSig, mutateWorld, prefsOpenSig, selSig, settingsSig, showToast, worldSig, readOnlySig, type SettingsMode } from "../app/state.ts";
 import { regenRivers, setErodeMode } from "../app/editops.ts";
 import { pickCalendarCfg } from "../data/calstore.ts";
 import { fmtBytes, requestPersist, storageState, type StorageState } from "../data/persist.ts";
@@ -616,6 +616,9 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
           <label><input type="radio" name="sw_out" value="land" defaultChecked={inland} /> 陆地</label>
           <span class="sub" title="选「海」：碰到图廓的水体水面按 0 米。选「陆地」：按内陆湖、水面取湖岸最低处——从内陆剪出来、湖被图廓切开的图选它。自动生成的海不受此项影响">碰到图廓的水算海还是湖；与图廓外画纸无关</span>
         </div>
+      )}
+      {!create && !inland && edgeSeaSig.value > 0 && (
+        <div class="hint">图廓上有 {edgeSeaSig.value} 格水按海算（水面 0 m）。如果它们是被图廓切开的湖，把「图幅外」改成陆地。</div>
       )}
       {!create && <ErodeRow cur={erodeMode(m)} />}
 

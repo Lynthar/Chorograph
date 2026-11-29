@@ -28,6 +28,8 @@ function loopSet(loops: Pt[][], smooth: number): LoopSet {
 }
 /** 整环离屏多远就不进路径（px）：描边半宽 1.2 再留一点抗锯齿的余量 */
 const LOOP_PAD = 3;
+/** 判「贴着图廓经度」的容差（度）：环在图廓上的点就是图廓经度本身，平滑只在两个同为图廓经度的点间取加权和 */
+const SEAM_EPS = 1e-6;
 /** 涂域环首算的逐帧额度：每层首算要扫整张地图格网，层多的外来档一帧算完会冻住页面。
     spent 累计本帧首算耗时、done 计本帧算了几层，达 ms 后余下未缓存的层留到下一帧（skipped 计数，调用方据此续画）；
     至少算完一层才判额度＝每帧必前进（地形先吃掉整帧时间也不会饿死）。ms＝Infinity 即一次算全（出图要完整）。 */
@@ -49,6 +51,9 @@ export function drawFactions(ctx: CanvasRenderingContext2D, cam: Camera, meta: M
         /* 涂绘疆域：全部层的环并进一条路径 evenodd 填充（内环成洞），标签落在最大环质心（对齐旧 drawPolitics） */
         let big: Float64Array | null = null, labMax = -1;
         const k = 1 / cam.degPerPx, cosk = viewCosK(cam), cx = cam.w / 2, cy = cam.h / 2, sh = cam.lonShift || 0;
+        const bbx = (meta || {}).bbox, seam = !!bbx && (meta || {}).worldModel !== "flat" && bbx.lonMax - bbx.lonMin >= 360 - SEAM_EPS;
+        const vis: Float64Array[] = [];
+        let touch = false;
         ctx.beginPath();
         for (const L of pls) {
           let c = LOOP_CACHE.get(L);
@@ -69,9 +74,23 @@ export function drawFactions(ctx: CanvasRenderingContext2D, cam: Camera, meta: M
             ctx.moveTo(cx + (a[0] + sh - cam.lon0) * k * cosk, cy - (a[1] - cam.lat0) * k);
             for (let i = 2; i < a.length; i += 2) ctx.lineTo(cx + (a[i] + sh - cam.lon0) * k * cosk, cy - (a[i + 1] - cam.lat0) * k);
             ctx.closePath();
+            vis.push(a);
+            if (seam && (b[0] <= bbx!.lonMin + SEAM_EPS || b[2] >= bbx!.lonMax - SEAM_EPS)) touch = true;
           }
         }
         ctx.fillStyle = hexA(col, 0.18); ctx.fill("evenodd");
+        if (touch) {   // 整球图：环贴着 ±180° 图廓走的段是图幅接缝、不是边界，描边跳过（填充照旧）
+          const onSeam = (x: number) => Math.abs(x - bbx!.lonMin) < SEAM_EPS || Math.abs(x - bbx!.lonMax) < SEAM_EPS;
+          ctx.beginPath();
+          for (const a of vis) {
+            const n = a.length / 2;
+            ctx.moveTo(cx + (a[0] + sh - cam.lon0) * k * cosk, cy - (a[1] - cam.lat0) * k);
+            for (let q = 1; q <= n; q++) {
+              const i = (q % n) * 2, x = cx + (a[i] + sh - cam.lon0) * k * cosk, y = cy - (a[i + 1] - cam.lat0) * k;
+              if (onSeam(a[i]) && onSeam(a[((q - 1) % n) * 2])) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+            }
+          }
+        }
         ctx.lineWidth = 2.4; ctx.strokeStyle = hexA(col, 0.85); ctx.stroke();
         if (big) {   // 标签落在最大环的质心（投影后各点的平均）
           let sx = 0, sy = 0;

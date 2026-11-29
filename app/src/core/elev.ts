@@ -667,6 +667,16 @@ export function baseElev(meta: Meta | undefined, grid: Grid): Float32Array { ret
 /** 不看高程涂改时的每格水面（海 0 / 内陆湖在岸线类型高程；陆格取相邻水体水面）：连续基底的参照。
     ⚠ 屏上与侵蚀用的水面取 buildSurface 的 wsurf（湖面随岸边的涂改变）——拿这份去判水陆，涂过岸的湖就对不上高程场。 */
 export function waterSurface(meta: Meta | undefined, grid: Grid): Float32Array { return baseFields(meta, grid).wsurf; }
+/** 图廓上按海算（水面恰为 0）的水格数；v2 图与「图幅外＝陆地」的图恒 0——前者的海由生成器定，后者碰图廓的水都按湖算 */
+export function edgeSeaCells(meta: Meta | undefined, grid: Grid, wsurf: Float32Array): number {
+  if (isGen2(meta) || (meta && meta.outside === "land")) return 0;
+  const { cols, rows } = grid;
+  let n = 0;
+  const one = (r: number, c: number) => { const t = grid.cells[r][c]; if (t && terrainProps(t).lf === "water" && wsurf[r * cols + c] === 0) n++; };
+  for (let c = 0; c < cols; c++) { one(0, c); if (rows > 1) one(rows - 1, c); }
+  for (let r = 1; r < rows - 1; r++) { one(r, 0); if (cols > 1) one(r, cols - 1); }
+  return n;
+}
 function baseFields(meta: Meta | undefined, grid: Grid): BaseFields {
   const hit = baseMemo.get(grid);
   if (hit) return hit;
@@ -792,6 +802,25 @@ export function buildElevField(meta: Meta | undefined, hov: HeightOverride[] | u
 }
 
 /** 粗格高程场与它的水面（同一次计算，两者必须成对用） */
+const hovCoverMemo = new WeakMap<object, { grid: Grid; len: number; year: number; m: Uint8Array }>();
+/**
+ * 被生效的高程涂改盖到的格（行主序，1＝盖到；没有涂改返 null）。结果只读。
+ * 按涂改数组、长度、网格实例与年份记忆：增删涂改必须换新数组或改了长度，原地增删＝读到旧的覆盖。
+ */
+export function hovCover(meta: Meta | undefined, hov: readonly HeightOverride[] | undefined, grid: Grid, yearNow: number): Uint8Array | null {
+  if (!hov || !hov.length) return null;
+  const hit = hovCoverMemo.get(hov);
+  if (hit && hit.grid === grid && hit.len === hov.length && hit.year === yearNow) return hit.m;
+  const { cols } = grid, m = new Uint8Array(cols * grid.rows);
+  for (const o of hov) {
+    if (!activeAt(o, yearNow) || !dhOf(o, meta)) continue;
+    const rc = stampRect(o, grid);
+    if (rc) for (let r = rc.r0; r <= rc.r1; r++) m.fill(1, r * cols + rc.c0, r * cols + rc.c1 + 1);
+  }
+  hovCoverMemo.set(hov, { grid, len: hov.length, year: yearNow, m });
+  return m;
+}
+
 export interface Surface {
   /** 整幅高程场（行主序，与 grid.cells 对齐） */
   field: Float32Array;

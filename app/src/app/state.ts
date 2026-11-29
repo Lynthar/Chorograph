@@ -259,6 +259,8 @@ export const canRedoSig = signal(false);
 export const editVerSig = signal(0);
 /** 需要重建地形网格的改动 +1（terrainOverrides/meta 地形参数；撤销重做按 terrKey 判定） */
 export const gridVerSig = signal(0);
+/** 图廓上按海算的水格数（host 随水面更新，core/elev.edgeSeaCells）：设置里「图幅外」那一行据此提示被图廓切开的湖 */
+export const edgeSeaSig = signal(0);
 
 function syncHistFlags(): void {
   batch(() => {

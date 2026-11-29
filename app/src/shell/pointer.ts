@@ -10,7 +10,8 @@ import { climateAt, zoneIndex, zoneStep } from "../core/climzone.ts";
 import { BRUSH_NOTCHES, brushRadiusCells, brushDabStepDeg, interpolatePath } from "../core/brush.ts";
 import { adjacentPhaseT, ownerAt, phasesOf } from "../core/time.ts";
 import { calOf, fmtWhen } from "../core/calendar.ts";
-import { elevUnitM, elevSmooth, heightStepM, upliftOn } from "../core/elev.ts";
+import { elevUnitM, elevSmooth, heightStepM, hovCover, upliftOn } from "../core/elev.ts";
+import { isGen2 } from "../core/gen2.ts";
 import { distKm } from "../core/geo.ts";
 import { esc, fmtKm, tget } from "../core/util.ts";
 import { edgeLenKm, polylineKm, rdp } from "../core/geometry.ts";
@@ -676,13 +677,22 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
       if (ctx.grid) {
         const g = ctx.grid, f = ctx.ruleField, lonD = dataLon(ctx.meta, ll[0]);
         if (lonD >= g.bb.lonMin && lonD <= g.bb.lonMax && ll[1] >= g.bb.latMin && ll[1] <= g.bb.latMax) {
-          if (f) hTxt = ` ｜ 高程≈${Math.round(elevSmooth(f.data, f, lonD, ll[1]) * elevUnitM(ctx.meta))}m`;   // 规则场（工作档；精修只进画面）——读数不随机器与时序变
+          const ri = Math.floor((ll[1] - g.bb.latMin) / g.step), ci = Math.floor((lonD - g.bb.lonMin) / g.step), gi = ri * g.cols + ci;
+          const row = g.cells[ri], cell = row && row[ci];
+          const wr = g.meso && g.meso.water, k = wr && row ? wr.at[gi] : -1;
+          if (f) {   // 规则场（工作档；精修只进画面）——读数不随机器与时序变
+            const U = elevUnitM(ctx.meta), e = elevSmooth(f.data, f, lonD, ll[1]);
+            const ws = ctx.wsurf && cell && terrainProps(cell).lf === "water" && k < 0 ? ctx.wsurf[gi] : null;
+            if (ws == null) hTxt = ` ｜ 高程≈${Math.round(e * U)}m`;
+            else {   // 水上报水面；湖底与海底是数据给的（v2 生成、母图快照、高程涂改）才报水深，类型表推出来的不报
+              const w = worldSig.peek();
+              const data = isGen2(ctx.meta) || !!(w && w.terrainSnap) || !!(w && hovCover(ctx.meta, w.heightOverrides, g, yearSig.peek())?.[gi]);
+              hTxt = ` ｜ 水面 ${Math.round(ws * U)}m${data && e < ws ? ` ｜ 水深≈${Math.round((ws - e) * U)}m` : ""}`;
+            }
+          }
           /* 光标处的地貌·生态（2026-08-19 用户点单，接在高程之后）：读**网格现值**＝初稿叠涂改，与画布
              所见同源；显示名一律走 terrainProps.名 单一真源（纯地貌／plain 基底取生态名／其余「地貌·生态」）。 */
-          const row = g.cells[Math.floor((ll[1] - g.bb.latMin) / g.step)];
-          const cell = row && row[Math.floor((lonD - g.bb.lonMin) / g.step)];
           if (cell) hTxt += ` ｜ ${terrainProps(cell).名}`;
-          const wr = g.meso && g.meso.water, k = wr && row ? wr.at[Math.floor((ll[1] - g.bb.latMin) / g.step) * g.cols + Math.floor((lonD - g.bb.lonMin) / g.step)] : -1;
           if (wr && k >= 0) { const b = wr.list[k]; hTxt += ` ｜ ${BASIN_KIND[b.kind]} · ${b.kind === 2 ? "盆底" : "水面"} ${Math.round(b.surfM)}m · ${Math.round(b.areaKm2)} km²`; }   // 画的盆成了什么（水量平衡定）
         }
       }

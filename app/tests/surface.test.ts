@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { buildGridCells, gridGeom, type Grid } from "../src/core/grid.ts";
 import { blankTacticalWorld } from "../src/core/tactical.ts";
-import { baseElev, buildElevField, buildSurface, fieldPlusDelta, waterSurface, LAND_FLOOR, NO_WATER, SHORE_LAND } from "../src/core/elev.ts";
+import { baseElev, buildElevField, buildSurface, edgeSeaCells, fieldPlusDelta, hovCover, waterSurface, LAND_FLOOR, NO_WATER, SHORE_LAND } from "../src/core/elev.ts";
 import { erodeField, erodeInput, erodeKey } from "../src/core/erode.ts";
 import type { HeightOverride, Meta, TerrainOverride } from "../src/core/types.ts";
 
@@ -200,5 +200,39 @@ describe("基面、水面与粗格场逐位钉着（战术图细格）", () => {
     assert.deepStrictEqual(b.p, pa, "多一片林：类型高度没变");
     assert.strictEqual(baseElev(TM, b.g), baseElev(TM, a.g));
     for (const [ov, want] of [[C, pc], [A, pa], [C, pc], [B, pa], [C, pc], [A, pa]] as const) assert.deepStrictEqual(four(ov).p, want);
+  });
+});
+
+describe("高程涂改盖到哪些格（hovCover：底栏据此判水深是不是数据给的）", () => {
+  it("只记生效、幅度非零的涂改；粗章盖到它罩住的每一格", () => {
+    const g = buildGridCells(M, [], 0);
+    const hov: HeightOverride[] = [hv(1, 1, -0.2), { ...hv(2, 2, 0.3), since: 5 }, hv(3, 3, 0), { lon: 105, lat: 35, dh: -0.1, step: 2 }];
+    const m = hovCover(M, hov, g, 0)!;
+    const on = [...m.keys()].filter(i => m[i]).sort((a, b) => a - b);
+    assert.deepStrictEqual(on, [at(g, 1, 1), at(g, 4, 4), at(g, 5, 4), at(g, 4, 5), at(g, 5, 5)].sort((a, b) => a - b));
+    assert.strictEqual(hovCover(M, hov, g, 6)![at(g, 2, 2)], 1, "拨到时段内就算");
+    assert.strictEqual(hovCover(M, [], g, 0), null);
+  });
+  it("同一数组同一网格同一年份沿用；加了一条、换了网格就重算", () => {
+    const g = buildGridCells(M, [], 0), hov = [hv(1, 1, -0.2)];
+    const a = hovCover(M, hov, g, 0);
+    assert.strictEqual(hovCover(M, hov, g, 0), a);
+    hov.push(hv(6, 6, 0.1));
+    const b = hovCover(M, hov, g, 0)!;
+    assert.notStrictEqual(b, a);
+    assert.strictEqual(b[at(g, 6, 6)], 1);
+    assert.notStrictEqual(hovCover(M, hov, buildGridCells(M, [wt(0, 0)], 0), 0), b);
+  });
+});
+
+describe("图廓上按海算的水格（edgeSeaCells：设置里提示被图廓切开的湖）", () => {
+  it("碰图廓的水按海算、数格；图廓内的湖不算；图幅外是陆地时恒 0", () => {
+    const g = buildGridCells(M, [wt(0, 3), wt(1, 3), wt(4, 4), wt(5, 4)], 0);
+    const sea = buildSurface(M, [], g, 0);
+    assert.strictEqual(edgeSeaCells(M, g, sea.wsurf), 1, "只有 (0,3) 在图廓上");
+    const ML: Meta = { ...M, outside: "land" }, gl = buildGridCells(ML, [wt(0, 3), wt(1, 3)], 0);
+    assert.strictEqual(edgeSeaCells(ML, gl, buildSurface(ML, [], gl, 0).wsurf), 0);
+    const gi = buildGridCells(M, [wt(4, 4), wt(5, 4)], 0);
+    assert.strictEqual(edgeSeaCells(M, gi, buildSurface(M, [], gi, 0).wsurf), 0, "湖在图廓里");
   });
 });
