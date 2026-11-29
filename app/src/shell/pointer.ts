@@ -684,9 +684,9 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
             const U = elevUnitM(ctx.meta), e = elevSmooth(f.data, f, lonD, ll[1]);
             const ws = ctx.wsurf && cell && terrainProps(cell).lf === "water" && k < 0 ? ctx.wsurf[gi] : null;
             if (ws == null) hTxt = ` ｜ 高程≈${Math.round(e * U)}m`;
-            else {   // 水上报水面；湖底与海底是数据给的（v2 生成、母图快照、高程涂改）才报水深，类型表推出来的不报
-              const w = worldSig.peek();
-              const data = isGen2(ctx.meta) || !!(w && w.terrainSnap) || !!(w && hovCover(ctx.meta, w.heightOverrides, g, yearSig.peek())?.[gi]);
+            else {   // 水上报水面；湖底与海底是数据给的（v2 生成、第四版快照存了床面、高程涂改）才报水深，类型表推出来的不报
+              const w = worldSig.peek(), bed = g.snap && g.snap.bed;
+              const data = isGen2(ctx.meta) || !!(bed && bed[gi] === bed[gi]) || !!(w && hovCover(ctx.meta, w.heightOverrides, g, yearSig.peek())?.[gi]);
               hTxt = ` ｜ 水面 ${Math.round(ws * U)}m${data && e < ws ? ` ｜ 水深≈${Math.round((ws - e) * U)}m` : ""}`;
             }
           }

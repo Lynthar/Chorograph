@@ -240,13 +240,15 @@ export interface Unit extends Timed {
  * - bb / step / cols / rows：类别栅格的范围、格边（度）与行列数，行自南起
  * - names / runs：类别表（复合地类串）与行程 [类号, 长度, …]，行主序连续
  * - sea：names 里代表海的那个水类的下标（−1＝没有海）；别的水类是湖
- * - hstep / hcols / hrows / h：基底高程样点的间距（度）、行列数与 base64 的 Float32LE（米）；样点在格心、原点同 bb，水域上的样点存水面
+ * - hstep / hcols / hrows / h：基底高程样点的间距（度）、行列数与 base64 的 Float32LE（米）；样点在格心、原点同 bb，水域上的样点存水面（第四版存床面）
  * - riv：带过来的河在这份底稿上的河道（见 SnapRiv）；没有河＝缺键
  * - v：读法版本，生成时盖章。缺键＝第一版：地貌被涂改换掉的格回到那种地貌的类型高度，谷底格照单全收高程涂改。
  *   2＝换掉地貌的格以当地基准面为底（core/snap.snapBase），谷底格换了地貌仍是谷底，高程涂改不让河上坡（core/elev.floorPaint）
  *   3＝第二版之上，原是水的格换成陆地时以那片水的水面为底（core/snap.snapFillBase），地貌高度另按「剩下的水也当平原」算
+ *   4＝第三版之上，水域上的样点存床面（海底、湖底；没有床面数据的存 NaN，读作类型深度）：水面由展开时推（海 0，湖取挨着它的陆样点的最低值），水格的床面按离水面多深给
+ * - src："import"＝导入的高程（设置里「地形初稿」显示的名字）；缺键＝从母图或战场模板生成的
  */
-export interface TerrainSnap { bb: BBox; step: number; cols: number; rows: number; names: string[]; sea: number; runs: number[]; hstep: number; hcols: number; hrows: number; h: string; riv?: SnapRiv; v?: 2 | 3 }
+export interface TerrainSnap { bb: BBox; step: number; cols: number; rows: number; names: string[]; sea: number; runs: number[]; hstep: number; hcols: number; hrows: number; h: string; riv?: SnapRiv; v?: 2 | 3 | 4; src?: "import" }
 /**
  * 快照里的河道：展开时沿它刻出河谷，侵蚀把它压过的格当基准面。
  * - n：各条河道的顶点数（自上游向下游）

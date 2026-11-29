@@ -34,7 +34,7 @@ const surf = (s: TerrainSnap, ov: TerrainOverride[] = []): Float32Array => build
 
 describe("母图快照第三版：把水涂成陆", () => {
   it("版本键认 2 与 3；第三版带着水格的水面（海 0、湖 90 m），也按第二版的其余读法", () => {
-    assert.ok(snapOk(s3) && snapOk(s2) && !snapOk({ ...bare, v: 4 }));
+    assert.ok(snapOk(s3) && snapOk(s2) && !snapOk({ ...bare, v: 5 as 4 }));
     const f = snapField(s3, G)!;
     assert.ok(f.v3 === true && f.v2 === true && f.wl);
     assert.strictEqual(f.wl![at(15, 10)], 0);
@@ -87,5 +87,50 @@ describe("母图快照第三版：把水涂成陆", () => {
   it("陆上换地貌与第二版逐位相同", () => {
     const ov = block(7, 10, 9, 13, "hill"), f3 = field(s3, ov), f2 = field(s2, ov);
     for (let i = 0; i < N * N; i++) assert.strictEqual(f3[i], f2[i], `第 ${i} 格不同`);
+  });
+});
+
+/* 第四版：同一张图，水域上的样点改存床面（海底自岸 −300 m 起向东每格深 10 m，湖底 60 m）；水面靠展开时推 */
+const bedHm = Float32Array.from(hm, (v, i) => { const c = i % N; return c >= 12 ? -300 - 10 * (c - 12) : lake(c, (i / N) | 0) ? 60 : v; });
+const s4: TerrainSnap = { ...packSnap(BB, G.step, N, N, ["plain", "water", "water"], 1, cls, G.step, N, N, bedHm), v: 4, src: "import" };
+
+describe("母图快照第四版：水样点存床面", () => {
+  it("版本键认 4、来源只认 import；水面推得与第三版存的一样（海 0、湖取挨着它的陆样点最低的 90 m），床面另给", () => {
+    assert.ok(snapOk(s4) && !snapOk({ ...s4, src: "x" as "import" }));
+    const f = snapField(s4, G)!, f3 = snapField(s3, G)!;
+    assert.ok(f.v4 === true && f.v3 === true && f.v2 === true && f.bed && f3.bed === undefined);
+    assert.deepStrictEqual(f.wl, f3.wl);
+    assert.strictEqual(f.bed![at(4, 4)], 60);
+    assert.strictEqual(f.bed![at(15, 10)], -330);
+    assert.ok(Number.isNaN(f.bed![at(8, 10)]), "陆格不该有床面");
+  });
+  it("湖样点存 NaN＝没有床面数据：湖面照样由岸定，湖底读作类型深度，陆地不受影响", () => {
+    const nb: TerrainSnap = { ...packSnap(BB, G.step, N, N, ["plain", "water", "water"], 1, cls, G.step, N, N, bedHm.map((v, i) => cls[i] === 2 ? NaN : v)), v: 4 };
+    const f = snapField(nb, G)!, a = buildSurface(M, [], gridOf(nb), 0), t = buildSurface(M, [], gridOf(s3), 0);
+    assert.ok(Number.isNaN(f.bed![at(4, 4)]) && f.bed![at(15, 10)] === -330);
+    assert.strictEqual(f.wl![at(4, 4)], 90);
+    for (let r = 3; r <= 6; r++) for (let c = 3; c <= 6; c++) {
+      assert.ok(Math.abs(a.wsurf[at(c, r)] * U - 90) < 0.05);
+      assert.strictEqual(a.wsurf[at(c, r)] - a.field[at(c, r)], t.wsurf[at(c, r)] - t.field[at(c, r)], `湖 (${c},${r}) 的深度该同不读床面的第三版`);
+    }
+    for (let i = 0; i < N * N; i++) if (!cls[i]) assert.ok(Math.abs(a.field[i] * U - hm[i]) < 0.05);
+  });
+  it("第四版只钳紧挨着水的一圈、不抬：离湖两三格的低地照样点（第三版把它们抬到湖面之上）", () => {
+    const f = snapField(s4, G)!, f3 = snapField(s3, G)!;
+    for (let i = 0; i < N * N; i++) if (!cls[i]) assert.ok(Math.abs(f.m[i] - hm[i]) < 1e-3, `陆格 ${i}：${f.m[i]} 对样点 ${hm[i]}`);
+    assert.ok(f3.m[at(9, 4)] > hm[at(9, 4)] + 20, "第三版的读法变了");
+  });
+  it("屏上：陆地落在样点上、湖面是岸上最低的 90 m；海底落在床面上，湖底不浅于快照里离湖面的 30 m", () => {
+    const a = buildSurface(M, [], gridOf(s4), 0);
+    for (let i = 0; i < N * N; i++) if (!cls[i]) assert.ok(Math.abs(a.field[i] * U - hm[i]) < 0.05, `陆格 ${i}：${(a.field[i] * U).toFixed(2)} 对 ${hm[i]} m`);
+    for (let r = 3; r <= 6; r++) for (let c = 3; c <= 6; c++) assert.ok(Math.abs(a.wsurf[at(c, r)] * U - 90) < 0.05, `湖面 (${c},${r}) ${(a.wsurf[at(c, r)] * U).toFixed(2)} m`);
+    for (let c = 12; c < N; c++) {
+      const z = a.field[at(c, 10)] * U;
+      assert.ok(Math.abs(z - (-300 - 10 * (c - 12))) < 0.05, `海 (${c},10) ${z.toFixed(2)} m`);
+    }
+    for (let r = 3; r <= 6; r++) for (let c = 3; c <= 6; c++) {
+      const d = (a.wsurf[at(c, r)] - a.field[at(c, r)]) * U;
+      assert.ok(d >= 30 - 1e-3, `湖 (${c},${r}) 只深 ${d.toFixed(1)} m`);
+    }
   });
 });

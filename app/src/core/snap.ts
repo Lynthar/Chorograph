@@ -9,7 +9,7 @@ export const SNAP_H_CELLS = 4;
 export const SNAP_MAX_DIM = 2048;
 /** 类别表上限：复合地类远少于它，超了是坏档 */
 const SNAP_MAX_NAMES = 256;
-/** 挨着水的陆格钳到水面之上的范围（格）与每远一格抬高的量（米） */
+/** 挨着水的陆格钳到水面之上的范围（格）与每远一格抬高的量（米）。第四版只钳紧挨着水的一圈、不抬：样点与格一样密，钳远了会把湖下游的低地抬到湖面 */
 const SHORE_CLAMP_CELLS = 3, SHORE_CLAMP_M = 2;
 /** 谷坡（米/米）：河谷在谷底之外按它回到原地面。存进快照，改它只影响之后生成的图 */
 export const SNAP_VALLEY_SLOPE = 0.15;
@@ -32,9 +32,10 @@ const SNAP_BASE_R = 8, SNAP_BASE_PCT = 0.25, SNAP_BASE_STRIDE = 2;
  *   vn＝各条河道的顶点数（自上游向下游）；vj＝各条河道末端汇入的那个顶点的序号（不汇入别的河道＝−1）
  * - v3：按第三版读（第二版之上，原是水的格换成陆地时以那片水的水面为底）；第三版 v2 同样为真。
  *   wl＝快照里水格的水面（米，别的格 NaN），只在第三版给
+ * - v4：按第四版读（第三版之上，水样点存床面）；第四版 v3、v2 同样为真。bed＝水格的床面（米；陆格与没有床面数据的水格 NaN），只在第四版给
  */
 export interface SnapField { cols: number; rows: number; cells: string[][]; has: Uint8Array; m: Float32Array; sea: Uint8Array; chan: Float32Array | null;
-  v2?: boolean; ord?: Int32Array | null; vz?: Float32Array | null; vn?: Int32Array | null; vj?: Int32Array | null; v3?: boolean; wl?: Float32Array | null }
+  v2?: boolean; ord?: Int32Array | null; vz?: Float32Array | null; vn?: Int32Array | null; vj?: Int32Array | null; v3?: boolean; wl?: Float32Array | null; v4?: boolean; bed?: Float32Array | null }
 
 const b64ToBytes = (s: string): Uint8Array => { const bin = atob(s), o = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) o[i] = bin.charCodeAt(i); return o; };
 const bytesToB64 = (a: Uint8Array): string => { let s = ""; for (let i = 0; i < a.length; i += 0x8000) s += String.fromCharCode(...a.subarray(i, i + 0x8000)); return btoa(s); };
@@ -66,7 +67,8 @@ export function snapOk(s: unknown): s is TerrainSnap {
   }
   if (n !== t.cols * t.rows) return false;
   if (t.riv != null && !rivOk(t.riv)) return false;
-  if (t.v != null && t.v !== 2 && t.v !== 3) return false;
+  if (t.v != null && t.v !== 2 && t.v !== 3 && t.v !== 4) return false;
+  if (t.src != null && t.src !== "import") return false;
   return typeof t.h === "string" && t.h.length === 4 * Math.ceil(t.hcols * t.hrows * 4 / 3);
 }
 
@@ -258,6 +260,33 @@ export function snapFillBase(f: SnapField): Float32Array | null {
   fillMemo.set(f, out);
   return out;
 }
+/**
+ * 第四版：水样点存的是床面，换成水面那一份给展开用（kind：0 陆、1 海、2 湖，逐样点）。海 0；湖按四邻连通成片，
+ * 取挨着这一片（八邻）的陆样点的最低值，一个陆样点都挨不着就取这一片最浅的床面。连通与挨着的判法同屏上的水体与岸格（core/elev）。
+ * R 里水样点的 NaN＝没有床面数据（陆样点的 NaN 调用方已换成 0）。
+ */
+function waterTop(R: Float32Array, hc: number, hr: number, kind: Uint8Array): Float32Array {
+  const H = R.slice(), seen = new Uint8Array(R.length), q: number[] = [];
+  for (let i = 0; i < R.length; i++) if (kind[i] === 1) H[i] = 0;
+  for (let i0 = 0; i0 < R.length; i0++) {
+    if (kind[i0] !== 2 || seen[i0]) continue;
+    let lo = Infinity, top = -Infinity;
+    q.length = 0; q.push(i0); seen[i0] = 1;
+    for (let k = 0; k < q.length; k++) {
+      const i = q[k], r = (i / hc) | 0, c = i - r * hc;
+      if (R[i] > top) top = R[i];
+      for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+        const nr = r + dr, nc = c + dc, j = nr * hc + nc;
+        if ((!dr && !dc) || nr < 0 || nc < 0 || nr >= hr || nc >= hc) continue;
+        if (kind[j] === 0) { if (R[j] < lo) lo = R[j]; }
+        else if (kind[j] === 2 && !seen[j] && (!dr || !dc)) { seen[j] = 1; q.push(j); }
+      }
+    }
+    const lv = lo < Infinity ? lo : top > -Infinity ? top : 0;   // 床面也全是 NaN（没有数据）就按 0
+    for (const i of q) H[i] = lv;
+  }
+  return H;
+}
 /* 样点栅格上隔 SNAP_BASE_STRIDE 取一个，各取窗口里的低分位 */
 function baseLattice(H: Float32Array, hc: number, hr: number, skip: Uint8Array | null = null): { L: Float32Array; lc: number; lr: number } {
   const S = SNAP_BASE_STRIDE, Rw = SNAP_BASE_R, lc = Math.ceil(hc / S), lr = Math.ceil(hr / S), L = new Float32Array(lc * lr), buf = new Float32Array((2 * Rw + 1) * (2 * Rw + 1));
@@ -271,7 +300,7 @@ function baseLattice(H: Float32Array, hc: number, hr: number, skip: Uint8Array |
 }
 /**
  * 把快照展开到一张地形网格上。坏档与空缺都返回 null（调用方按没有快照处理）。
- * 高程按样点双三次取（出界沿用边缘样点）；离水 SHORE_CLAMP_CELLS 格之内的陆格钳到那片水面之上——
+ * 高程按样点双三次取（出界沿用边缘样点）；离水 SHORE_CLAMP_CELLS 格之内的陆格钳到那片水面之上（第四版只钳一格）——
  * 样点比格粗，不钳的话岸边会有陆格低于水面，湖面跟着岸往下掉。有河道的再沿河道刻谷（carveChannel）。
  */
 export function snapField(s: TerrainSnap | undefined | null, g: { bb: BBox; step: number; cols: number; rows: number }): SnapField | null {
@@ -282,16 +311,29 @@ export function snapField(s: TerrainSnap | undefined | null, g: { bb: BBox; step
   const names = s.names.map(canonComposite), wat = names.map(t => terrainProps(t).lf === "water");
   const cls = new Uint16Array(s.cols * s.rows);
   for (let i = 0, k = 0; i < s.runs.length; i += 2) { cls.fill(s.runs[i], k, k + s.runs[i + 1]); k += s.runs[i + 1]; }
-  const hb = b64ToBytes(s.h), hv = new DataView(hb.buffer, hb.byteOffset, hb.byteLength), H = new Float32Array(s.hcols * s.hrows);
-  for (let i = 0; i < H.length; i++) { const v = hv.getFloat32(i * 4, true); H[i] = v === v && v > -1e5 && v < 1e5 ? v : 0; }   // 坏样点（非数、离谱的值）按 0
+  const hb = b64ToBytes(s.h), hv = new DataView(hb.buffer, hb.byteOffset, hb.byteLength), R = new Float32Array(s.hcols * s.hrows);
+  for (let i = 0; i < R.length; i++) { const v = hv.getFloat32(i * 4, true); R[i] = v === v && v > -1e5 && v < 1e5 ? v : s.v === 4 ? NaN : 0; }   // 坏样点（非数、离谱的值）按 0；第四版先留着，水样点的 NaN＝没有床面
   const { cols, rows } = g, n = cols * rows, has = new Uint8Array(n), m = new Float32Array(n), sea = new Uint8Array(n), isW = new Uint8Array(n), lvl = new Float32Array(n).fill(NaN), cells: string[][] = [];
-  const hAt = (c: number, r: number): number => H[Math.max(0, Math.min(s.hrows - 1, r)) * s.hcols + Math.max(0, Math.min(s.hcols - 1, c))];
-  /* 样点所在的类别格是不是水：水域上的样点存的是水面，给岸边的陆格当钳制的参照 */
-  const sampleWater = (c: number, r: number): boolean => {
-    if (c < 0 || r < 0 || c >= s.hcols || r >= s.hrows) return false;
+  /* 样点所在的类别格（出界＝−1） */
+  const sampleId = (c: number, r: number): number => {
+    if (c < 0 || r < 0 || c >= s.hcols || r >= s.hrows) return -1;
     const x = Math.floor((c + 0.5) * s.hstep / s.step), y = Math.floor((r + 0.5) * s.hstep / s.step);
-    return x < s.cols && y < s.rows && wat[cls[y * s.cols + x]];
+    return x < s.cols && y < s.rows ? cls[y * s.cols + x] : -1;
   };
+  /* 样点所在的类别格是不是水：水域上的样点存的是水面，给岸边的陆格当钳制的参照 */
+  const sampleWater = (c: number, r: number): boolean => { const id = sampleId(c, r); return id >= 0 && wat[id]; };
+  const v4 = s.v === 4, v3 = s.v === 3 || v4, v2 = s.v === 2 || v3;
+  let H: Float32Array = R;
+  if (v4) {   // 第四版存的是床面：展开照第三版走水面那一份，床面另给水格
+    const kind = new Uint8Array(R.length);
+    for (let r = 0; r < s.hrows; r++) for (let c = 0; c < s.hcols; c++) {
+      const id = sampleId(c, r), i = r * s.hcols + c;
+      if (id >= 0 && wat[id]) kind[i] = id === s.sea ? 1 : 2; else if (!(R[i] === R[i])) R[i] = 0;
+    }
+    H = waterTop(R, s.hcols, s.hrows, kind);
+  }
+  const clampAt = (A: Float32Array, c: number, r: number): number => A[Math.max(0, Math.min(s.hrows - 1, r)) * s.hcols + Math.max(0, Math.min(s.hcols - 1, c))];
+  const hAt = (c: number, r: number): number => clampAt(H, c, r), bed = v4 ? new Float32Array(n).fill(NaN) : null;
   for (let r = 0; r < rows; r++) {
     const row: string[] = new Array(cols), lat = g.bb.latMin + (r + 0.5) * g.step, y = Math.floor((lat - s.bb.latMin) / s.step);
     for (let c = 0; c < cols; c++) {
@@ -304,7 +346,7 @@ export function snapField(s: TerrainSnap | undefined | null, g: { bb: BBox; step
         isW[i] = 1; if (id === s.sea) sea[i] = 1;
         const nx = Math.round(fx), ny = Math.round(fy);   // 最近的水域样点（自己那一个不是就看一圈）
         for (let d = 0; d <= 1 && !(lvl[i] === lvl[i]); d++) for (let dy = -d; dy <= d && !(lvl[i] === lvl[i]); dy++) for (let dx = -d; dx <= d; dx++)
-          if (sampleWater(nx + dx, ny + dy)) { lvl[i] = hAt(nx + dx, ny + dy); break; }
+          if (sampleWater(nx + dx, ny + dy)) { lvl[i] = hAt(nx + dx, ny + dy); if (bed) bed[i] = clampAt(R, nx + dx, ny + dy); break; }
         continue;
       }
       const tx = fx - hx, ty = fy - hy, at = (rr: number): number => cr(hAt(hx - 1, rr), hAt(hx, rr), hAt(hx + 1, rr), hAt(hx + 2, rr), tx);
@@ -314,7 +356,8 @@ export function snapField(s: TerrainSnap | undefined | null, g: { bb: BBox; step
   }
   let front: number[] = [];
   for (let i = 0; i < n; i++) if (isW[i] && lvl[i] === lvl[i]) front.push(i);
-  for (let d = 1; d <= SHORE_CLAMP_CELLS && front.length; d++) {
+  const clampN = v4 ? 1 : SHORE_CLAMP_CELLS, clampM = v4 ? 0 : SHORE_CLAMP_M;
+  for (let d = 1; d <= clampN && front.length; d++) {
     const next: number[] = [];
     for (const i of front) {
       const r = (i / cols) | 0, c = i - r * cols;
@@ -322,13 +365,13 @@ export function snapField(s: TerrainSnap | undefined | null, g: { bb: BBox; step
         const j = k === 0 ? (c > 0 ? i - 1 : -1) : k === 1 ? (c < cols - 1 ? i + 1 : -1) : k === 2 ? (r > 0 ? i - cols : -1) : (r < rows - 1 ? i + cols : -1);
         if (j < 0 || isW[j] || !has[j] || lvl[j] === lvl[j]) continue;
         lvl[j] = lvl[i]; next.push(j);
-        const lo = lvl[j] + SHORE_CLAMP_M * d; if (m[j] < lo) m[j] = lo;
+        const lo = lvl[j] + clampM * d; if (m[j] < lo) m[j] = lo;
       }
     }
     front = next;
   }
   let chan: Float32Array | null = null, ord: Int32Array | null = null, vz: Float32Array | null = null, vn: Int32Array | null = null, vj: Int32Array | null = null;
-  const V = s.riv ? unpackRiv(s.riv) : [], v3 = s.v === 3, v2 = s.v === 2 || v3;
+  const V = s.riv ? unpackRiv(s.riv) : [];
   if (V.length) {
     const k = s.step / g.step, ox = (s.bb.lonMin - g.bb.lonMin) / g.step, oy = (s.bb.latMin - g.bb.latMin) / g.step, skip = new Uint8Array(n);
     let zmax = -Infinity, any = false;
@@ -351,7 +394,8 @@ export function snapField(s: TerrainSnap | undefined | null, g: { bb: BBox; step
     for (let i = 0; i < n && !any; i++) if (chan[i] < Infinity) any = true;
     if (!any) chan = ord = vz = vn = vj = null;
   }
-  const f: SnapField = v3 ? { cols, rows, cells, has, m, sea, chan, v2, ord, vz, vn, vj, v3, wl: waterLevels(lvl, isW, sea) }
+  const f: SnapField = v4 ? { cols, rows, cells, has, m, sea, chan, v2, ord, vz, vn, vj, v3, wl: waterLevels(lvl, isW, sea), v4, bed }
+    : v3 ? { cols, rows, cells, has, m, sea, chan, v2, ord, vz, vn, vj, v3, wl: waterLevels(lvl, isW, sea) }
     : v2 ? { cols, rows, cells, has, m, sea, chan, v2, ord, vz, vn, vj } : { cols, rows, cells, has, m, sea, chan };
   if (v2) baseThunk.set(f, () => {
     const { L, lc, lr } = baseLattice(H, s.hcols, s.hrows), out = new Float32Array(n), S = SNAP_BASE_STRIDE;

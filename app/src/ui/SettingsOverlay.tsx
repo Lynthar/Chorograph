@@ -180,7 +180,7 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
     : { 名称: "新地图", model: "sphere", radius: 10000, kmdeg: "", lonMin: 82, lonMax: 130, latMin: 22, latMax: 54,
         genStyle: gen2On ? "mono" : "continent", genSeed: seed0, genLand: 0.5, genMtn: 0.5, genIsl: 0.5, genRiv: 0.5, genWater: 0.5, vault: String((worldSig.value?.meta || {}).vault || "") };
   /* 战场模板：tplNow＝既有图是不是模板图；新建面板的预填取「以此参数新建」带来的那张图的模板与种子，没有就是河谷 */
-  const tplNow = create ? null : tplOf(m), tplPre: TplKind = (base && tplOf(base)) || "valley";
+  const tplNow = create ? null : tplOf(m), impNow = !create && !tplNow && world?.terrainSnap?.src === "import", tplPre: TplKind = (base && tplOf(base)) || "valley";
   const tplSeedPre = base && tplOf(base) && +(base.tplSeed as number) > 0 ? +(base.tplSeed as number) : seed0;
   /* 战术分支预填（「以此参数新建」自战术图进来）：中心=图幅中心、直径=纬跨×每度里程 */
   const tacPre = base && base.mapKind === "tactical" && base.bbox
@@ -558,6 +558,7 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
         {terr === "island" && <label><input type="radio" name="sw_terr" value="island" checked onChange={() => setTerr("island")} /> 四海环岛</label>}
         {terr === "snapshot" && (tplNow
           ? <label title="建图时按战场模板生成的地形；改选别的项并应用＝不再用它"><input type="radio" name="sw_terr" value="snapshot" checked onChange={() => setTerr("snapshot")} /> 战场模板</label>
+          : impNow ? <label title="导入的高程与地类；改选别的项并应用＝不再用它"><input type="radio" name="sw_terr" value="snapshot" checked onChange={() => setTerr("snapshot")} /> 导入的高程</label>
           : <label title="生成这张战术图时从母图取来的地形；改选别的项并应用＝不再用它"><input type="radio" name="sw_terr" value="snapshot" checked onChange={() => setTerr("snapshot")} /> 母图快照</label>)}
         {terr === "snapshot" && tplNow
           ? <span class="sub" title="同一个模板、同一颗种子、同一个边长生成的是同一片地形；要换一片，用「以此参数新建」改种子另建一张">{TPL_NAME[tplNow]} · 种子 {String(m.tplSeed ?? 1)}，建图时按模板生成</span>

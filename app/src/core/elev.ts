@@ -960,6 +960,7 @@ const snapMemo = new WeakMap<Grid, Float32Array | null>();
  * 第二版的快照（SnapField.v2）换掉地貌的格改以当地基准面为底：那里的类型基面按周围都是平原算（baseFields），整体垫到基准面上——
  * 平原落在基准面上，丘陵、山地从它上面按基面的坡升起来；谷底格换了地貌仍取谷底高程。
  * 第三版（SnapField.v3）原是水的格改以 snapFillBase 为底，类型基面另按「剩下的水也当平原」算（baseFields 的 snapFill 那一支）。
+ * 第四版（SnapField.v4）水格也给：床面离快照水面多深，就垫到这片水的类型水面之下多深。
  */
 export function snapDh(meta: Meta | undefined, grid: Grid): Float32Array | null {
   const sn = grid.snap;
@@ -967,11 +968,16 @@ export function snapDh(meta: Meta | undefined, grid: Grid): Float32Array | null 
   const hit = snapMemo.get(grid);
   if (hit !== undefined) return hit;
   const m = meta || {}, { cols, rows, cells } = grid, rel = reliefField(m, grid), water = waterMask(grid), U = elevUnitM(m);
-  const sw = snapSwap(grid), fill = snapFill(grid), fb = fill ? snapFillBase(sn) : null;
+  const sw = snapSwap(grid), fill = snapFill(grid), fb = fill ? snapFillBase(sn) : null, ws0 = sn.bed ? baseFields(m, grid).wsurf : null;
   let out: Float32Array | null = null, lvl: Float32Array | null = null;
   for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
     const i = r * cols + c;
-    if (!sn.has[i] || water[i]) continue;
+    if (!sn.has[i]) continue;
+    if (water[i]) {   // 第四版的水格：床面按离快照里那片水面多深，垫在这片水的类型水面之下（湖面随岸挪时床面跟着平移，深度不变）
+      if (!ws0 || !(sn.bed![i] === sn.bed![i]) || !(sn.wl![i] === sn.wl![i])) continue;
+      (out ||= new Float32Array(cols * rows))[i] = (sn.bed![i] - sn.wl![i]) / U + ws0[i] - rel[i];
+      continue;
+    }
     if (!sn.v2 && cells[r][c] !== sn.cells[r][c] && terrainProps(cells[r][c]).lf !== terrainProps(sn.cells[r][c]).lf) continue;
     out ||= new Float32Array(cols * rows);
     if (fill && fill[i]) out[i] = fb![i] / U - LANDFORM.plain.elev;
