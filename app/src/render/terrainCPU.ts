@@ -13,7 +13,7 @@ import { elevBilinear, elevSmooth, waterMask, type ElevField, type RuleField } f
 import { zoneColMix, zoneTreeMix, zoneWeightsAt, ZONE_N, type ZoneWeights } from "./zones.ts";
 import { airK, albM, beachK, blendSharp, cavOf, climRampColor, contourK, fbmRough, haloK, latShift, lodF, macroK, marshK, materialFor, meadowK, micro, octaveGate, decoGate, marshGate, patchN, poolGate, poolMask, rampColor, rockK, rockT,
   sandK, shadeOf, shoreElev, shoreK, slopeRidge, slopeRough, slopeSoft, snowAt, snowLine, snowSlope, texAt, texPatchK, tintK, treeFade, warp2Of, warpOf, waterT, waveM,
-  albAv, poolN, sstep01 as sstep, waveWv, CONTOUR, PAPER, PAPER_RGB, FINE_STEP_K, FULL_WRAP_DEG, MICRO_F0, NRM_K, NRM_PX, FX, SHADE_LIGHT, WATER, type ClimLook } from "./material.ts";
+  albAv, poolN, sstep01 as sstep, waveWv, CONTOUR, PAPER, PAPER_RGB, FINE_STEP_K, FULL_WRAP_DEG, MICRO_F0, NRM_K, NRM_PX, FX, SHADE_LIGHT, WATER, type ClimLook, SHADE_FLAT, abyssT, seaShadeK } from "./material.ts";
 import { riverDirty, riverSD } from "./rivers.ts";
 import { bandAt, bandField } from "./beach.ts";
 import type { Grid } from "../core/grid.ts";
@@ -134,7 +134,11 @@ export function unionBB(bs: BBox[]): BBox {
 
 
 function elevRamp(e: number, ws: number, clim?: ClimLook, dl = 0): [number, number, number] {
-  if (e < ws - WATER_EPS) { const t = waterT(e, ws), D = WATER.deep, S = WATER.shallow; return [D[0] + t * (S[0] - D[0]), D[1] + t * (S[1] - D[1]), D[2] + t * (S[2] - D[2])]; }
+  if (e < ws - WATER_EPS) {
+    const t = waterT(e, ws), D = WATER.deep, S = WATER.shallow, a = abyssT(e, ws), A = WATER.abyss;
+    const c0 = D[0] + t * (S[0] - D[0]), c1 = D[1] + t * (S[1] - D[1]), c2 = D[2] + t * (S[2] - D[2]);
+    return [c0 + (A[0] - c0) * a, c1 + (A[1] - c1) * a, c2 + (A[2] - c2) * a];
+  }
   if (clim && clim.n > 0) return climRampColor(clim, e, dl);   // 气候色阶（dl＝球面图纬度改正；同 GL）
   return rampColor(e);   // 陆地分层设色（GL 同源）
 }
@@ -437,6 +441,8 @@ export function createTerrainCPU(canvas: HTMLCanvasElement): TerrainRenderer {
             col = [col[0] * m, col[1] * m, col[2] * m];
           }
         }
+        const bk = seaShadeK(ec, ws);   // 海底晕渲：乘相对平地的明暗（同 GL）
+        if (bk > 0) { const m = 1 + (sh / SHADE_FLAT - 1) * bk; col = [col[0] * m, col[1] * m, col[2] * m]; }
       }
       const q = i * 4; d[q] = col[0]; d[q + 1] = col[1]; d[q + 2] = col[2]; d[q + 3] = 255;
     }

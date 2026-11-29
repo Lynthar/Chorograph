@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import {
   airK, albAv, albM, cavOf, contourGLSL, contourK, fbmRough, gnoise, haloK, latShift, lodF, macroK, marshK, meadowK, micro, patchN, poolGate, poolMask, poolN,
   rockK, rockT, sandK, shadeGLSL, shadeOf, shoreK, slopeRidge, slopeRough, slopeSoft, snowAt, snowLine, snowSlope, texAt, texPatchK, textureGLSL, tintK, treeFade,
-  warp2Of, warpOf, waterT, waveM, waveWv, CONTOUR, FOREST_CANOPY, FX, MICRO_F0, WATER
+  warp2Of, warpOf, waterT, waveM, waveWv, abyssT, seaShadeK, SHADE_FLAT, CONTOUR, FOREST_CANOPY, FX, MICRO_F0, WATER
 } from "../src/render/material.ts";
 import { WATER_EPS } from "../src/core/constants.ts";
 
@@ -13,7 +13,7 @@ describe("两端同式的观感规则（render/material）", () => {
   it("每条规则都有同名 GLSL：TS 改了、GLSL 没跟（或反过来）就是两端观感分家", () => {
     const glsl = shadeGLSL() + "\n" + contourGLSL() + "\n" + textureGLSL();
     const names = ["slopeSoft", "shadeOf", "cavOf", "latShift", "treeFade", "meadowK", "tintK", "sandK", "beachK", "marshK", "poolGate", "poolMask", "albM", "rockK", "rockT",
-      "snowLine", "snowAt", "snowSlope", "airK", "shoreK", "waveM", "waterT", "haloK", "contourK", "lodF", "warpOf", "warp2Of", "micro", "texAt", "fbmRough",
+      "snowLine", "snowAt", "snowSlope", "airK", "shoreK", "waveM", "waterT", "abyssT", "seaShadeK", "haloK", "contourK", "lodF", "warpOf", "warp2Of", "micro", "texAt", "fbmRough",
       "slopeRough", "slopeRidge", "patchN", "texPatchK", "macroK", "marshGate", "decoGate", "poolN", "albAv", "waveWv"];
     const missing = names.filter(n => !new RegExp(`\\b(?:float|vec2|vec3|void) ${n}\\(`).test(glsl));
     assert.deepStrictEqual(missing, [], "这几条只有 TS 版");
@@ -75,6 +75,10 @@ describe("两端同式的观感规则（render/material）", () => {
     assert.strictEqual(shoreK(-WATER_EPS, 0, 0), 0, "整幅视角下近岸带归零");
     assert.strictEqual(waterT(-1, 0), 0); assert.strictEqual(waterT(0, 0), 1);
     assert.strictEqual(waterT(-WATER.rampE, 0), 0); assert.ok(Math.abs(waterT(-WATER.rampE + WATER.rampSpan / 2, 0) - 0.5) < 1e-12);
+    // 深海加深只在水深过 rampE 之后：rampE 以内（群岛浅滩那一段）恒 0
+    assert.strictEqual(abyssT(-WATER.rampE, 0), 0); assert.strictEqual(abyssT(-0.05, 0), 0); assert.strictEqual(abyssT(-WATER.rampE - WATER.abyssSpan, 0), 1);
+    assert.strictEqual(seaShadeK(-WATER.bedLo, 0), 0); assert.strictEqual(seaShadeK(-WATER.bedHi - 1, 0), WATER.bedK);
+    assert.ok(SHADE_FLAT > 0, "平地明暗是正数（海底晕渲除以它）");
   });
 
   it("等高线：线落在等距整倍数上、两倍之间不着墨；计曲线墨更深；亮晕只给暗底", () => {

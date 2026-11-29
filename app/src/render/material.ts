@@ -423,14 +423,15 @@ export const sstep01 = (a: number, b: number, x: number): number => {
     河当水体画（render/rivers），湖海与河同用这一份。rampE 必须等于 gen2.ISL_SHOAL_U（static-guards 锁着）：群岛的浅滩靠它压到深海色 */
 export const WATER = { deep: [40, 90, 132], shallow: [100, 160, 198], shore: [0.55, 0.72, 0.75], ink: [38, 66, 86], inkA: 0.55,
   rampE: 0.35, rampSpan: 0.33, shoreE: 0.10, riverE: WATER_EPS + 1e-4,
+  abyss: [14, 38, 78], abyssSpan: 2.65, bedLo: 0.1, bedHi: 0.45, bedK: 0.65,   // 深海：水深过 rampE 再加深到 abyss；海底晕渲在 bedLo→bedHi 淡入、最多 bedK
   /* 岸线墨的宽（两端画法不同，各一组数）：GL 是到岸值零点的有向距离上 inkBandPx 宽的软带（CSS 像素）；
      CPU 是格边上 4×4 超采样的线，宽 max(1, min(inkWPx·dpr, 瓦片像素每度 ÷ inkWK))——只按后者放大，战术图放大后每段描成上百像素 */
   inkBandPx: 1.4, inkWPx: 1.5, inkWK: 14 } as const;
-/** WATER 的 GLSL 字面量（整数补「.0」）：ramp＝按 t 取水段色阶、shore＝近岸色、ink＝岸线墨、deep＝深海色 */
-export function waterGLSL(): { ramp: string; shore: string; ink: string; deep: string } {
+/** WATER 的 GLSL 字面量（整数补「.0」）：ramp＝按 t 取水段色阶、shore＝近岸色、ink＝岸线墨、deep＝深海色、abyss＝深渊色 */
+export function waterGLSL(): { ramp: string; shore: string; ink: string; deep: string; abyss: string } {
   const f = glslF, D = WATER.deep, S = WATER.shallow;
   return { ramp: `vec3(${D.map((d, k) => `${f(d)}+t*${f(S[k] - d)}`).join(",")})/255.0`, shore: `vec3(${WATER.shore.map(f).join(",")})`,
-    ink: `vec3(${WATER.ink.map(f).join(",")})/255.0`, deep: `vec3(${D.map(f).join(",")})/255.0` };
+    ink: `vec3(${WATER.ink.map(f).join(",")})/255.0`, deep: `vec3(${D.map(f).join(",")})/255.0`, abyss: `vec3(${WATER.abyss.map(f).join(",")})/255.0` };
 }
 const SHARP = new Float64Array(4);
 /** 四角权重按「同类合并后的占比平方」锐化（就地改 w；t＝四角的复合索引；GL matAt 同式）。
@@ -546,6 +547,12 @@ export function shoreK(ec: number, ws: number, pxCell: number): number {
 export function waveM(wv: number, g: number): number { return 1 + (wv - 0.5) * FX.waveAmp * g; }
 /** 水段色阶的位置：水下 rampE 起、跨 rampSpan 自深到浅 */
 export function waterT(e: number, ws: number): number { return Math.max(0, Math.min(1, (e - ws + WATER.rampE) / WATER.rampSpan)); }
+/** 深海加深的权重：水深过 rampE 起、跨 abyssSpan 由 deep 渐到 abyss；水深 rampE 以内恒 0（群岛浅滩靠那一段压到深海色） */
+export function abyssT(e: number, ws: number): number { return Math.max(0, Math.min(1, (ws - e - WATER.rampE) / WATER.abyssSpan)); }
+/** 海底晕渲的权重：水深 bedLo→bedHi 淡入、最多 bedK；乘的是相对平地的明暗（sh / SHADE_FLAT），平的海底不变 */
+export function seaShadeK(e: number, ws: number): number { return Math.max(0, Math.min(1, (ws - e - WATER.bedLo) / (WATER.bedHi - WATER.bedLo))) * WATER.bedK; }
+/** 平地（法线朝天）的明暗：两端的海底晕渲都除以它 */
+export const SHADE_FLAT = (() => { const o = new Float64Array(4); shadeOf(SHADE_LIGHT[2], o); return o[0]; })();
 /** 等高线亮晕的份额：只画核外环（kh − k），按底色亮度 lum（0–1）在 haloLo..haloHi 渐隐 */
 export function haloK(lum: number, k: number, kh: number): number { return (1 - sstep01(FX.haloLo, FX.haloHi, lum)) * Math.max(0, kh - k); }
 /** 上面这些规则的 GLSL（同名、同式；颜色 0–1）。cavOf / latShift 的场格边、增益与纬度改正参数由调用方传 uniform */
@@ -573,6 +580,8 @@ float airK(float e){ return smoothstep(float(${FX.airLo}),float(${FX.airHi}),e)*
 float shoreK(float ec,float ws,float pxCell){ return smoothstep(ws-${f(WATER.shoreE)},ws-${f(WATER_EPS)},ec)*smoothstep(float(${FX.shoreLo}),float(${FX.shoreHi}),pxCell)*float(${FX.shoreMix}); }
 float waveM(float wv,float g){ return 1.0+(wv-0.5)*float(${FX.waveAmp})*g; }
 float waterT(float e,float ws){ return clamp((e-ws+${f(WATER.rampE)})/${f(WATER.rampSpan)},0.0,1.0); }
+float abyssT(float e,float ws){ return clamp((ws-e-${f(WATER.rampE)})/${f(WATER.abyssSpan)},0.0,1.0); }
+float seaShadeK(float e,float ws){ return clamp((ws-e-${f(WATER.bedLo)})/${f(WATER.bedHi - WATER.bedLo)},0.0,1.0)*${f(WATER.bedK)}; }
 float haloK(float lum,float k,float kh){ return max(0.0,kh-k)*(1.0-smoothstep(float(${FX.haloLo}),float(${FX.haloHi}),lum)); }`;
 }
 

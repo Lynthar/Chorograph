@@ -16,7 +16,7 @@
    ⚠ 噪声坐标一律用图幅局部坐标（ll-网格原点），深放大高频档才不在 fp32 下失谐；
    ⚠ fwidth 只喂 e/es 两个一致控制流值，材质分支里不得调用。 */
 import { terrainProps, compositeIndex, allComposites, COMPOSITE_COUNT, WATER_EPS } from "../core/constants.ts";
-import { climRampGLSL, contourGLSL, glslF as glF, materialTable, rampGLSL, shadeGLSL, shoreGLSL, snowLatGLSL, textureGLSL, waterGLSL, CLIM_STOPS, CONTOUR, FINE_STEP_K, FULL_WRAP_DEG, MICRO_F0, NOISE, NRM_K, NRM_PX, FX, PAPER_RGB, SHADE_LIGHT, WATER } from "./material.ts";
+import { climRampGLSL, contourGLSL, glslF as glF, materialTable, rampGLSL, shadeGLSL, shoreGLSL, snowLatGLSL, textureGLSL, waterGLSL, CLIM_STOPS, CONTOUR, FINE_STEP_K, FULL_WRAP_DEG, MICRO_F0, NOISE, NRM_K, NRM_PX, FX, PAPER_RGB, SHADE_LIGHT, WATER, SHADE_FLAT } from "./material.ts";
 import { riverGLSL, riverTexels, RIV_TEX_W, type RiverSet } from "./rivers.ts";
 import { bandField } from "./beach.ts";
 import { zoneGLSL, zoneLookTexels, ZLOOK_W, ZONE_N, type ZoneWeights } from "./zones.ts";
@@ -241,7 +241,7 @@ float shoreAt(vec2 rw){
   return L-0.5;
 }
 vec3 elevRamp(float e,float ws,float dl){
-  if(e<ws-${EPS}){ float t=waterT(e,ws); return ${WG.ramp}; }
+  if(e<ws-${EPS}){ float t=waterT(e,ws); return mix(${WG.ramp},${WG.abyss},abyssT(e,ws)); }
   if(uClimN>0) return climRamp(e,dl);   // 气候色阶（dl＝球面图纬度改正）
   return elevLand(e);   // 陆地分层设色＝material.rampColor 同源（CPU 同）
 }
@@ -362,6 +362,7 @@ void main(){
     col=mix(col, ${WG.shore}, shoreK(ec,ws,uPXPD*uGridBB.z/uDPR));
     vec3 LW=lodF(float(${FX.wavePx}));  // 静态波纹（横向拉伸；无动画，尊重空闲降频）
     col*=waveM(waveWv(rel,LW),gate(LW.x));
+    col*=mix(1.0,sh/${glF(SHADE_FLAT)},seaShadeK(ec,ws));   // 海底晕渲：乘相对平地的明暗
   }
   }
   // 岸线（只给观感底图）描在岸值过零处：按高程梯度描会把重采样前的台阶再描一遍。fwidth 在分支外取＝一致控制流
