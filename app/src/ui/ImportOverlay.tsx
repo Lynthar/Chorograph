@@ -1,8 +1,8 @@
-/* 导入弹层（图库页「📥 导入」）：舆图存档 .json 作为新图加入图库，或 GeoJSON 进字段映射弹层。
-   两张卡的标题沿用旧入口名，与图内设置的同名入口对得上。 */
+/* 导入弹层（图库页「📥 导入」）：舆图存档 .json 作为新图加入图库，GeoJSON 进字段映射弹层，高程栅格进它自己的弹层。
+   前两张卡的标题沿用旧入口名，与图内设置的同名入口对得上。 */
 import { useRef } from "preact/hooks";
 import { useModalFocus } from "./modal.ts";
-import { importOpenSig, libActionsSig } from "../app/state.ts";
+import { demImportSig, importOpenSig, libActionsSig } from "../app/state.ts";
 
 const close = (): void => { importOpenSig.value = false; };
 
@@ -30,6 +30,11 @@ function ImportCard() {
             <span class="ic">🗺</span>
             <span class="t">导入 GeoJSON</span>
             <span class="s">外部地理数据（CHGIS、OpenHistoricalMap 等）：点落成地点、线落成连线、面落成派系涂域或边界。下一步定字段映射，可新建一张图，也可并入当前打开的地图</span>
+          </button>
+          <button type="button" class="imp-card" onClick={() => { close(); demImportSig.value = true; }}>
+            <span class="ic">⛰</span>
+            <span class="t">导入高程栅格</span>
+            <span class="s">真实地形（GeoTIFF：SRTM、Copernicus DEM、ETOPO 等），可再配水体与地类：按范围新建一张战术图或战略图</span>
           </button>
         </div>
         <div class="hint">文件只在本机读取与转换，不会上传。要替换当前图的内容，请在图内 ⚙ 设置里导入。</div>

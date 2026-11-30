@@ -386,14 +386,25 @@ function maskToRuns(mask: Uint8Array, cols: number, rows: number, pd: number, ca
  * @returns 一格都没盖到返 null；格数超 caps.cells 返 null（不置 cut，由调用方先判）；撞上限时返回已算出的部分
  */
 export function rasterizePolys(polys: Pt[][][], bb: BBox, pd: number, caps: GeoCaps, cut?: { hit: boolean }): PaintRuns | null {
+  const m = rasterizeMask(polys, bb, pd, caps, cut);
+  if (!m) return null;
+  const r = maskToRuns(m.mask, m.cols, m.rows, pd, caps.runs);
+  if (cut && r.cut) cut.hit = true;
+  return r.runs;
+}
+/**
+ * 一组多边形 → 位图（行主序、行自南起，cols×rows 由 paintDims(bb, pd) 定；1＝盖到）。判据同 rasterizePolys。
+ * @param cut 可选回执：求交次数撞上限、位图只画了一部分时置 cut.hit＝true——调用方必须告知用户
+ * @returns 格数超 caps.cells 返 null（不置 cut）
+ */
+export function rasterizeMask(polys: Pt[][][], bb: BBox, pd: number, caps: GeoCaps, cut?: { hit: boolean }): { mask: Uint8Array; cols: number; rows: number } | null {
   const { cols, rows } = paintDims(bb, pd);
   if (cols * rows > caps.cells) return null;
   const mask = new Uint8Array(cols * rows);
   const budget = { left: caps.crossings, cut: false };
   for (const rings of polys) fillPoly(mask, cols, rows, bb, pd, rings, budget);
-  const r = maskToRuns(mask, cols, rows, pd, caps.runs);
-  if (cut && (budget.cut || r.cut)) cut.hit = true;
-  return r.runs;
+  if (cut && budget.cut) cut.hit = true;
+  return { mask, cols, rows };
 }
 
 /* —— 转换 —— */

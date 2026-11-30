@@ -9,7 +9,7 @@ import { mountUI } from "../ui/mount.tsx";
 import { worldSig, yearSig, selSig, layersSig, applyPreset, layersOpenSig, initCalTemplates,
   modeSig, routePtsSig, setMode,
   editSubSig, editVerSig, isTacSig, linkTypeSig, tacReqSig,
-  paintFactionSig, flyReqSig, helpOpenSig, prefsOpenSig, importOpenSig, openSettings, selectOp,
+  paintFactionSig, flyReqSig, helpOpenSig, prefsOpenSig, importOpenSig, demImportSig, openSettings, selectOp,
   analysisSubSig, uiPrefsSig, RELIEF_STEPS, subDaySig, readOnlySig, libActionsSig, terrainStyleSig,
   selNode, selEdge, selUnit, selFaction,
   type EditSub }
@@ -68,6 +68,7 @@ export async function startApp(ctx: ShellCtx, dl: DeepLink, host: Host, libio: L
   else if (dl.wantOvl === "create") openSettings("create");
   else if (dl.wantOvl === "prefs") prefsOpenSig.value = true;
   else if (dl.wantOvl === "import") importOpenSig.value = true;
+  else if (dl.wantOvl === "dem") demImportSig.value = true;
   if (dl.wantDrawer === "layers") layersOpenSig.value = true;   // 截图/演示：直开抽屉「层」面
   if (dl.wantBase) terrainStyleSig.value = dl.wantBase;          // #base=flat：直开推演底图
   if (dl.wantGrain === "hour" && isTacSig.peek()) subDaySig.value = true;    // #grain=hour：战术图直开「时」粒度（时轨展开）

@@ -1,0 +1,361 @@
+/* 导入高程栅格：GeoTIFF 的样点按地形网格聚合成第四版母图快照（导入的高程）。读文件在外壳（shell/demimport），
+   这里管图幅与图种、逐块累加、判海与湖、定湖面、分地貌与地类、打包。只新建图，不动已有的图。 */
+import { gridGeom } from "./grid.ts";
+import { rasterizeMask, type GeoCaps } from "./geojson.ts";
+import { packSnap } from "./snap.ts";
+import { blankTacticalWorld, TAC_DIA_KM } from "./tactical.ts";
+import { blankWorld } from "./world.ts";
+import type { BBox, Ecotype, Landform, World } from "./types.ts";
+import type { GeoTiff, TiffImage } from "./tiff.ts";
+
+export type DemKind = "tactical" | "strategic";
+/** 给界面看的栅格摘要（外壳打开文件后给） */
+export interface DemFileInfo { name: string; sizeMB: number; W: number; H: number; pxSec: number; dtype: string; comp: string; levels: number; ext: BBox; wKm: number; hKm: number; auto: DemKind; guessed: boolean }
+/** 导入前的估算：图的网格与要读的块数、字节 */
+export interface DemEstimate { cols: number; rows: number; k: number; demBlocks: number; demMB: number; coverBlocks: number; coverMB: number }
+export interface DemProgress { stage: "dem" | "cover" | "water" | "build"; done: number; total: number }
+export interface DemImportReq { dem: File; cover: File | null; water: File | null; kind: DemKind; name: string }
+/** 每个样点格在每个方向分几个子格：水体掩膜按子格画，样点按子格归陆归湖 */
+export const DEM_SUB = 4;
+/** 挑概览层：每个样点格在每个方向至少这么多个像素（高程 / 地类） */
+export const DEM_MIN_PX = 4, COVER_MIN_PX = 8;
+/** 一片湖的格均值里至少这么大的份额落在中位数 ±LAKE_FLAT_M 米以内＝栅格在湖上量的是水面（没有湖底）。
+    份额而不是极差：概括过的湖岸会把岸上的格圈进湖里 */
+const LAKE_FLAT_M = 5, LAKE_FLAT_SHARE = 0.6;
+/** 不连大洋的低洼里最深处低于它（米）的当水体：地球上最低的干地是死海岸边约 −430 m，更深的封闭洼地只会是里海、黑海这类内陆海 */
+const DEM_DRY_MIN_M = -500;
+/** 推定的内陆水体的湖面取岸格高程的这个分位：最低那格混着水里的深样点偏低，中位数被山岸抬高（黑海实测 −93 / +88 m，取它 +5 m） */
+const INLAND_RIM_Q = 0.1;
+/** 比这更高或更低的样点当无数据（−32768、−9999 这类没写进无数据标签的占位） */
+const DEM_VALID_M = 12000;
+const KM_PER_DEG = 6371 * Math.PI / 180;
+/** 水体掩膜的格数上限（子格）：再大就把子格数降下来 */
+const MASK_CAP = 40_000_000;
+
+/** 一层影像的地理参考（全分辨率与概览按宽高比例换算） */
+export interface LevelGeo { lon0: number; lat0: number; dx: number; dy: number; W: number; H: number }
+export const levelGeo = (g: GeoTiff, L: TiffImage): LevelGeo =>
+  ({ lon0: g.lon0, lat0: g.lat0, dx: g.dx * g.levels[0].W / L.W, dy: g.dy * g.levels[0].H / L.H, W: L.W, H: L.H });
+
+/** 栅格的经纬范围（像素外沿；纬度钳进 ±90） */
+export function rasterExt(g: GeoTiff): BBox {
+  const L = g.levels[0];
+  return { lonMin: g.lon0, lonMax: g.lon0 + L.W * g.dx, latMin: Math.max(-90, g.lat0 - L.H * g.dy), latMax: Math.min(90, g.lat0) };
+}
+/** 范围的东西、南北跨度（km，东西按中纬度） */
+export function extKm(b: BBox): { wKm: number; hKm: number } {
+  const mid = (b.latMin + b.latMax) / 2 * Math.PI / 180;
+  return { wKm: (b.lonMax - b.lonMin) * KM_PER_DEG * Math.cos(mid), hKm: (b.latMax - b.latMin) * KM_PER_DEG };
+}
+/** 图种缺省：较长边在战术图边长上限以内建战术图，否则战略图 */
+export const demAutoKind = (b: BBox): DemKind => { const { wKm, hKm } = extKm(b); return Math.max(wKm, hKm) <= TAC_DIA_KM[1] ? "tactical" : "strategic"; };
+
+/**
+ * 按栅格范围建一张空白图（地形初稿＝快照、侵蚀关闭、没有起伏）。战术图以范围中心为中心、边长取较长边（钳进战术图的边长范围），
+ * 平面坐标的经度按中心纬度的 cos 压；战略图是球面、图幅＝范围。
+ */
+export function demBlankWorld(ext: BBox, kind: DemKind, name: string, today: string): World {
+  let w: World;
+  if (kind === "tactical") {
+    const { wKm, hKm } = extKm(ext);
+    w = blankTacticalWorld({ 名称: name, lon: (ext.lonMin + ext.lonMax) / 2, lat: (ext.latMin + ext.latMax) / 2, diaKm: Math.max(wKm, hKm), battleYear: 1, terrain: "snapshot", relief: 0 }, today);
+  } else w = blankWorld({ 名称: name, worldModel: "sphere", planetRadiusKm: 6371, terrain: "snapshot", bbox: ext }, today);
+  w.meta.terrain = "snapshot";
+  w.meta.erode = "none";
+  delete w.meta.relief;
+  return w;
+}
+
+/** 聚合用的网格：样点格＝k×k 个地形格（栅格比格粗时 k > 1，展开时由快照插值）；真实经度 → 图上经度＝clon + (经度 − clon)·cos */
+export interface DemGrid {
+  bb: BBox; step: number; cols: number; rows: number;
+  k: number; sc: number; sr: number; sstep: number;
+  clon: number; cos: number;
+  /** 图幅在真实经纬下的范围（挑要读的块） */
+  real: BBox;
+}
+/** @param pxDeg 栅格全分辨率的像素纬度宽（度）：粗过地形格时样点格放大到盖得住一个像素 */
+export function demGrid(w: World, pxDeg: number): DemGrid {
+  const { bb, step, cols, rows } = gridGeom(w.meta);
+  const tac = w.meta.mapKind === "tactical", clon = tac ? (bb.lonMin + bb.lonMax) / 2 : 0, cos = tac ? Math.cos((bb.latMin + bb.latMax) / 2 * Math.PI / 180) : 1;
+  const k = Math.max(1, Math.ceil(pxDeg / step - 1e-9));
+  return { bb, step, cols, rows, k, sc: Math.ceil(cols / k), sr: Math.ceil(rows / k), sstep: step * k, clon, cos,
+    real: { lonMin: clon + (bb.lonMin - clon) / cos, lonMax: clon + (bb.lonMax - clon) / cos, latMin: bb.latMin, latMax: bb.latMax } };
+}
+
+/** 挑概览层：样点格每个方向至少 minPx 个像素的最粗一层；全分辨率都不够就用全分辨率 */
+export function pickLevel(g: GeoTiff, d: DemGrid, minPx: number): number {
+  let best = 0;
+  g.levels.forEach((L, i) => { if (levelGeo(g, L).dy <= d.sstep / minPx) best = i; });
+  return best;
+}
+/** 一层里与图幅相交的块（块号） */
+export function blocksIn(L: TiffImage, lg: LevelGeo, real: BBox): number[] {
+  const x0 = Math.max(0, Math.floor((real.lonMin - lg.lon0) / lg.dx)), x1 = Math.min(L.W - 1, Math.floor((real.lonMax - lg.lon0) / lg.dx));
+  const y0 = Math.max(0, Math.floor((lg.lat0 - real.latMax) / lg.dy)), y1 = Math.min(L.H - 1, Math.floor((lg.lat0 - real.latMin) / lg.dy));
+  const out: number[] = [];
+  if (x1 < x0 || y1 < y0) return out;
+  for (let by = Math.floor(y0 / L.BH); by <= Math.floor(y1 / L.BH); by++) for (let bx = Math.floor(x0 / L.BW); bx <= Math.floor(x1 / L.BW); bx++) out.push(by * L.BX + bx);
+  return out;
+}
+
+/* 一块里每列、每行落在哪个样点格与子格（出界＝−1） */
+function blockMap(d: DemGrid, bw: number, bh: number, x0: number, y0: number, lg: LevelGeo): { col: Int32Array; scx: Int32Array; row: Int32Array; scy: Int32Array } {
+  const col = new Int32Array(bw).fill(-1), scx = new Int32Array(bw), row = new Int32Array(bh).fill(-1), scy = new Int32Array(bh);
+  for (let x = 0; x < bw && x0 + x < lg.W; x++) {
+    const lon = d.clon + (lg.lon0 + (x0 + x + 0.5) * lg.dx - d.clon) * d.cos, f = (lon - d.bb.lonMin) / d.sstep, c = Math.floor(f);
+    if (c >= 0 && c < d.sc && lon < d.bb.lonMax) { col[x] = c; scx[x] = Math.min(DEM_SUB - 1, Math.floor((f - c) * DEM_SUB)); }
+  }
+  for (let y = 0; y < bh && y0 + y < lg.H; y++) {
+    const lat = lg.lat0 - (y0 + y + 0.5) * lg.dy, f = (lat - d.bb.latMin) / d.sstep, r = Math.floor(f);
+    if (r >= 0 && r < d.sr && lat < d.bb.latMax) { row[y] = r; scy[y] = Math.min(DEM_SUB - 1, Math.floor((f - r) * DEM_SUB)); }
+  }
+  return { col, scx, row, scy };
+}
+
+/** 高程的累加：样点格上分「≥0 / <0 / 湖」三份，无数据另计 */
+export interface DemAcc {
+  d: DemGrid;
+  /** 水体掩膜（子格，行主序、行自南起，宽 sc×DEM_SUB）；没给水体＝null */
+  lake: Uint8Array | null;
+  /** 子格的「湿」票（低于 0 或无数据 +1、不低于 0 −1，饱和在 Int16）：判海在子格上连通，窄海峡才连得上大洋；子格超上限＝null，退回按格 */
+  wet: Int16Array | null;
+  n: Int32Array; nd: Int32Array;
+  sP: Float64Array; cP: Int32Array; sN: Float64Array; cN: Int32Array; sL: Float64Array; cL: Int32Array;
+  loA: Float32Array; hiA: Float32Array; loP: Float32Array; hiP: Float32Array;
+}
+export function demAcc(d: DemGrid, lake: Uint8Array | null): DemAcc {
+  const N = d.sc * d.sr, f = (v: number) => new Float32Array(N).fill(v);
+  return { d, lake, wet: lakeMaskOk(d) ? new Int16Array(N * DEM_SUB * DEM_SUB) : null, n: new Int32Array(N), nd: new Int32Array(N), sP: new Float64Array(N), cP: new Int32Array(N), sN: new Float64Array(N), cN: new Int32Array(N),
+    sL: new Float64Array(N), cL: new Int32Array(N), loA: f(Infinity), hiA: f(-Infinity), loP: f(Infinity), hiP: f(-Infinity) };
+}
+/** 累加一块：vals 行主序 bw×bh，块左上像素在这一层的 (x0, y0) */
+export function demAdd(a: DemAcc, vals: Float64Array, bw: number, bh: number, x0: number, y0: number, lg: LevelGeo, nodata: number | null): void {
+  const { col, scx, row, scy } = blockMap(a.d, bw, bh, x0, y0, lg), sc = a.d.sc, lw = sc * DEM_SUB, lake = a.lake, wet = a.wet;
+  for (let y = 0; y < bh; y++) {
+    const r = row[y];
+    if (r < 0) continue;
+    const lrow = (r * DEM_SUB + scy[y]) * lw;
+    for (let x = 0; x < bw; x++) {
+      const c = col[x];
+      if (c < 0) continue;
+      const i = r * sc + c, v = vals[y * bw + x], li = lrow + c * DEM_SUB + scx[x];
+      a.n[i]++;
+      if (!(v === v) || v === nodata || v > DEM_VALID_M || v < -DEM_VALID_M) { a.nd[i]++; if (wet && wet[li] < 32767) wet[li]++; continue; }
+      if (lake && lake[li]) {
+        a.sL[i] += v; a.cL[i]++;
+        continue;
+      }
+      if (v >= 0) { a.sP[i] += v; a.cP[i]++; if (v < a.loP[i]) a.loP[i] = v; if (v > a.hiP[i]) a.hiP[i] = v; if (wet && wet[li] > -32767) wet[li]--; }
+      else { a.sN[i] += v; a.cN[i]++; if (wet && wet[li] < 32767) wet[li]++; }
+      if (v < a.loA[i]) a.loA[i] = v;
+      if (v > a.hiA[i]) a.hiA[i] = v;
+    }
+  }
+}
+
+/** 地类栅格的类码 → 生态的组（ESA WorldCover 与 Copernicus LC100 同一套码）；水、海、无数据＝−1 */
+export const COVER_ECO: readonly Ecotype[] = ["forest", "grassland", "desert", "marsh", "none"];
+export function coverGroup(v: number): number {
+  if (v === 10 || (v >= 111 && v <= 126)) return 0;
+  if (v === 20 || v === 30 || v === 100) return 1;
+  if (v === 60) return 2;
+  if (v === 90 || v === 95) return 3;
+  if (v === 40 || v === 50 || v === 70) return 4;
+  return -1;
+}
+/** 地类的累加：样点格上各组的像素数（[格][组]） */
+export const coverAcc = (d: DemGrid): Uint32Array => new Uint32Array(d.sc * d.sr * COVER_ECO.length);
+export function coverAdd(acc: Uint32Array, d: DemGrid, vals: Float64Array, bw: number, bh: number, x0: number, y0: number, lg: LevelGeo): void {
+  const { col, row } = blockMap(d, bw, bh, x0, y0, lg), K = COVER_ECO.length;
+  for (let y = 0; y < bh; y++) {
+    const r = row[y];
+    if (r < 0) continue;
+    for (let x = 0; x < bw; x++) {
+      const c = col[x];
+      if (c < 0) continue;
+      const k = coverGroup(vals[y * bw + x]);
+      if (k >= 0) acc[(r * d.sc + c) * K + k]++;
+    }
+  }
+}
+
+/**
+ * 水体掩膜：多边形（真实经纬）按样点格的子格画。战术图先把经度换到图上。
+ * @returns 掩膜与是否撞了求交上限（撞了＝只画了一部分，调用方要告诉用户）；没有面＝null
+ */
+export function lakeMask(d: DemGrid, polys: [number, number][][][], caps: GeoCaps): { mask: Uint8Array; cut: boolean } | null {
+  if (!polys.length) return null;
+  const mp = d.cos === 1 ? polys : polys.map(p => p.map(ring => ring.map(([x, y]) => [d.clon + (x - d.clon) * d.cos, y] as [number, number])));
+  const lw = d.sc * DEM_SUB, lh = d.sr * DEM_SUB, bb = { lonMin: d.bb.lonMin, latMin: d.bb.latMin, lonMax: d.bb.lonMin + lw * d.sstep / DEM_SUB, latMax: d.bb.latMin + lh * d.sstep / DEM_SUB };
+  const cut = { hit: false }, m = rasterizeMask(mp, bb, d.sstep / DEM_SUB, { ...caps, cells: MASK_CAP }, cut);
+  if (!m) return null;
+  if (m.cols === lw && m.rows === lh) return { mask: m.mask, cut: cut.hit };
+  const out = new Uint8Array(lw * lh);   // paintDims 的取整与 sc×SUB 差一行一列时按位置拷
+  for (let r = 0; r < Math.min(lh, m.rows); r++) out.set(m.mask.subarray(r * m.cols, r * m.cols + Math.min(lw, m.cols)), r * lw);
+  return { mask: out, cut: cut.hit };
+}
+/** 水体掩膜开不开得出来（子格数不超上限） */
+export const lakeMaskOk = (d: DemGrid): boolean => d.sc * d.sr * DEM_SUB * DEM_SUB <= MASK_CAP;
+
+/** 地貌：按格内高程均值与起伏（米） */
+export function demLandform(mean: number, rel: number): Landform {
+  if (mean >= 3500 || (mean >= 2500 && rel >= 1500)) return "alpine";
+  if (mean >= 1500 || (mean >= 1000 && rel >= 500)) return "mountain";
+  if (mean >= 700 || rel >= 250) return "hill";
+  return "plain";
+}
+
+export interface DemStats { cells: number; sea: number; lake: number; lakesSurface: number; lakesBed: number; filled: number; noBedSea: number }
+
+/**
+ * 收尾：判海（多半样点低于 0 或无数据、且在子格上连到图幅边的格）、湖（水体掩膜过半的格，与不连大洋又深过 DEM_DRY_MIN_M 的低洼，四邻连通成片）、陆的高程与地貌地类，
+ * 没有数据的格从最近的有数据格补；湖上量的是水面的湖把湖面钉上（湖岸八邻比它低的抬到它、最低那格恰为它），湖样点存 NaN。
+ * @returns 打包好的世界（在 w 上挂 terrainSnap，原地改 w）与统计
+ */
+export function demFinish(w: World, a: DemAcc, cover: Uint32Array | null): DemStats {
+  const d = a.d, { sc, sr } = d, N = sc * sr, half = DEM_SUB * DEM_SUB / 2;
+  const lakeN = new Uint8Array(N);
+  if (a.lake) {
+    const lw = sc * DEM_SUB;
+    for (let r = 0; r < sr; r++) for (let c = 0; c < sc; c++) {
+      let s = 0;
+      for (let y = 0; y < DEM_SUB; y++) for (let x = 0; x < DEM_SUB; x++) s += a.lake[(r * DEM_SUB + y) * lw + c * DEM_SUB + x];
+      lakeN[r * sc + c] = s;
+    }
+  }
+  /* 海：从图幅边上的候选格起四邻灌 */
+  const SEA = 1, LAKE = 2, LAND = 3, kind = new Uint8Array(N), q: number[] = [];
+  const cand = (i: number): boolean => a.n[i] > 0 && (a.nd[i] + a.cN[i]) * 2 > a.n[i] && lakeN[i] < half;
+  for (let r = 0; r < sr; r++) for (let c = 0; c < sc; c++) if ((r === 0 || c === 0 || r === sr - 1 || c === sc - 1) && cand(r * sc + c) && !kind[r * sc + c]) { kind[r * sc + c] = SEA; q.push(r * sc + c); }
+  const n4 = (i: number, fn: (j: number) => void): void => {
+    const r = (i / sc) | 0, c = i - r * sc;
+    if (c > 0) fn(i - 1); if (c < sc - 1) fn(i + 1); if (r > 0) fn(i - sc); if (r < sr - 1) fn(i + sc);
+  };
+  const n8 = (i: number, fn: (j: number) => void): void => {
+    const r = (i / sc) | 0, c = i - r * sc;
+    for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+      const rr = r + dr, cc = c + dc;
+      if ((dr || dc) && rr >= 0 && cc >= 0 && rr < sr && cc < sc) fn(rr * sc + cc);
+    }
+  };
+  if (!a.wet) for (let k = 0; k < q.length; k++) n4(q[k], j => { if (!kind[j] && cand(j)) { kind[j] = SEA; q.push(j); } });
+  else {   // 在子格上从图幅边灌：子格没有样点就随它所在的格；被灌到的子格所在的候选格是海
+    kind.fill(0);
+    const lw = sc * DEM_SUB, lh = sr * DEM_SUB, wet = a.wet, lake = a.lake, flood = new Uint8Array(lw * lh), sq: number[] = [];
+    const ok = (j: number): boolean => {
+      if (flood[j] || (lake && lake[j])) return false;
+      const v = wet[j];
+      return v ? v > 0 : cand(((j / lw / DEM_SUB) | 0) * sc + (((j % lw) / DEM_SUB) | 0));
+    };
+    const seed = (j: number): void => { if (ok(j)) { flood[j] = 1; sq.push(j); } };
+    for (let x = 0; x < lw; x++) { seed(x); seed((lh - 1) * lw + x); }
+    for (let y = 0; y < lh; y++) { seed(y * lw); seed(y * lw + lw - 1); }
+    for (let k = 0; k < sq.length; k++) {
+      const j = sq[k], y = (j / lw) | 0, x = j - y * lw;
+      if (x > 0) seed(j - 1); if (x < lw - 1) seed(j + 1); if (y > 0) seed(j - lw); if (y < lh - 1) seed(j + lw);
+    }
+    for (let k = 0; k < sq.length; k++) {
+      const j = sq[k], i = ((j / lw / DEM_SUB) | 0) * sc + (((j % lw) / DEM_SUB) | 0);
+      if (!kind[i] && cand(i)) kind[i] = SEA;
+    }
+  }
+  for (let i = 0; i < N; i++) if (!kind[i] && lakeN[i] >= half) kind[i] = LAKE;
+  /* 不连大洋的低洼（四邻连通的候选格）最深处低于 DEM_DRY_MIN_M 的当水体：存湖底，湖面由读端按岸定 */
+  const inland = new Uint8Array(N);
+  for (let s0 = 0; s0 < N; s0++) {
+    if (kind[s0] || !cand(s0) || inland[s0]) continue;
+    const comp = [s0];
+    inland[s0] = 2;
+    let lo = Infinity;
+    for (let k = 0; k < comp.length; k++) {
+      const i = comp[k];
+      if (a.cN[i] && a.sN[i] / a.cN[i] < lo) lo = a.sN[i] / a.cN[i];
+      n4(i, j => { if (!kind[j] && !inland[j] && cand(j)) { inland[j] = 2; comp.push(j); } });
+    }
+    if (lo < DEM_DRY_MIN_M) for (const i of comp) { kind[i] = LAKE; inland[i] = 1; }
+  }
+  /* 陆：高程与起伏；挨着海的格只算 ≥0 的样点（海里的样点不拉低海岸） */
+  const hm = new Float32Array(N).fill(NaN), lf: Landform[] = new Array(N), eco: Ecotype[] = new Array(N);
+  let noBedSea = 0;
+  for (let i = 0; i < N; i++) {
+    if (kind[i] === SEA) { if (a.cN[i]) hm[i] = a.sN[i] / a.cN[i]; else noBedSea++; continue; }
+    if (kind[i] === LAKE) continue;
+    kind[i] = LAND;
+    let coast = false;
+    n8(i, j => { if (kind[j] === SEA) coast = true; });
+    const useP = coast && a.cP[i] > 0, cnt = useP ? a.cP[i] : a.cP[i] + a.cN[i];
+    if (!cnt) continue;
+    const mean = useP ? a.sP[i] / a.cP[i] : (a.sP[i] + a.sN[i]) / cnt, rel = useP ? a.hiP[i] - a.loP[i] : a.hiA[i] - a.loA[i];
+    hm[i] = mean; lf[i] = demLandform(mean, rel);
+    let e: Ecotype = "none";
+    if (cover) { let best = 0; for (let k = 0; k < COVER_ECO.length; k++) { const v = cover[i * COVER_ECO.length + k]; if (v > best) { best = v; e = COVER_ECO[k]; } } }
+    eco[i] = e;
+  }
+  /* 没有数据的陆格：从最近的有数据陆格补高程、地貌与地类 */
+  let filled = 0;
+  q.length = 0;
+  for (let i = 0; i < N; i++) if (kind[i] === LAND && hm[i] === hm[i]) q.push(i);
+  for (let k = 0; k < q.length; k++) { const i = q[k]; n4(i, j => { if (kind[j] === LAND && !(hm[j] === hm[j])) { hm[j] = hm[i]; lf[j] = lf[i]; eco[j] = eco[i]; filled++; q.push(j); } }); }
+  for (let i = 0; i < N; i++) if (kind[i] === LAND && !(hm[i] === hm[i])) { hm[i] = 0; lf[i] = "plain"; eco[i] = "none"; filled++; }   // 整幅没有一个陆样点
+  /* 湖：成片判湖上量的是水面还是湖底 */
+  const seen = new Uint8Array(N);
+  let lakesSurface = 0, lakesBed = 0, lakeCells = 0;
+  for (let s0 = 0; s0 < N; s0++) {
+    if (kind[s0] !== LAKE || seen[s0]) continue;
+    const comp = [s0];
+    seen[s0] = 1;
+    for (let k = 0; k < comp.length; k++) n4(comp[k], j => { if (kind[j] === LAKE && !seen[j]) { seen[j] = 1; comp.push(j); } });
+    lakeCells += comp.length;
+    const means: number[] = [];
+    for (const i of comp) if (a.cL[i]) means.push(a.sL[i] / a.cL[i]);
+    means.sort((x, y) => x - y);
+    const med = means[means.length >> 1];
+    let near = 0;
+    for (const v of means) if (Math.abs(v - med) <= LAKE_FLAT_M) near++;
+    const flat = means.length > 0 && near >= LAKE_FLAT_SHARE * means.length;
+    /* 湖面钉在 lv：湖岸八邻比它低的抬到它，最低那格恰为它——读端按岸上最低那格定湖面 */
+    const pin = (lv: number): void => {
+      let low = -1;
+      for (const i of comp) n8(i, j => {
+        if (kind[j] !== LAND) return;
+        if (hm[j] < lv) hm[j] = lv;
+        if (low < 0 || hm[j] < hm[low]) low = j;
+      });
+      if (low >= 0) hm[low] = lv;
+    };
+    if (!flat) {   // 湖底数据（或湖上没有样点）：床面照存，湖面由读端按岸定
+      let inl = false;
+      for (const i of comp) {
+        hm[i] = a.cL[i] ? a.sL[i] / a.cL[i] : inland[i] === 1 && a.cP[i] + a.cN[i] ? (a.sP[i] + a.sN[i]) / (a.cP[i] + a.cN[i]) : NaN;
+        if (inland[i] === 1) inl = true;
+      }
+      if (inl) {   // 推定的内陆水体：岸格混着水里的深样点，湖面改取岸格里不低于 0 的样点的均值、再取低分位（这类盆地都低于海面）
+        const rim: number[] = [];
+        for (const i of comp) n8(i, j => { if (kind[j] === LAND) rim.push(a.cP[j] ? a.sP[j] / a.cP[j] : hm[j]); });
+        rim.sort((x, y) => x - y);
+        if (rim.length) pin(rim[Math.floor(rim.length * INLAND_RIM_Q)]);
+      }
+      lakesBed++;
+      continue;
+    }
+    lakesSurface++;
+    pin(med);
+  }
+  /* 类别：海与湖各占一个水类，陆按「地貌/生态」 */
+  const names: string[] = ["water", "water"], idx = new Map<string, number>(), clsS = new Uint16Array(N);
+  for (let i = 0; i < N; i++) {
+    if (kind[i] === SEA) { clsS[i] = 0; continue; }
+    if (kind[i] === LAKE) { clsS[i] = 1; continue; }
+    const t = eco[i] === "none" ? lf[i] : `${lf[i]}/${eco[i]}`;
+    let k = idx.get(t);
+    if (k === undefined) { k = names.length; idx.set(t, k); names.push(t); }
+    clsS[i] = k;
+  }
+  const { cols, rows, k } = d, cls = new Uint16Array(cols * rows);
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) cls[r * cols + c] = clsS[Math.floor(r / k) * sc + Math.floor(c / k)];
+  w.terrainSnap = { ...packSnap(d.bb, d.step, cols, rows, names, 0, cls, d.sstep, sc, sr, hm), v: 4, src: "import" };
+  let sea = 0;
+  for (let i = 0; i < N; i++) if (kind[i] === SEA) sea++;
+  return { cells: N, sea, lake: lakeCells, lakesSurface, lakesBed, filled, noBedSea };
+}

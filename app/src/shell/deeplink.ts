@@ -63,7 +63,7 @@ export interface DeepLink {
 /** 编辑子工具白名单＝app/state.EditSub 的全部取值（此处另写一份，免深链把类型层的自由度当运行时许可） */
 const SUBS = ["select", "add", "link", "paint", "terrain", "decor", "label", "unit", "delete"];
 const ANALYSIS = ["measure", "route", "edit"];
-const OVLS = ["help", "settings", "create", "prefs", "import"];
+const OVLS = ["help", "settings", "create", "prefs", "import", "dem"];
 const DRAWERS = ["layers"];
 const BASES = ["shaded", "flat"];
 const GRAINS = ["hour", "month"];
@@ -97,7 +97,7 @@ export function parseHash(hash: string): DeepLink {
     if (k === "d" && v !== "") dl.wantData = v;   // 分享载荷：base64url 不含 & 与 =，无须解码
     if (k === "ro") dl.wantRo = v !== "0";       // 只读态（只管 #map= 开本机图那条；带数据的分享恒只读）
     if (k === "lib") dl.wantLib = true;   // 启动即进开始界面（截图/演示用）
-    if (k === "ovl") dl.wantOvl = oneOf(OVLS, v);         // help|settings|create|prefs|import：启动即开对应弹层（截图/演示用）
+    if (k === "ovl") dl.wantOvl = oneOf(OVLS, v);         // help|settings|create|prefs|import|dem：启动即开对应弹层（截图/演示用）
     if (k === "drawer") dl.wantDrawer = oneOf(DRAWERS, v);   // layers：启动即开抽屉「层」面（截图/演示用）
     if (k === "base") dl.wantBase = oneOf(BASES, v) as TerrainStyle | null;   // 底图样式：flat＝推演底图
     if (k === "grain") dl.wantGrain = oneOf(GRAINS, v);      // hour=战术「时」/ month=战略「月」（截图/分享用）

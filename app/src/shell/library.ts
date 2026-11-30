@@ -18,6 +18,7 @@ import { FAC_PALETTE, outsideCount, pullIntoFrame } from "../app/editops.ts";
 import { phasesOf, yearRangeOf } from "../core/time.ts";
 import { validateWorld, formatIssues, worldCap } from "../core/validate.ts";
 import { createTacticalWorld } from "../core/tactical.ts";
+import { demActions } from "./demimport.ts";
 import { tplOf } from "../core/battlefield.ts";
 import { gridGeom } from "../core/grid.ts";
 import type { ErodeMode } from "../core/erode.ts";
@@ -702,6 +703,7 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
   }
   /* 图库动作桥（HomePanel 组件经 libActionsSig 调用；库 IO 全在外壳）。 */
   const libActions: LibActions = {
+    ...demActions({ importWorld, today, toast: showToast }),
     toggle() { ctx.libOpen = !ctx.libOpen; refreshLib(); },
     open(id) { openMapById(id); },              // openMapById→setWorld→refreshLib；成功即 hideHome
     async remove(id) {

@@ -15,6 +15,7 @@ import { removeDecor, removeEdgeAt, removeFaction, removeNode, removeUnit } from
 import { loadTemplates, type CalTemplate } from "../data/calstore.ts";
 import type { Climate } from "../core/types.ts";
 import type { GeoMapping, GeoScan } from "../core/geojson.ts";
+import type { DemEstimate, DemFileInfo, DemImportReq, DemKind, DemProgress } from "../core/demimport.ts";
 import type { ComputedRoute, RoutePoint } from "../core/route.ts";
 import type { Leg } from "../core/units.ts";
 import type { RuleField } from "../core/elev.ts";
@@ -116,6 +117,11 @@ export interface LibActions {
   toggle(): void; open(id: string): void; remove(id: string): void;
   importFiles(files: File[]): void; exportCurrent(): void; newFromSample(kind?: SampleKind): void;
   importGeoFile(file: File, from: "lib" | "map"): void;   // 「导入 GeoJSON」：扫描后开弹层定映射，再落成新图或并入当前图
+  /* 「导入高程栅格」弹层：看文件（读目录）→ 估算 → 导入建新图并打开；读文件与建图都在 shell/demimport */
+  demInspect(f: File): Promise<DemFileInfo>;            // 抛的错 message 给用户看
+  demWater(f: File): Promise<number>;                   // 水体 GeoJSON 的面要素数
+  demEstimate(dem: File, cover: File | null, kind: DemKind): DemEstimate | null;
+  demImport(req: DemImportReq, onProgress: (p: DemProgress) => void, signal: AbortSignal): Promise<boolean>;
   createWorld(w: World): void;                          // 设置弹层「创建此地图」→ 入库并打开
   replaceCurrent(json: unknown, srcName: string): void; // 设置弹层「导入 JSON」→ 替换当前图内容（可撤销）
   exportPng(): void;                                    // 设置弹层「出图 PNG」
@@ -183,6 +189,8 @@ export function initCalTemplates(): void { calTemplatesSig.value = loadTemplates
 /** 界面偏好弹层（本机偏好，图库页与图内设置两处进）与图库页的导入弹层 */
 export const prefsOpenSig = signal(false);
 export const importOpenSig = signal(false);
+/** 导入高程栅格弹层（图库页「📥 导入」的第三张卡） */
+export const demImportSig = signal(false);
 /* GeoJSON 导入弹层：扫描结果与字段映射在弹层里定，转换与入库全留外壳。
    外部历史地理数据多禁再分发——只在本机转换，一个字节都不进仓库。 */
 export interface GeoImportReq {
