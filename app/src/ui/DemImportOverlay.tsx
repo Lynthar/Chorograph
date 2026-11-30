@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { useModalFocus } from "./modal.ts";
 import { demImportSig, libActionsSig } from "../app/state.ts";
 import type { DemFileInfo, DemKind, DemProgress } from "../core/demimport.ts";
+import { TAC_DIA_KM } from "../core/tactical.ts";
 
 const close = (): void => { demImportSig.value = false; };
 const STAGE: Record<DemProgress["stage"], string> = { water: "画水体", dem: "读高程", cover: "读地类", build: "打包" };
@@ -72,7 +73,8 @@ function DemCard() {
       .catch(e => { setProg(null); setRunErr(c.signal.aborted ? "已取消" : errMsg(e)); });
   };
 
-  const tacOver = dem && kind === "tactical" && Math.max(dem.v.wKm, dem.v.hKm) > 140;
+  /* 战术图取较短边（钳进战术图的边长范围）：较长方向两头各丢多少 km */
+  const tacSide = dem ? Math.max(TAC_DIA_KM[0], Math.min(TAC_DIA_KM[1], Math.min(dem.v.wKm, dem.v.hKm))) : 0, tacDrop = dem ? (Math.max(dem.v.wKm, dem.v.hKm) - tacSide) / 2 : 0;
   return (
     <div class="modal" ref={box} role="dialog" aria-modal="true" aria-labelledby="demTitle" tabIndex={-1}>
       <div class="mo-head">
@@ -111,9 +113,8 @@ function DemCard() {
             <span class="sub">
               范围 {deg(dem.v.ext.lonMin, "E", "W")}–{deg(dem.v.ext.lonMax, "E", "W")} · {deg(dem.v.ext.latMin, "N", "S")}–{deg(dem.v.ext.latMax, "N", "S")}
               （约 {Math.round(dem.v.wKm)}×{Math.round(dem.v.hKm)} km）。
-              {kind === "tactical" ? "战术图是平面的方图，以范围中心为中心、边长取较长边；方图里栅格外的格按最近的格补。" : "战略图是球面的，图幅就是栅格范围。"}
+              {kind === "tactical" ? `战术图是平面的方图，以范围中心为中心、边长取较短边（约 ${Math.round(tacSide)} km）${tacDrop >= 1 ? `，较长方向两头各有约 ${Math.round(tacDrop)} km 不进图；要整块就选战略图` : ""}。` : "战略图是球面的，图幅就是栅格范围。"}
               {kind === dem.v.auto ? "（按范围的缺省）" : ""}
-              {tacOver ? "　⚠ 战术图边长最多 140 km，范围外的部分不进图。" : ""}
             </span>
           </div>
           {est && <div class="setrow">

@@ -51,14 +51,15 @@ export function extKm(b: BBox): { wKm: number; hKm: number } {
 export const demAutoKind = (b: BBox): DemKind => { const { wKm, hKm } = extKm(b); return Math.max(wKm, hKm) <= TAC_DIA_KM[1] ? "tactical" : "strategic"; };
 
 /**
- * 按栅格范围建一张空白图（地形初稿＝快照、侵蚀关闭、没有起伏）。战术图以范围中心为中心、边长取较长边（钳进战术图的边长范围），
- * 平面坐标的经度按中心纬度的 cos 压；战略图是球面、图幅＝范围。
+ * 按栅格范围建一张空白图（地形初稿＝快照、侵蚀关闭、没有起伏）。战术图以范围中心为中心、边长取较短边（钳进战术图的边长范围），
+ * 方图整个落在数据里，较长方向两头不进图；
+ * 平面坐标的经度按中心纬度的 cos 压。战略图是球面、图幅＝范围。
  */
 export function demBlankWorld(ext: BBox, kind: DemKind, name: string, today: string): World {
   let w: World;
   if (kind === "tactical") {
     const { wKm, hKm } = extKm(ext);
-    w = blankTacticalWorld({ 名称: name, lon: (ext.lonMin + ext.lonMax) / 2, lat: (ext.latMin + ext.latMax) / 2, diaKm: Math.max(wKm, hKm), battleYear: 1, terrain: "snapshot", relief: 0 }, today);
+    w = blankTacticalWorld({ 名称: name, lon: (ext.lonMin + ext.lonMax) / 2, lat: (ext.latMin + ext.latMax) / 2, diaKm: Math.min(wKm, hKm), battleYear: 1, terrain: "snapshot", relief: 0 }, today);
   } else w = blankWorld({ 名称: name, worldModel: "sphere", planetRadiusKm: 6371, terrain: "snapshot", bbox: ext }, today);
   w.meta.terrain = "snapshot";
   w.meta.erode = "none";

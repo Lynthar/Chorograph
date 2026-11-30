@@ -39,11 +39,13 @@ function build(lake: (lon: number, lat: number) => number, withLake = true): { w
 }
 
 describe("core/demimport：导入高程栅格", () => {
-  it("图种按范围：较长边在 140 km 以内建战术图；建出来的图地形初稿是快照、侵蚀关闭、没有起伏", () => {
+  it("图种按范围：较长边在 140 km 以内建战术图、边长取较短边；建出来的图地形初稿是快照、侵蚀关闭、没有起伏", () => {
     assert.strictEqual(demAutoKind({ lonMin: 8, lonMax: 9, latMin: 47, latMax: 48 }), "tactical");
     assert.strictEqual(demAutoKind(EXT), "strategic");
     const t = demBlankWorld({ lonMin: 8, lonMax: 9, latMin: 47, latMax: 48 }, "tactical", "t", "2026-11-29").meta;
     assert.ok(t.mapKind === "tactical" && t.terrain === "snapshot" && t.erode === "none" && t.relief === undefined);
+    const side = (t.bbox!.latMax - t.bbox!.latMin) * t.kmPerDeg!;
+    assert.ok(Math.abs(side - 111.195 * Math.cos(47.5 * Math.PI / 180)) < 1, `边长 ${side.toFixed(1)} km，该是东西那条较短边`);
     const s = demBlankWorld(EXT, "strategic", "s", "2026-11-29").meta;
     assert.ok(s.worldModel === "sphere" && s.terrain === "snapshot" && s.erode === "none" && s.bbox!.lonMin === 10 && s.bbox!.latMax === 42);
   });
