@@ -1,6 +1,6 @@
 /* 地理/距离（双世界模型）：sphere=Haversine 大圆距离 + 经度环绕；flat=直角坐标直线距离。
    所有函数以 meta 为显式参数（旧实现读全局 state.world.meta）。 */
-import type { BBox, Meta } from "./types.ts";
+import type { BBox, LonRef, Meta } from "./types.ts";
 
 export const toRad = (d: number): number => d * Math.PI / 180;
 
@@ -35,6 +35,23 @@ export function kmPerDeg(meta: Meta | undefined): number {
 export const COS_LAT_FLOOR = 0.087;
 export function lonCos(meta: Meta | undefined, lat: number): number {
   return (meta || {}).worldModel === "flat" ? 1 : Math.max(COS_LAT_FLOOR, Math.cos(toRad(lat)));
+}
+
+/** 本图的经度压缩（meta.lonRef）：中心在 ±360° 内、k 在 [COS_LAT_FLOOR, 1] 才认，否则当没压过 */
+export function lonRefOf(meta: Meta | undefined): LonRef | null {
+  const r = (meta || {}).lonRef;
+  return r && typeof r === "object" && Number.isFinite(r.lon) && Math.abs(r.lon) <= 360
+    && Number.isFinite(r.k) && r.k >= COS_LAT_FLOOR && r.k <= 1 ? r : null;
+}
+/** 图上经度 → 真实经度：给人看、让人键入的经度都是这一个；没压过的图原样返回 */
+export function geoLon(meta: Meta | undefined, x: number): number {
+  const r = lonRefOf(meta);
+  return r ? r.lon + (x - r.lon) / r.k : x;
+}
+/** 真实经度 → 图上经度（geoLon 的逆） */
+export function mapLon(meta: Meta | undefined, lon: number): number {
+  const r = lonRefOf(meta);
+  return r ? r.lon + (lon - r.lon) * r.k : lon;
 }
 
 /** 经/纬向 km/度：纬向同 kmPerDeg；经向按图幅中央纬度折算（lonCos）。侵蚀与视域的格距度量同源。 */

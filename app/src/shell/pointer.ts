@@ -12,7 +12,7 @@ import { adjacentPhaseT, ownerAt, phasesOf } from "../core/time.ts";
 import { calOf, fmtWhen } from "../core/calendar.ts";
 import { elevUnitM, elevSmooth, heightStepM, hovCover, upliftOn } from "../core/elev.ts";
 import { isGen2 } from "../core/gen2.ts";
-import { distKm } from "../core/geo.ts";
+import { distKm, geoLon } from "../core/geo.ts";
 import { esc, fmtKm, tget } from "../core/util.ts";
 import { edgeLenKm, polylineKm, rdp } from "../core/geometry.ts";
 import { pickEdge, pickNode, pickOp, nodesInBox, layerOn } from "../render/overlay.ts";
@@ -696,7 +696,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
           if (wr && k >= 0) { const b = wr.list[k]; hTxt += ` ｜ ${BASIN_KIND[b.kind]} · ${b.kind === 2 ? "盆底" : "水面"} ${Math.round(b.surfM)}m · ${Math.round(b.areaKm2)} km²`; }   // 画的盆成了什么（水量平衡定）
         }
       }
-      $("ftCoord").textContent = `经纬度 ${dataLon(ctx.meta, ll[0]).toFixed(dec)}°, ${ll[1].toFixed(dec)}°${hTxt}`;
+      $("ftCoord").textContent = `经纬度 ${geoLon(ctx.meta, dataLon(ctx.meta, ll[0])).toFixed(dec)}°, ${ll[1].toFixed(dec)}°${hTxt}`;
     }
     /* 拖态悬挂自愈：拖拽中弹 confirm()/alert() 会吞掉 pointerup——按键已全松而拖态仍在时，
        按 pointercancel 语义中止（只清态不成交），免得松手后的悬停继续改写世界（2026-07-16 P3）。 */

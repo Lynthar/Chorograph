@@ -237,7 +237,7 @@ describe("多边形栅格化（rasterizePolys）", () => {
 
 describe("转换（convertGeoJSON）", () => {
   const opts = () => ({
-    frame: mapFrame({ bbox: BB4 }), pd: 1, palette: ["#111111", "#222222"],
+    meta: { bbox: BB4 }, frame: mapFrame({ bbox: BB4 }), pd: 1, palette: ["#111111", "#222222"],
     existingIds: new Set<string>(), factionByName: new Map<string, string>(), caps: GEO_CAPS
   });
 

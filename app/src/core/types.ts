@@ -40,6 +40,9 @@ export interface TacParent { map?: string; mapName?: string; event?: string; eve
     读取一律走 core/time.phasesOf（过滤坏项+排序,旧档/手编档防御在消费端） */
 export interface Phase { t: number; 名称?: string; note?: string }
 
+/** 战术图的经度压缩：图上经度＝lon + (真实经度 − lon) × k。读写一律经 core/geo 的 geoLon / mapLon */
+export interface LonRef { lon: number; k: number }
+
 export interface Meta {
   名称?: string;
   说明?: string;
@@ -69,7 +72,8 @@ export interface Meta {
   erode?: "base" | "none";    // 侵蚀计算档（core/erode.erodeMode）：缺键＝自动（涂改后自动重算，旧图逐位不变）；base＝手动（只侵蚀 world.baseOverrides 记的那份，之后的涂改叠在其上）；none＝不侵蚀
   calendar?: CalendarCfg;     // 战术图历法（默认 12 月 × 30 日）
   parent?: TacParent;
-  battleYear?: number;        // 战术图对应的战役年份
+  lonRef?: LonRef;            // 战术图的经度压过（导入高程、从球面母图生成）：读数与键入的经度按它换回真实经度；缺键＝没压过
+  battleYear?: number;       // 战术图对应的战役年份
   tacSpan?: [number, number]; // 战术图时间轴默认范围（日戳）
   phases?: Phase[];           // 战术图相位（分帧命名时刻;导航与批量出图锚点）
   gridN?: number;             // 地形网格横向列数（创建时按 core/grid.autoGridN 盖章＝图的尺度身份；缺键=自动档；手编值照写、钳到各自域内）

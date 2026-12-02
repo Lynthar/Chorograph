@@ -1,5 +1,6 @@
 /* 导入高程栅格：GeoTIFF 的样点按地形网格聚合成第四版母图快照（导入的高程）。读文件在外壳（shell/demimport），
    这里管图幅与图种、逐块累加、判海与湖、定湖面、分地貌与地类、打包。只新建图，不动已有的图。 */
+import { lonRefOf } from "./geo.ts";
 import { gridGeom } from "./grid.ts";
 import { rasterizeMask, type GeoCaps } from "./geojson.ts";
 import { packSnap } from "./snap.ts";
@@ -53,13 +54,15 @@ export const demAutoKind = (b: BBox): DemKind => { const { wKm, hKm } = extKm(b)
 /**
  * 按栅格范围建一张空白图（地形初稿＝快照、侵蚀关闭、没有起伏）。战术图以范围中心为中心、边长取较短边（钳进战术图的边长范围），
  * 方图整个落在数据里，较长方向两头不进图；
- * 平面坐标的经度按中心纬度的 cos 压。战略图是球面、图幅＝范围。
+ * 平面坐标的经度按中心纬度的 cos 压，压法记进 meta.lonRef。战略图是球面、图幅＝范围。
  */
 export function demBlankWorld(ext: BBox, kind: DemKind, name: string, today: string): World {
   let w: World;
   if (kind === "tactical") {
     const { wKm, hKm } = extKm(ext);
     w = blankTacticalWorld({ 名称: name, lon: (ext.lonMin + ext.lonMax) / 2, lat: (ext.latMin + ext.latMax) / 2, diaKm: Math.min(wKm, hKm), battleYear: 1, terrain: "snapshot", relief: 0 }, today);
+    const b = w.meta.bbox!;
+    w.meta.lonRef = { lon: (b.lonMin + b.lonMax) / 2, k: Math.cos((b.latMin + b.latMax) / 2 * Math.PI / 180) };
   } else w = blankWorld({ 名称: name, worldModel: "sphere", planetRadiusKm: 6371, terrain: "snapshot", bbox: ext }, today);
   w.meta.terrain = "snapshot";
   w.meta.erode = "none";
@@ -78,7 +81,7 @@ export interface DemGrid {
 /** @param pxDeg 栅格全分辨率的像素纬度宽（度）：粗过地形格时样点格放大到盖得住一个像素 */
 export function demGrid(w: World, pxDeg: number): DemGrid {
   const { bb, step, cols, rows } = gridGeom(w.meta);
-  const tac = w.meta.mapKind === "tactical", clon = tac ? (bb.lonMin + bb.lonMax) / 2 : 0, cos = tac ? Math.cos((bb.latMin + bb.latMax) / 2 * Math.PI / 180) : 1;
+  const ref = lonRefOf(w.meta), clon = ref ? ref.lon : 0, cos = ref ? ref.k : 1;
   const k = Math.max(1, Math.ceil(pxDeg / step - 1e-9));
   return { bb, step, cols, rows, k, sc: Math.ceil(cols / k), sr: Math.ceil(rows / k), sstep: step * k, clon, cos,
     real: { lonMin: clon + (bb.lonMin - clon) / cos, lonMax: clon + (bb.lonMax - clon) / cos, latMin: bb.latMin, latMax: bb.latMax } };

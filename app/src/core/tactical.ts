@@ -11,7 +11,7 @@
    ×cosφ）、直径上限与纬度无关、距离账走直角。既有球面战术档照旧能开（运行时兼容路径不删），
    只是出生点不再产出球面。尺寸红线「直径或对角线 ≤200km」按两者都不得超读＝方图边长 ≤140km
    （对角线 198km），140 同时是工程甜点：1400×1400=196 万格恰保住全域 4K 精修 ≥2×。 */
-import { kmPerDeg, lonCos } from "./geo.ts";
+import { kmPerDeg, lonCos, lonRefOf } from "./geo.ts";
 import { segIntersectsRect } from "./geometry.ts";
 import { climateAt } from "./climzone.ts";
 import { autoGridN, buildGridCells, gridGeom, stampRect, type Grid } from "./grid.ts";
@@ -405,6 +405,8 @@ export function createTacticalWorld(src: World, ev: WorldNode, dia: number, opts
     view: { lon0: ev.lon, lat0: ev.lat, degPerPx0: (bbox.lonMax - bbox.lonMin) / 900 },
     bbox, 版本: "0.6", 更新: opts.today || ""
   };
+  const ref = lonRefOf(m) ?? (cosc < 1 ? { lon: ev.lon, k: cosc } : null);
+  if (ref) meta.lonRef = { lon: ref.lon, k: ref.k };    // 经度压缩：球面母图按战场中心压（同 tx）；平面母图 tx 不变经度，沿用母图自己的
   if (m.relief != null) meta.relief = m.relief;           // 地势起伏与高程标定随图继承
   meta.reliefSeed = reliefSeedOf(m);                      // 起伏种子随图继承（物化后子图没有 genSeed，不带就落回种子 1）
   if (m.elevUnitM != null) meta.elevUnitM = m.elevUnitM;

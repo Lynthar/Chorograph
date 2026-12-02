@@ -1,7 +1,7 @@
 /* 编辑操作内核（纯函数，node:test 可测）：对世界对象的具体改动。
    语义对齐旧实现：删地点连带清理其连线与派系 territory 引用；新对象 id 走 core/util.newId；
    数据经度一律折回本初域（平面世界不折）。撤销/广播由调用方经 state.mutateWorld 走管线。 */
-import { wrapLon } from "../core/geo.ts";
+import { geoLon, lonRefOf, wrapLon } from "../core/geo.ts";
 import { clampToFrame, inFrame, mapFrame } from "../core/frame.ts";
 import { DH_MAX_M, elevUnitM } from "../core/elev.ts";
 import { erodeMode, erodePending, type ErodeMode } from "../core/erode.ts";
@@ -36,10 +36,16 @@ export function applyEra<T extends { since?: number | null; until?: number | nul
    点/章/线会从光标处跳开半格（高倍下十几像素可见），且粗于移动路径（moveNode/setUnitPoint 本就
    4 位）。四位≈11m，与移动同准。 */
 
-/** 点对象落点：先钳进图幅（拖到图廓就停在图廓上，判据在 core/frame），再折回经度、取四位小数 */
+/** 经度压过的战术图落点经度取 6 位：键入的 4 位真实经度换到图上再换回来仍是原数（图上只留 4 位会差末位） */
+const lonDec = (meta: Meta | undefined): number => lonRefOf(meta) ? 6 : 4;
+
+/** 给人看的经度：经度压过的战术图换回真实经度、取 4 位，其余原样（键入的经度用 core/geo.mapLon 换回图上） */
+export const shownLon = (meta: Meta | undefined, x: number): number => lonRefOf(meta) ? +geoLon(meta, x).toFixed(4) : x;
+
+/** 点对象落点：先钳进图幅（拖到图廓就停在图廓上，判据在 core/frame），再折回经度、取四位小数（经度见 lonDec） */
 export function placeLL(meta: Meta | undefined, lon: number, lat: number): [number, number] {
   const [lo, la] = clampToFrame(mapFrame(meta), lon, lat);
-  return [+dataLon(meta, lo).toFixed(4), +la.toFixed(4)];
+  return [+dataLon(meta, lo).toFixed(lonDec(meta)), +la.toFixed(4)];
 }
 
 /* 旧档或手编档里落在图廓外的点对象：被图廓外的纸盖住、也点不到。只算点（地点、布景、部队航点）——
@@ -680,7 +686,7 @@ export function setPaintLayerSpan(L: { since?: number | null; until?: number | n
 }
 
 /* —— 兵棋部队（战术图 units[]；对齐旧 addUnitAt/deleteUnit/uf_save）——
-   航点坐标只 toFixed(4)、不折回本初域（对齐旧实现：战术图为小范围战场，无环绕）。 */
+   航点坐标取四位小数（经度见 lonDec）、不折回本初域（对齐旧实现：战术图为小范围战场，无环绕）。 */
 export const newUnitId = (): string => newId("u");
 
 /** 新建未入场部队（track 空＝不在图上）：军面板「＋ 新增部队」用——先入列表改名设属性，再从列表拖入地图落首航点 */
@@ -693,7 +699,7 @@ export function addUnitUnplaced(w: World, 名称: string, id = newUnitId()): Uni
 /** 航点坐标钳进图幅（同 placeLL，但航点经度沿用旧约定不折回） */
 const unitLL = (w: World, lon: number, lat: number): [number, number] => {
   const [lo, la] = clampToFrame(mapFrame(w.meta), +lon, +lat);
-  return [+lo.toFixed(4), +la.toFixed(4)];
+  return [+lo.toFixed(lonDec(w.meta)), +la.toFixed(4)];
 };
 
 /** 新建部队：默认步兵、track 首航点=当日 T（对齐旧 addUnitAt；名称由外壳 prompt 后传入） */

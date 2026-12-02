@@ -11,7 +11,8 @@ import { calOf, eraPh, eraTy, fmtWhenForm, fmtWhenRange } from "../core/calendar
 import { isModern, nodeEyeM } from "../core/units.ts";
 import { deleteNodeAt, inspEditSig, isTacSig, modeSig, mutateWorld, noteFormWarn, opDrawSig, parseWhenInput, selectOp, selSig, setMode, showToast, startOpDraw, tacReqSig, warnNumInput, worldSig, yearSig } from "../app/state.ts";
 import { inFrame, mapFrame } from "../core/frame.ts";
-import { addEventNear, addOwner, applyNodeForm, changeNodeType, draftOfRange, moveNode, removeOwner, updateOwner, type NodeRangeDraft } from "../app/editops.ts";
+import { addEventNear, addOwner, applyNodeForm, changeNodeType, draftOfRange, moveNode, removeOwner, shownLon, updateOwner, type NodeRangeDraft } from "../app/editops.ts";
+import { mapLon } from "../core/geo.ts";
 import { CertaintyChips, readCertainty } from "./CertaintyChips.tsx";
 import { ERODE_MODES, erodeMode, type ErodeMode } from "../core/erode.ts";
 import type { Meta, WorldNode } from "../core/types.ts";
@@ -150,7 +151,8 @@ export function NodeForm({ n }: { n: WorldNode }) {
     /* 经纬度数字输入（战役复原按文档坐标表精确落点）：留空/非法=不动，经 moveNode 归一钳制。
        一填一空/非法＝这次坐标没落上（其余字段照存）——回执点明，别再静默报「已保存」 */
     const lonRaw = (val("ef_lon") ?? "").trim(), latRaw = (val("ef_lat") ?? "").trim();
-    const lon = parseFloat(lonRaw), lat = parseFloat(latRaw);
+    const lonIn = parseFloat(lonRaw), lat = parseFloat(latRaw);
+    const lon = lonIn === shownLon(world.meta, n.lon) ? n.lon : mapLon(world.meta, lonIn);   // 框里显示的是真实经度：没改就留原值，免得换算的末位把点挪一下
     const coordSkipped = (lonRaw !== "" || latRaw !== "") && !(isFinite(lon) && isFinite(lat));
     if (!coordSkipped && isFinite(lon) && isFinite(lat) && !inFrame(mapFrame(world.meta), lon, lat))
       noteFormWarn("坐标在图幅外　已移到图廓边上");   // moveNode 会钳进图幅，键入的数不能静默变
@@ -235,7 +237,7 @@ export function NodeForm({ n }: { n: WorldNode }) {
       <div class="frow"><label>经纬度°（东经 / 北纬为正，±85）</label>
         <div class="fx2">
           <input class="fld" id="ef_lon" type="number" step={0.0001} key={n.id + ":lon" + n.lon}
-            defaultValue={String(n.lon)} placeholder="经度°" aria-label="经度°" title="经度（东经为正）——按坐标精确落点；拖动地点亦可" />
+            defaultValue={String(shownLon(world.meta, n.lon))} placeholder="经度°" aria-label="经度°" title="经度（东经为正）——按坐标精确落点；拖动地点亦可" />
           <input class="fld" id="ef_lat" type="number" step={0.0001} key={n.id + ":lat" + n.lat}
             defaultValue={String(n.lat)} placeholder="纬度°" aria-label="纬度°" title="纬度（北纬为正，±85）" />
         </div></div>

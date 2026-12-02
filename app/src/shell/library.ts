@@ -508,7 +508,7 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
       new Date().toISOString().slice(0, 10));
     w.meta.说明 = `由 ${srcName} 导入`;
     const r = convertGeoJSON(scan, map, {
-      frame: mapFrame(w.meta), pd: paintStep(w.meta), palette: FAC_PALETTE,
+      meta: w.meta, frame: mapFrame(w.meta), pd: paintStep(w.meta), palette: FAC_PALETTE,
       existingIds: new Set<string>(), factionByName: new Map<string, string>(), caps: GEO_CAPS
     });
     applyGeo(w, r);
@@ -527,7 +527,7 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
     for (const d of cur.decor || []) ids.add(String(d.id));
     /* 先算完再改世界：栅格化若在 mutateWorld 里抛，撤销栈会留下一步半成品 */
     const r = convertGeoJSON(scan, map, {
-      frame: mapFrame(cur.meta), pd: paintStep(cur.meta), palette: FAC_PALETTE,
+      meta: cur.meta, frame: mapFrame(cur.meta), pd: paintStep(cur.meta), palette: FAC_PALETTE,
       existingIds: ids, factionByName: byName, caps: GEO_CAPS
     });
     /* 并入前按**最终产物**过导入闸的量级上限：GEO_CAPS 只管单次转换的输入，与库里已有的加起来超过 validateWorld

@@ -14,7 +14,8 @@ import { detectedBy, type VisMask } from "../core/viewshed.ts";
 import type { SightRes } from "../worker/routeProto.ts";
 import { clearOpSel, readOnlySig, deleteDecorAt, deleteEdgeIdx, deleteFactionAt, deleteNodeAt, deleteUnitAt, inspEditSig, isTacSig, modeSig, mutateWorld, routePtsSig, routeResSig, selectOp, selDecor, selEdge, selFaction, selMulti, selMultiDecor, selNode, selSig, selUnit, setMode, showToast, noteFormWarn, tacReqSig, unitLegsSig, visMaskSig, detectSig, visFailSig, worldSig, yearSig } from "../app/state.ts";
 import { inFrame, mapFrame } from "../core/frame.ts";
-import { deleteUnitWaypoint, removeDecor, removeNode, removeUnit, setUnitWaypointAt, setUnitWaypointFacing, setUnitWaypointNum, setUnitWaypointStatus } from "../app/editops.ts";
+import { geoLon, mapLon } from "../core/geo.ts";
+import { deleteUnitWaypoint, removeDecor, removeNode, removeUnit, setUnitWaypointAt, shownLon, setUnitWaypointFacing, setUnitWaypointNum, setUnitWaypointStatus } from "../app/editops.ts";
 import { NodeForm, TacErodeSelect, readTacErode } from "./NodeForm.tsx";
 import { EdgeForm } from "./EdgeForm.tsx";
 import { FactionForm } from "./FactionForm.tsx";
@@ -134,7 +135,7 @@ function NodeCard({ n, world }: { n: WorldNode; world: World }) {
         {isEv && n.year != null && <><b>发生</b><span class="num">{fmtWhen(cal, tac, n.year, true)}</span></>}
         {isBattle && typeof n.sides === "string" && n.sides ? <><b>对阵</b><span>{n.sides}</span></> : null}
         {isBattle && typeof n.result === "string" && n.result ? <><b>结果</b><span>{n.result}</span></> : null}
-        <b>坐标</b><span class="num">{n.lon}° · {n.lat}°</span>
+        <b>坐标</b><span class="num">{shownLon(world.meta, n.lon)}° · {n.lat}°</span>
         {(n.since != null || n.until != null) && <><b>存在</b><span class="num">{n.since != null ? fmtWhen(cal, tac, n.since) : "远古"} – {n.until != null ? fmtWhen(cal, tac, n.until) : "至今"}</span></>}
         {typeof n.radiusKm === "number" && n.radiusKm > 0 && <><b>范围</b><span class="num">{n.radiusKm} km</span></>}
         <NodeSightRows n={n} world={world} />
@@ -307,13 +308,13 @@ function TrackList({ u, editable }: { u: Unit; editable: boolean }) {
             {full ? <>{" "}
               <input class="fld" type="number" step={0.0001} title="经度°" key={i + ":lon" + q.lon}
                 style={{ width: "5.4em", display: "inline-block", padding: "1px 3px", margin: 0 }}
-                defaultValue={String(q.lon)}
-                onChange={e => { const v = parseFloat((e.currentTarget as HTMLInputElement).value); if (isFinite(v)) setPt(v, q.lat); }} />{" "}
+                defaultValue={String(shownLon(world.meta, q.lon))}
+                onChange={e => { const v = parseFloat((e.currentTarget as HTMLInputElement).value); if (isFinite(v)) setPt(mapLon(world.meta, v), q.lat); }} />{" "}
               <input class="fld" type="number" step={0.0001} title="纬度°" key={i + ":lat" + q.lat}
                 style={{ width: "5.4em", display: "inline-block", padding: "1px 3px", margin: 0 }}
                 defaultValue={String(q.lat)}
                 onChange={e => { const v = parseFloat((e.currentTarget as HTMLInputElement).value); if (isFinite(v)) setPt(q.lon, v); }} />
-            </> : <> · {q.lon}°, {q.lat}°</>}
+            </> : <> · {shownLon(world.meta, q.lon)}°, {q.lat}°</>}
             {full ? <>{" "}
               <select class="fld" title="自该航点起的状态（到下一航点为止）" key={i + ":st" + (q.st || "")}
                 style={{ width: "4.4em", display: "inline-block", padding: "1px 2px", margin: 0 }}
@@ -390,7 +391,7 @@ function UnitCard({ u, world }: { u: Unit; world: World }) {
         {strength && <><b>兵力</b><span class="num">{strength}</span></>}
         {morale != null && <><b>士气</b><span class="num">{morale} / 100</span></>}
         <b>速度</b><span class="num">{unitSpeedAt(u, T)} km/日 · {tget(ARM_NAME, unitArm(u)) || "陆行"}</span>
-        <b>当前({fmtWhen(cal, tac, T)})</b><span class="num">{p ? `${p.lon.toFixed(3)}° · ${p.lat.toFixed(3)}°` : "未入场 / 已离场"}</span>
+        <b>当前({fmtWhen(cal, tac, T)})</b><span class="num">{p ? `${geoLon(world.meta, p.lon).toFixed(3)}° · ${p.lat.toFixed(3)}°` : "未入场 / 已离场"}</span>
         {(() => {   // 视域读数：各圈带「可达」占比（掩膜由外壳算好，未到＝不显示占比；飞行部队按飞行高度判，没填不判）
           const mk = visMaskSig.value.unit.get(u.id), air = unitArm(u) === "air", alt = air ? unitAltAt(u, T) : null;
           const noAlt = air && alt == null, skip = " · 未填飞行高度，不判";
@@ -433,7 +434,7 @@ function DecorCard({ d, world }: { d: Decor; world: World }) {
       <CardHead title={`布景 · ${kindName}`} />
       <div class="tags"><span class="tg" style={{ background: "var(--tg-decor)" }}>{kindName}</span></div>
       <div class="kv2">
-        <b>坐标</b><span class="num">{d.lon}° · {d.lat}°</span>
+        <b>坐标</b><span class="num">{shownLon(world.meta, d.lon)}° · {d.lat}°</span>
         {(d.since != null || d.until != null) && <><b>存在</b><span class="num">{d.since != null ? fmtWhen(cal, tac, d.since) : "远古"} – {d.until != null ? fmtWhen(cal, tac, d.until) : "至今"}</span></>}
       </div>
       {!isImg && canWrite() && (

@@ -11,6 +11,7 @@ import { MAX_RUN_DIM, runsDims } from "./territory.ts";
 import { DH_MAX_M, elevUnitM, upliftOn } from "./elev.ts";
 import { DEFAULT_BBOX, type BBox, type Meta, type PaintRuns } from "./types.ts";
 import { snapOk } from "./snap.ts";
+import { lonRefOf } from "./geo.ts";
 
 export interface Issue { path: string; msg: string }
 export interface ValidateResult { ok: boolean; fatal: Issue[]; warnings: Issue[] }
@@ -77,6 +78,8 @@ export function validateWorld(w: unknown): ValidateResult {
     W("meta.erode", `未知侵蚀计算档 ${JSON.stringify(meta.erode)}（按「自动」处理）`);
   if (meta.exag != null && !(isNum(meta.exag) && meta.exag >= EXAG_RANGE[0] && meta.exag <= EXAG_RANGE[1]))
     W("meta.exag", `晕渲夸张须在 ${EXAG_RANGE[0]}–${EXAG_RANGE[1]} 之间（现为 ${JSON.stringify(meta.exag)}），按「自动」处理`);
+  if (meta.lonRef != null && !lonRefOf(meta as Meta))
+    W("meta.lonRef", "经度换算无效（中心经度须在 ±360° 内、压缩比在 0.087–1 之间），读数与导入按图上经度处理");
   if (meta.bbox != null) {
     const b = meta.bbox as Record<string, unknown>;
     if (!isObj(b) || !isNum(b.lonMin) || !isNum(b.lonMax) || !isNum(b.latMin) || !isNum(b.latMax)

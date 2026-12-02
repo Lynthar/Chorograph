@@ -3,9 +3,14 @@
    无路径错误就地（朱框）并给两条出路：换移动方式 / 去涂地形。 */
 import { ARM_NAME, SPEEDS, terrainProps } from "../core/constants.ts";
 import { distKm } from "../core/geo.ts";
-import { measureLegs } from "../core/route.ts";
+import { shownLon } from "../app/editops.ts";
+import { measureLegs, type RoutePoint } from "../core/route.ts";
 import { fmtKm } from "../core/util.ts";
 import type { Arm, Meta } from "../core/types.ts";
+
+/** 量测点的显示名：地点用名称，空地用经纬度（经度压过的战术图显示真实经度） */
+const ptName = (meta: Meta, p: RoutePoint): string =>
+  p.node ? p.node.名称 || "" : `${shownLon(meta, p.lon)}°,${p.lat}°`;
 import { armSig, modeSig, routeBusySig, routePtsSig, routeResSig, setMode, setRailTool, editSubSig, worldSig } from "../app/state.ts";
 
 function Measure({ meta }: { meta: Meta }) {
@@ -18,7 +23,7 @@ function Measure({ meta }: { meta: Meta }) {
         <div class="mtable">
           {legs.map((L, i) => (
             <div key={i} class="mr">
-              <span class="l">{pts[i].node ? pts[i].node!.名称 : `${pts[i].lon}°,${pts[i].lat}°`} → {pts[i + 1].node ? pts[i + 1].node!.名称 : `${pts[i + 1].lon}°,${pts[i + 1].lat}°`}</span>
+              <span class="l">{ptName(meta, pts[i])} → {ptName(meta, pts[i + 1])}</span>
               <span class="v">{fmtKm(L.km)}</span>
             </div>
           ))}
@@ -48,8 +53,8 @@ function Route({ meta }: { meta: Meta }) {
         ))}
       </div>
       <div class="kv2">
-        <b>起</b><span>{A ? (A.node ? A.node.名称 : `${A.lon}°,${A.lat}°`) : "（点地图选起点）"}</span>
-        <b>终</b><span>{B ? (B.node ? B.node.名称 : `${B.lon}°,${B.lat}°`) : "（点地图选终点）"}</span>
+        <b>起</b><span>{A ? ptName(meta, A) : "（点地图选起点）"}</span>
+        <b>终</b><span>{B ? ptName(meta, B) : "（点地图选终点）"}</span>
         {straight != null && <><b>直线</b><span class="num">{fmtKm(straight)}</span></>}
       </div>
       {busy && <div class="hint">算路中…</div>}

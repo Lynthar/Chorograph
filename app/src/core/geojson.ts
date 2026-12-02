@@ -5,8 +5,9 @@ import { NODE_STYLE } from "./constants.ts";
 import { paintDims } from "./territory.ts";
 import { inFrame, type Frame } from "./frame.ts";
 import { tget } from "./util.ts";
+import { lonRefOf, mapLon } from "./geo.ts";
 import type { Pt } from "./geometry.ts";
-import type { BBox, Edge, Faction, PaintLayer, PaintRuns, WorldNode } from "./types.ts";
+import type { BBox, Edge, Faction, Meta, PaintLayer, PaintRuns, WorldNode } from "./types.ts";
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- 入参是任意外部 JSON，宽松索引即语义 */
 
@@ -410,6 +411,7 @@ export function rasterizeMask(polys: Pt[][][], bb: BBox, pd: number, caps: GeoCa
 /* —— 转换 —— */
 
 export interface GeoConvertOpts {
+  meta: Meta;                            // 目标图的 meta：经度压过的战术图先把真实经度换到图上（core/geo.mapLon）
   frame: Frame;                         // 目标图幅（core/frame.mapFrame）：涂域栅格与其同格，图外的点与整条在外的线不导入
   pd: number;                            // 涂域格边＝地形格边 gridStepDeg(meta)
   palette: string[];                     // 新派系配色（取模轮用）
@@ -478,7 +480,10 @@ export function convertGeoJSON(scan: GeoScan, map: GeoMapping, opts: GeoConvertO
   const buckets = new Map<string, { name: string; since?: number; until?: number; polys: Pt[][][] }>();
   let longLines = 0;
 
-  for (const f of scan.features) {
+  const toMap = (l: Pt[]): Pt[] => l.map(p => [mapLon(opts.meta, p[0]), p[1]]);
+  const squash = lonRefOf(opts.meta) != null;
+  for (const f0 of scan.features) {
+    const f = squash ? { ...f0, pts: toMap(f0.pts), lines: f0.lines.map(toMap), polys: f0.polys.map(rs => rs.map(toMap)) } : f0;
     const t = timed(f.props);
     const nm = str(f.props, map.name);
     const 字段 = fieldsOf(f.props, used, opts.caps.fields);
