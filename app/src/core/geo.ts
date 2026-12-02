@@ -43,6 +43,10 @@ export function lonRefOf(meta: Meta | undefined): LonRef | null {
   return r && typeof r === "object" && Number.isFinite(r.lon) && Math.abs(r.lon) <= 360
     && Number.isFinite(r.k) && r.k >= COS_LAT_FLOOR && r.k <= 1 ? r : null;
 }
+/** 按图幅中心定经度压缩：中心经度不动，压缩比＝中心纬度的球面 cos（lonCos 不带 meta＝球面那一支，地板同 lonRefOf 认的下界） */
+export function frameLonRef(bb: BBox): LonRef {
+  return { lon: (bb.lonMin + bb.lonMax) / 2, k: lonCos(undefined, (bb.latMin + bb.latMax) / 2) };
+}
 /** 图上经度 → 真实经度：给人看、让人键入的经度都是这一个；没压过的图原样返回 */
 export function geoLon(meta: Meta | undefined, x: number): number {
   const r = lonRefOf(meta);

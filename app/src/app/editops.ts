@@ -1,7 +1,8 @@
 /* 编辑操作内核（纯函数，node:test 可测）：对世界对象的具体改动。
    语义对齐旧实现：删地点连带清理其连线与派系 territory 引用；新对象 id 走 core/util.newId；
    数据经度一律折回本初域（平面世界不折）。撤销/广播由调用方经 state.mutateWorld 走管线。 */
-import { geoLon, lonRefOf, wrapLon } from "../core/geo.ts";
+import { frameLonRef, geoLon, lonRefOf, wrapLon } from "../core/geo.ts";
+import { lonRefLock } from "../core/tactical.ts";
 import { clampToFrame, inFrame, mapFrame } from "../core/frame.ts";
 import { DH_MAX_M, elevUnitM } from "../core/elev.ts";
 import { erodeMode, erodePending, type ErodeMode } from "../core/erode.ts";
@@ -41,6 +42,14 @@ const lonDec = (meta: Meta | undefined): number => lonRefOf(meta) ? 6 : 4;
 
 /** 给人看的经度：经度压过的战术图换回真实经度、取 4 位，其余原样（键入的经度用 core/geo.mapLon 换回图上） */
 export const shownLon = (meta: Meta | undefined, x: number): number => lonRefOf(meta) ? +geoLon(meta, x).toFixed(4) : x;
+
+/** 经度换算的开关：开＝按图幅中心记 meta.lonRef，关＝删键；锁住的图（core/tactical.lonRefLock）不动。
+    只换读数、键入与 GeoJSON 的换算，已放的对象不挪。返回改没改 */
+export function setLonRef(w: World, on: boolean): boolean {
+  if (lonRefLock(w) != null || on === !!lonRefOf(w.meta)) return false;
+  if (on) w.meta.lonRef = frameLonRef(mapFrame(w.meta)); else delete w.meta.lonRef;
+  return true;
+}
 
 /** 点对象落点：先钳进图幅（拖到图廓就停在图廓上，判据在 core/frame），再折回经度、取四位小数（经度见 lonDec） */
 export function placeLL(meta: Meta | undefined, lon: number, lat: number): [number, number] {

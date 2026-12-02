@@ -11,7 +11,7 @@
    ×cosφ）、直径上限与纬度无关、距离账走直角。既有球面战术档照旧能开（运行时兼容路径不删），
    只是出生点不再产出球面。尺寸红线「直径或对角线 ≤200km」按两者都不得超读＝方图边长 ≤140km
    （对角线 198km），140 同时是工程甜点：1400×1400=196 万格恰保住全域 4K 精修 ≥2×。 */
-import { kmPerDeg, lonCos, lonRefOf } from "./geo.ts";
+import { frameLonRef, kmPerDeg, lonCos, lonRefOf } from "./geo.ts";
 import { segIntersectsRect } from "./geometry.ts";
 import { climateAt } from "./climzone.ts";
 import { autoGridN, buildGridCells, gridGeom, stampRect, type Grid } from "./grid.ts";
@@ -60,6 +60,7 @@ export interface BlankTacSpec {
   contourM?: number;             // 最细等高距 米（战场常用 10~100；缺省不落盘=10m）
   vault?: string;
   period?: "modern";             // 时代：现代解锁雷达等近现代账目；缺省不落盘＝古代
+  lonRef?: boolean;              // 经度换算：按图幅中心纬度记经度压缩（meta.lonRef），读数与键入走真实经度；缺省不记
   tpl?: TplKind; tplSeed?: number;   // 战场模板与种子：给了就是模板图（terrain＝snapshot），底稿由 core/battlefield 另行生成后挂上
 }
 
@@ -94,9 +95,19 @@ export function blankTacticalWorld(s: BlankTacSpec, today: string): World {
   if (s.contourM != null && s.contourM > 0) meta.contourM = s.contourM;
   if (s.vault) meta.vault = s.vault;
   if (s.period === "modern") meta.period = "modern";
+  if (s.lonRef) meta.lonRef = frameLonRef(bbox);
   meta.gridN = autoGridN(meta);   // 尺度身份盖章（创建时定形）：此后法则常数演进不动旧图
   meta.erode = "base";            // 同 blankWorld：新图出生即手动档
   return { meta, factions: [], nodes: [], edges: [], decor: [], terrainOverrides: [], units: [] };
+}
+
+/** 经度换算在这张图上能不能改：true / false＝锁在开 / 关，null＝随用户。
+    导入的高程与从母图生成的战术图，几何出生时就定了压没压过，改了读数就错；战略图与球面战场本来就是真实经度 */
+export function lonRefLock(w: World): boolean | null {
+  const m = w.meta, on = !!lonRefOf(m);
+  if (m.mapKind !== "tactical" || m.worldModel !== "flat") return false;
+  if (m.parent) return on;
+  return on && w.terrainSnap?.src === "import" ? true : null;
 }
 
 export interface TacBakeOpts {

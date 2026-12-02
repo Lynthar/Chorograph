@@ -60,9 +60,7 @@ export function demBlankWorld(ext: BBox, kind: DemKind, name: string, today: str
   let w: World;
   if (kind === "tactical") {
     const { wKm, hKm } = extKm(ext);
-    w = blankTacticalWorld({ 名称: name, lon: (ext.lonMin + ext.lonMax) / 2, lat: (ext.latMin + ext.latMax) / 2, diaKm: Math.min(wKm, hKm), battleYear: 1, terrain: "snapshot", relief: 0 }, today);
-    const b = w.meta.bbox!;
-    w.meta.lonRef = { lon: (b.lonMin + b.lonMax) / 2, k: Math.cos((b.latMin + b.latMax) / 2 * Math.PI / 180) };
+    w = blankTacticalWorld({ 名称: name, lon: (ext.lonMin + ext.lonMax) / 2, lat: (ext.latMin + ext.latMax) / 2, diaKm: Math.min(wKm, hKm), battleYear: 1, terrain: "snapshot", relief: 0, lonRef: true }, today);
   } else w = blankWorld({ 名称: name, worldModel: "sphere", planetRadiusKm: 6371, terrain: "snapshot", bbox: ext }, today);
   w.meta.terrain = "snapshot";
   w.meta.erode = "none";

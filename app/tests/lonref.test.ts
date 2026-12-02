@@ -3,12 +3,12 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { geoLon, lonRefOf, mapLon } from "../src/core/geo.ts";
 import { demBlankWorld, demGrid } from "../src/core/demimport.ts";
-import { createTacticalWorld } from "../src/core/tactical.ts";
+import { blankTacticalWorld, createTacticalWorld, lonRefLock } from "../src/core/tactical.ts";
 import { convertGeoJSON, GEO_CAPS, scanGeoJSON, type GeoMapping } from "../src/core/geojson.ts";
 import { mapFrame } from "../src/core/frame.ts";
 import { validateWorld } from "../src/core/validate.ts";
-import { addUnit, moveNode, placeLL, setUnitWaypointAt, shownLon } from "../src/app/editops.ts";
-import type { Meta, World, WorldNode } from "../src/core/types.ts";
+import { addUnit, moveNode, placeLL, setLonRef, setUnitWaypointAt, shownLon } from "../src/app/editops.ts";
+import type { Meta, TerrainSnap, World, WorldNode } from "../src/core/types.ts";
 
 const EXT = { lonMin: 4.2, lonMax: 4.62, latMin: 50.55, latMax: 50.81 };
 const imported = (): World => demBlankWorld(EXT, "tactical", "试", "2026-12-01");
@@ -70,6 +70,59 @@ describe("经度压缩 lonRef", () => {
     assert.strictEqual(flat.meta.lonRef, undefined);
     const ev2 = { id: "e2", 名称: "役2", type: "event", lon: a.lon, lat: 34.5, year: 3 } as WorldNode;
     assert.deepStrictEqual(createTacticalWorld(w, ev2, 20, {}).meta.lonRef, w.meta.lonRef);
+  });
+
+  const BLANK = { 名称: "试", lon: 4.41, lat: 50.68, diaKm: 24, battleYear: 1815 };
+
+  it("空白战术图：勾了经度换算就按图幅中心盖章，不勾照旧不记", () => {
+    const off = blankTacticalWorld(BLANK, "2026-12-02"), on = blankTacticalWorld({ ...BLANK, lonRef: true }, "2026-12-02");
+    assert.strictEqual("lonRef" in off.meta, false);
+    const b = on.meta.bbox!;
+    assert.deepStrictEqual(on.meta.lonRef, { lon: (b.lonMin + b.lonMax) / 2, k: Math.cos((b.latMin + b.latMax) / 2 * Math.PI / 180) });
+    assert.deepStrictEqual({ ...on.meta, lonRef: undefined }, { ...off.meta, lonRef: undefined }, "别的键一个不变");
+    const eastKm = (mapLon(on.meta, 4.51) - mapLon(on.meta, 4.41)) * 111.19;
+    assert.ok(Math.abs(eastKm - 0.1 * 111.19 * Math.cos(50.68 * Math.PI / 180)) < 0.01, "真实经度差 0.1° 的两点，图上东西向隔着真实的公里数");
+  });
+
+  it("经度换算的开关：空白战术图可开可关、对象不挪；导入的与从母图生成的锁住", () => {
+    const w = blankTacticalWorld(BLANK, "2026-12-02");
+    w.nodes.push({ id: "n", type: "town", lon: 4.45, lat: 50.68 } as WorldNode);
+    assert.strictEqual(lonRefLock(w), null);
+    assert.strictEqual(setLonRef(w, false), false, "本来就关着");
+    assert.strictEqual(setLonRef(w, true), true);
+    assert.deepStrictEqual(w.meta.lonRef, blankTacticalWorld({ ...BLANK, lonRef: true }, "2026-12-02").meta.lonRef, "与新建时勾上是同一个值");
+    assert.strictEqual(w.nodes[0].lon, 4.45, "对象不挪");
+    assert.strictEqual(shownLon(w.meta, 4.45), +(4.41 + 0.04 / w.meta.lonRef!.k).toFixed(4), "读数换成真实经度");
+    assert.strictEqual(setLonRef(w, true), false);
+    assert.strictEqual(setLonRef(w, false), true);
+    assert.strictEqual("lonRef" in w.meta, false);
+    assert.strictEqual(shownLon(w.meta, 4.45), 4.45);
+
+    const imp = imported();
+    imp.terrainSnap = { src: "import" } as TerrainSnap;
+    const impRef = { ...imp.meta.lonRef! };
+    assert.strictEqual(lonRefLock(imp), true);
+    assert.strictEqual(setLonRef(imp, false), false);
+    assert.deepStrictEqual(imp.meta.lonRef, impRef);
+    delete imp.meta.lonRef;   // 记经度压缩之前导入的图：能补上，补上就锁住
+    assert.strictEqual(lonRefLock(imp), null);
+    assert.strictEqual(setLonRef(imp, true), true);
+    assert.deepStrictEqual(imp.meta.lonRef, impRef);
+    assert.strictEqual(lonRefLock(imp), true);
+
+    const src: World = {
+      meta: { 名称: "母", worldModel: "sphere", planetRadiusKm: 6371, terrain: "plain", calendar: { months: 12, dpm: 30 } },
+      factions: [], edges: [], decor: [], terrainOverrides: [], units: [], nodes: []
+    };
+    const ev = { id: "e", 名称: "役", type: "event", lon: 112, lat: 34.5, year: 3 } as WorldNode;
+    const sph = createTacticalWorld(src, ev, 60, {}), flat = createTacticalWorld({ ...src, meta: { ...src.meta, worldModel: "flat", kmPerDeg: 111 } }, ev, 60, {});
+    assert.strictEqual(lonRefLock(sph), true);
+    assert.strictEqual(setLonRef(sph, false), false);
+    assert.strictEqual(lonRefLock(flat), false);
+    assert.strictEqual(setLonRef(flat, true), false);
+    assert.strictEqual("lonRef" in flat.meta, false);
+    assert.strictEqual(lonRefLock(src), false, "战略图不换算");
+    assert.strictEqual(setLonRef(src, true), false);
   });
 
   it("GeoJSON 并入压过的战术图：真实经度先换到图上再判图幅", () => {

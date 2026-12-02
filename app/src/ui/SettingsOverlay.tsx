@@ -9,7 +9,7 @@
    卡片以 token 为 key 整体重挂=每次打开重灌表单。 */
 import { useEffect, useRef, useState } from "preact/hooks";
 import { blankWorld, clampWorldBBox, genRiverKey, genTerrKey, WORLD_KM_PER_DEG, WORLD_RADIUS_KM, type BlankWorldSpec } from "../core/world.ts";
-import { blankTacticalWorld, TAC_DIA_KM, type BlankTacSpec } from "../core/tactical.ts";
+import { blankTacticalWorld, lonRefLock, TAC_DIA_KM, TAC_KM_PER_DEG, type BlankTacSpec } from "../core/tactical.ts";
 import { TPL_NAME, TPL_ORDER, tplOf } from "../core/battlefield.ts";
 import { GEN_SEED_MAX } from "../core/terrain.ts";
 import { GEN2_SEED_MAX, isGen2, LAND_RANGE, landFrac, type Gen2Style } from "../core/gen2.ts";
@@ -21,10 +21,10 @@ import { CLIMATE, CLIMATE_ORDER, PERIOD_NAME } from "../core/constants.ts";
 import { SNOW_M, exagFor, exagSetOf } from "../render/material.ts";
 import { tget } from "../core/util.ts";
 import { gridGeom, gridStepDeg } from "../core/grid.ts";
-import { kmPerDeg, flatKmPerDeg } from "../core/geo.ts";
+import { frameLonRef, kmPerDeg, flatKmPerDeg, lonRefOf } from "../core/geo.ts";
 import { brushRadiusCells, brushActualKm, fmtBrushKm, BRUSH_NOTCHES } from "../core/brush.ts";
 import { calOverlaySig, calTemplatesSig, closeSettings, edgeSeaSig, isTacSig, libActionsSig, mutateWorld, prefsOpenSig, selSig, settingsSig, showToast, worldSig, readOnlySig, type SettingsMode } from "../app/state.ts";
-import { regenRivers, setErodeMode } from "../app/editops.ts";
+import { regenRivers, setErodeMode, setLonRef } from "../app/editops.ts";
 import { pickCalendarCfg } from "../data/calstore.ts";
 import { fmtBytes, requestPersist, storageState, type StorageState } from "../data/persist.ts";
 import { useModalFocus } from "./modal.ts";
@@ -56,6 +56,20 @@ function ErodeRow({ cur }: { cur: ErodeMode }) {
     <div class="setrow" role="group" aria-labelledby="sw_erode_lab"><label id="sw_erode_lab">侵蚀计算</label>
       {(Object.keys(ERODE_MODES) as ErodeMode[]).map(k => <label key={k}><input type="radio" name="sw_erode" value={k} defaultChecked={cur === k} /> {ERODE_MODES[k].名}</label>)}
       <span class="sub" title="自动＝每次涂改后整图重算，松笔后算完落地换成刻出沟谷的真形；手动＝笔落即最终，涂改叠在侵蚀过的地形上，在地形工具里点「侵蚀」才把它们收进底图重算；关闭＝不侵蚀，没有细分与沟谷（DEM 导入或纯手工雕刻用）。从自动改成手动，已有的地形不变">手动＝笔落即最终，点「侵蚀」才重算；随时可改</span>
+    </div>
+  );
+}
+
+/** 经度换算（战术图；新建时勾选，既有图没锁住时可改）。kmLon＝这张图上一度真实经度合多少公里 */
+function LonRefRow({ on, lock, kmLon, create }: { on: boolean; lock: boolean; kmLon: number; create: boolean }) {
+  const km = kmLon.toFixed(1);
+  return (
+    <div class="setrow"><label for="sw_lonref">经度换算</label>
+      <label><input type="checkbox" id="sw_lonref" defaultChecked={on} disabled={lock} /> 按真实经度读写</label>
+      <span class="sub" title="勾上：光标读数、表单里的经度与 GeoJSON 导入都按真实经度换算——同一纬度上东西向一度比南北向一度短。不勾：经纬一度一样长，照真实经纬度放的地点东西向会被拉开。与真实地理无关的战场勾不勾都行">{
+        lock ? "这张图的经度生成时就按纬度压过，关掉读数就错，所以锁着"
+          : create ? `这个纬度上一度经度约 ${km} km；要照真实经纬度放地点就勾上，建好后设置里可改`
+            : `这张图上一度经度约 ${km} km；改它不挪已放的对象，它们的经度读数会变`}</span>
     </div>
   );
 }
@@ -181,6 +195,7 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
         genStyle: gen2On ? "mono" : "continent", genSeed: seed0, genLand: 0.5, genMtn: 0.5, genIsl: 0.5, genRiv: 0.5, genWater: 0.5, vault: String((worldSig.value?.meta || {}).vault || "") };
   /* 战场模板：tplNow＝既有图是不是模板图；新建面板的预填取「以此参数新建」带来的那张图的模板与种子，没有就是河谷 */
   const tplNow = create ? null : tplOf(m), impNow = !create && !tplNow && world?.terrainSnap?.src === "import", tplPre: TplKind = (base && tplOf(base)) || "valley";
+  const lonLock = !create && world ? lonRefLock(world) : false;   // 经度换算：锁在关的图（战略图、从平面母图生成的）不出这一行
   const tplSeedPre = base && tplOf(base) && +(base.tplSeed as number) > 0 ? +(base.tplSeed as number) : seed0;
   /* 战术分支预填（「以此参数新建」自战术图进来）：中心=图幅中心、直径=纬跨×每度里程 */
   const tacPre = base && base.mapKind === "tactical" && base.bbox
@@ -306,6 +321,7 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
      回中」链随之退役（splitOverridesToStep 已删）。 */
   const apply = () => {
     let riv = "" as "" | "new" | "gone";   // 写在 mutateWorld 的回调里：as 免得被收窄成字面量
+    let lonNote = "";
     mutateWorld(w => {
       const mm = w.meta, rk = genRiverKey(mm), tk = genTerrKey(mm);
       mm.名称 = q<HTMLInputElement>("#sw_name").value.trim() || "未命名世界";
@@ -334,6 +350,8 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
       if (cmEl) { const v = parseFloat(cmEl.value); if (v > 0) mm.contourM = v; else delete mm.contourM; }   // 最细等高距（缺键=10；只动观感）
       const perEl = periodEl();
       if (perEl) { if (perEl.value === "modern") mm.period = "modern"; else delete mm.period; }   // 时代（缺键=古代；改回古代只收起表单行，数据不动）
+      const lrEl = box.current!.querySelector<HTMLInputElement>("#sw_lonref");
+      if (lrEl && setLonRef(w, lrEl.checked)) lonNote = lrEl.checked ? "；经度改按真实经度读写，已放的对象没有挪" : "；经度不再换算，已放的对象没有挪";
       const erEl = box.current!.querySelector<HTMLInputElement>("[name=sw_erode]:checked");
       if (erEl) setErodeMode(w, erEl.value === "base" || erEl.value === "none" ? erEl.value : "all");   // 侵蚀计算档（缺键＝自动）；换档连带侵蚀底图的记录
       /* 纪元前缀（custom 既有图可改，纯显示层；kind/月长锁定不动）。默认 SE 不落盘 */
@@ -352,7 +370,7 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
     }, { grid: "ifChanged" });
     if (riv && selSig.peek()?.kind === "edge") selSig.value = null;   // 连线按下标选中，换河之后下标指向别的线
     closeSettings();
-    showToast(!riv ? "已应用到当前世界" : riv === "new" ? "已应用到当前世界，河流按新参数重画" : "已应用到当前世界，自动生成的河一并撤下", { undo: true });
+    showToast((!riv ? "已应用到当前世界" : riv === "new" ? "已应用到当前世界，河流按新参数重画" : "已应用到当前世界，自动生成的河一并撤下") + lonNote, { undo: true });
   };
   /* 战术战场参数（仅 create + 战术分支）：中心经纬 + 直径 + 战役年份 + 等高距。
      ⚠ 战场恒平面：不再收世界形态/星球半径;每度里程缺省 111.19（core 兜底） */
@@ -373,7 +391,8 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
       calendar: s.calendar, terrain: tk || (s.terrain as string) === "tpl" ? "plain" : s.terrain, genSeed: s.genSeed, genStyle: s.genStyle,
       tpl: tk, tplSeed: tk ? Math.max(1, parseInt(q<HTMLInputElement>("#sw_tplseed").value, 10) || seed0) : undefined,
       relief: s.relief, contourM: cm > 0 ? cm : undefined, vault: s.vault,
-      period: periodEl()?.value === "modern" ? "modern" : undefined
+      period: periodEl()?.value === "modern" ? "modern" : undefined,
+      lonRef: !!box.current!.querySelector<HTMLInputElement>("#sw_lonref")?.checked
     };
   };
   /** 时代单选（战术图才渲染；不在＝古代） */
@@ -504,6 +523,9 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
           <span class="sub">{scaleDesc()}——<b>创建后锁定</b>，要改尺寸用下方「🆕 以此参数新建地图」</span>
         </div>
       )}
+      {!create && world && lonLock !== false && (
+        <LonRefRow create={false} on={!!lonRefOf(m)} lock={lonLock === true} kmLon={kmPerDeg(m) * (lonRefOf(m) || frameLonRef(m.bbox || DEFAULT_BBOX)).k} />
+      )}
       {/* 形态互斥的两行真删、不留隐藏输入：readSettings 与 readoutText 一律「行不在就用预填值」 */}
       {create && !tacNew && (
         <>
@@ -535,6 +557,8 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
             <input type="number" id="sw_dia" min={TAC_DIA_KM[0]} max={TAC_DIA_KM[1]} step={1} defaultValue={String(tacPre.dia)}
               onChange={snapNum(TAC_DIA_KM[0], TAC_DIA_KM[1], 60, "战场直径", " km")} />
             <span class="sub" title={`图幅边长（钳 ${TAC_DIA_KM[0]}~${TAC_DIA_KM[1]}，对角线红线 200km）`}>野战 15~40、会战 40~120</span></div>
+          <LonRefRow create on={base && base.mapKind === "tactical" ? !!lonRefOf(base) : true} lock={false}
+            kmLon={(d.kmdeg ? Math.max(1, parseFloat(d.kmdeg) || 111) : TAC_KM_PER_DEG) * frameLonRef({ lonMin: 0, lonMax: 0, latMin: gv("sw_clat", tacPre.clat), latMax: gv("sw_clat", tacPre.clat) }).k} />
         </>
       )}
       {/* 网格密度不是设置项：创建时按 core/grid.autoGridN 解算并盖章进 meta.gridN */}
