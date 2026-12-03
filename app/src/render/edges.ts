@@ -328,11 +328,62 @@ export function drawEdges(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta
   }
 }
 
-/* 作战线（战役事件点的 ops[]）：事件当年显示——攻势=末端实心箭头，防线=行进方向左侧齿线
+/** 屏幕折线上弧长占比 k 处的点 */
+function alongAt(pts: [number, number][], k: number): [number, number] {
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) total += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+  let want = total * k, acc = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const seg = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+    if (acc + seg >= want) {
+      const t = seg ? (want - acc) / seg : 0;
+      return [pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * t, pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * t];
+    }
+    acc += seg;
+  }
+  return pts[0];
+}
+/** 作战线说明文字的落点（文字左端与基线）：先弧长中点，被别的说明文字占了就沿线往两头挪，每处先试线的右上、再试右下；
+    都被占就回中点照画并占位——作者写的字不丢，地名与部队绕它。tw＝字宽；field 缺省＝中点、不占位（画线预览） */
+export function opLabelPos(pts: [number, number][], tw: number, field?: LabelField | null): [number, number] {
+  const m = alongAt(pts, .5), home: [number, number] = [m[0] + 5, m[1] - 5];
+  if (!field) return home;
+  for (const k of [.5, .35, .65, .2, .8]) {
+    const p = alongAt(pts, k);
+    for (const oy of [-5, 16]) if (field.tryPlace({ x: p[0] + 5, y: p[1] + oy - 11, w: tw, h: 13 })) return [p[0] + 5, p[1] + oy];
+  }
+  field.claim({ x: home[0], y: home[1] - 11, w: tw, h: 13 });
+  return home;
+}
+/** 攻势线沿线的方向标：每 120 px 一个小箭头（离线头 40 px 以内不画），线头不在屏内也看得出往哪走 */
+function opChevrons(ctx: CanvasRenderingContext2D, pts: [number, number][], w: number, col: string): void {
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) total += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+  const s = Math.max(6.5, w * 2), gap = 120;
+  let acc = 60, run = 0;
+  ctx.save(); ctx.lineJoin = "round";
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1], b = pts[i], L = Math.hypot(b[0] - a[0], b[1] - a[1]); if (L < 1e-6) continue;
+    const ux = (b[0] - a[0]) / L, uy = (b[1] - a[1]) / L;
+    for (; acc < L; acc += gap) {
+      if (total - (run + acc) < 40) break;
+      const x = a[0] + ux * acc, y = a[1] + uy * acc;
+      ctx.beginPath(); ctx.moveTo(x + ux * s * .7, y + uy * s * .7);
+      ctx.lineTo(x - ux * s * .5 + uy * s * .62, y - uy * s * .5 - ux * s * .62); ctx.lineTo(x - ux * s * .5 - uy * s * .62, y - uy * s * .5 + ux * s * .62); ctx.closePath();
+      ctx.strokeStyle = OP_EDGE; ctx.lineWidth = 2.2; ctx.stroke(); ctx.fillStyle = col; ctx.fill();
+    }
+    acc -= L; run += L;
+  }
+  ctx.restore();
+}
+/** 攻势线的纸色衬边：够宽够实，深色的线压在深底上也读得出是画上去的箭头、不是路 */
+const OP_EDGE = "rgba(251,247,234,.92)";
+
+/* 作战线（战役事件点的 ops[]）：事件当年显示——攻势=纸色衬边、沿线方向标、末端实心箭头，防线=行进方向左侧齿线
    （reverse 翻面）；线色=所属派系（缺省红）。折线经 projectSeq 投影（跨 ±180° 不横穿全屏）。 */
 /** 画一条作战线（叠加层与画线预览共用；ctx 已按 dpr 缩放、CSS 像素坐标系）。
     selected=true 在主描边下垫一圈泥金光晕表示选中。
-    field：把 troop·label 注记登进标签避让场（作者内容不让位，地名/部队绕行）；预览调用不传。 */
+    field：troop·label 注记经它互相避让并占位（落点见 opLabelPos）；预览调用不传。 */
 export function drawOp(ctx: CanvasRenderingContext2D, cam: Camera, op: Op, world: World, selected = false, field?: LabelField | null): void {
   const pts = projectSeq(cam, op.pts);
   if (pts.length < 2) return;
@@ -342,10 +393,12 @@ export function drawOp(ctx: CanvasRenderingContext2D, cam: Camera, op: Op, world
   const trace = () => { ctx.beginPath(); pts.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.stroke(); };
   if (op.dash) ctx.setLineDash([Math.max(7, w * 2.2), Math.max(5, w * 1.8)]);   // 虚线（佯动/隐蔽/撤退）；箭头与防线齿保持实画
   if (selected) { ctx.strokeStyle = "rgba(202,164,90,.5)"; ctx.lineWidth = w + 9; trace(); }   // 泥金光晕
-  ctx.strokeStyle = "rgba(255,255,255,.55)"; ctx.lineWidth = w + 3; trace();                   // 白衬底（对齐旧 drawOpLine）
+  const attack = op.kind === "attack";
+  ctx.strokeStyle = attack ? OP_EDGE : "rgba(255,255,255,.55)"; ctx.lineWidth = attack ? w + 4.4 : w + 3; trace();   // 衬底
   ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = w; trace();
   if (op.dash) ctx.setLineDash([]);
-  if (op.kind === "attack") {
+  if (attack) {
+    opChevrons(ctx, pts, w, col);
     // 攻势线末端箭头（沿最后一段方向，对齐旧参数）
     const n1 = pts[pts.length - 2], n2 = pts[pts.length - 1];
     const dx = n2[0] - n1[0], dy = n2[1] - n1[1], L = Math.hypot(dx, dy) || 1, ux = dx / L, uy = dy / L;
@@ -372,23 +425,11 @@ export function drawOp(ctx: CanvasRenderingContext2D, cam: Camera, op: Op, world
       acc += seg;
     }
   }
-  const txt = [op.troop, op.label].filter(Boolean).join("·");   // troop·label 标在线弧长中点（对齐旧）
+  const txt = [op.troop, op.label].filter(Boolean).join("·");
   if (txt) {
-    let total = 0;
-    for (let i = 1; i < pts.length; i++) total += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
-    let want = total / 2, acc2 = 0, mx = pts[0][0], my = pts[0][1];
-    for (let i = 1; i < pts.length; i++) {
-      const seg = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
-      if (acc2 + seg >= want) {
-        const t = seg ? (want - acc2) / seg : 0;
-        mx = pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * t; my = pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * t;
-        break;
-      }
-      acc2 += seg;
-    }
     ctx.font = "11px KaiTi,楷体,serif"; ctx.lineWidth = 3; ctx.strokeStyle = "rgba(255,255,255,.88)";
-    ctx.strokeText(txt, mx + 5, my - 5); ctx.fillStyle = col; ctx.fillText(txt, mx + 5, my - 5);
-    if (field) field.claim({ x: mx + 5, y: my - 5 - 11, w: ctx.measureText(txt).width, h: 13 });
+    const [tx, ty] = opLabelPos(pts, ctx.measureText(txt).width, field);
+    ctx.strokeText(txt, tx, ty); ctx.fillStyle = col; ctx.fillText(txt, tx, ty);
   }
 }
 export function drawOps(ctx: CanvasRenderingContext2D, cam: Camera, world: World, yearNow: number,

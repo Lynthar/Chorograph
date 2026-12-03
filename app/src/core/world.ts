@@ -80,6 +80,7 @@ export function normalizeWorld(w: unknown): World {
       u.kind = lg.to;
     }
     if (!u.arm) u.arm = (tget(ALL_KINDS, u.kind) || {}).arm || "land";
+    if (u.org != null) { const o = typeof u.org === "string" ? u.org.trim() : ""; if (o) u.org = o; else delete u.org; }   // 上级只收非空文本
     /* 兵力归一为「人」数值（2026-07-30）：旧的自由文本多是史料注记（「号称二十万（实数无定论）」
        「中军·大将旗」），换成数值字段不能把它们凭空丢掉——挪进「说明」保住内容再删键。 */
     const sv = parseStrength(u.strength);

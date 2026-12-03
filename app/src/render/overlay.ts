@@ -11,7 +11,8 @@ import { calOf, fmtT, fmtYear } from "../core/calendar.ts";
 import { fmtKm } from "../core/util.ts";
 import { isModern } from "../core/units.ts";
 import { drawDecor } from "./decor.ts";
-import { drawRanges, drawUnits } from "./units.ts";
+import { drawRanges, drawUnitUnder, drawUnits } from "./units.ts";
+import { layoutUnits, unitSelSet } from "./unitlayout.ts";
 import { drawFactions, type LoopBudget } from "./factions.ts";
 import { drawEdges, drawOps } from "./edges.ts";
 import { drawNodes, drawNodeRanges, drawPinnedNotes } from "./nodes.ts";
@@ -69,12 +70,6 @@ export interface OverlayOpts {
   chrome?: FrameRect;                 // 图名、比例尺、屏幕角标注排在哪个框里（CSS px；缺省＝整个视口；整幅出图时是图幅那一块）
 }
 
-/** 焦点部队＝选中 + 框选的部队 id；空＝无焦点态（各圈平铺） */
-function unitFocus(opts: OverlayOpts): ReadonlySet<string> | undefined {
-  const s = new Set<string>(opts.multiUnitIds || []);
-  if (opts.unitSelId) s.add(opts.unitSelId);
-  return s.size ? s : undefined;
-}
 /** 焦点地点＝选中 + 框选里带火力圈的那些：点一座城不该把全图火力圈压成陪衬 */
 function nodeFocus(opts: OverlayOpts, byId: Map<string, WorldNode>): ReadonlySet<string> | undefined {
   const s = new Set<string>();
@@ -103,7 +98,7 @@ export function drawOverlay(
     const fcolor = (id: string | null) => (id && world.factions.find(f => f.id === id)?.color) || "#6b6b6b";
     const multiSet = new Set(opts.multiIds || []);
     const decorSel = { id: opts.decorSelId, ids: opts.decorMultiIds ? new Set(opts.decorMultiIds) : null };
-    const focus = unitFocus(opts), focusNodes = nodeFocus(opts, byId);
+    const focus = unitSelSet(opts.unitSelId, opts.multiUnitIds) || undefined, focusNodes = nodeFocus(opts, byId);   // 焦点部队＝选中与框选的
     for (const shift of visibleWorldCopies(cam, meta)) {
       const c2: Camera = { ...cam, lonShift: shift };
       if (on("decor")) drawDecor(ctx, c2, world, yearNow, opts.grid ? opts.grid.step : 1, decorSel);   // 手绘布景（印章尺度随格距 step；生态笔刷落的真实印章同此层）
@@ -111,17 +106,19 @@ export function drawOverlay(
       if (on("range")) drawNodeRanges(ctx, c2, meta, world, yearNow, opts.selId);   // 地点范围虚线圈
       if (on("ranges") || on("vision") || on("radar")) drawRanges(ctx, c2, meta, world, yearNow, {   // 火力射程/视野/雷达圈：垫在连线/地点之下
         fire: on("ranges"), vision: on("vision"), radar: on("radar") && isModern(meta), masks: opts.visMasks,   // 雷达层随时代（层面板同门）
-        focus, focusNodes,                                               // 选中/框选的部队与带火力圈的地点＝焦点：斜纹加粗，其余只留描边
+        focus, focusNodes,                                               // 选中/框选的部队与带火力圈的地点＝焦点：斜纹加粗，其余只留描边（部队的圈没选中恒只留描边）
         handleUnit: opts.editing ? (opts.unitSelId || null) : null,     // 编辑态选中对象的圈带半径拖动手柄
         handleNode: opts.editing ? (opts.selId || null) : null
       });
       drawEdges(ctx, c2, meta, world, yearNow, byId, L, opts.edgeSelIdx, opts.grid, opts.rivers);   // 连线（道路/河流/商路）
       const field = createLabelField();   // 标签避让场（每拷贝一场）：线注记/标注 claim → 当日事件→地名→部队 先占先得
       claimOutside(field, frameRectPx(c2, meta), cam.w, cam.h);   // 图廓外是纸：贴边的地名改到图内一侧
+      const lay = on("units") && (world.units || []).length ? layoutUnits(c2, meta, world, yearNow, focus) : null;   // 摆位一帧算一次，垫底与记号两趟共用；拾取用同一个函数、同一个选中集合
+      if (lay) drawUnitUnder(ctx, c2, meta, world, yearNow, lay, { trails: on("trails"), sel: focus });   // 短尾、轮廓与阵位条的条身垫在作战线与地名之下
       if (on("arrows")) drawOps(ctx, c2, world, yearNow, opts.selId, opts.opSel, field);
       if (on("nodes")) drawNodes(ctx, c2, meta, world, yearNow, opts, multiSet, fcolor, field);   // 地点记号 + 楷体标签（避让）
-      if (on("units")) drawUnits(ctx, c2, meta, world, yearNow,   // 部队【记号】压在地点之上（战场主角）；标签让地名
-        { trails: on("trails"), labels: on("labels"), selId: opts.unitSelId, multiIds: opts.multiUnitIds, legs: opts.unitLegs, labelField: field, detect: opts.detect,
+      if (lay) drawUnits(ctx, c2, meta, world, yearNow, lay,   // 部队【记号】压在地点之上（战场主角）；标签让地名
+        { trails: on("trails"), labels: on("labels"), sel: focus, legs: opts.unitLegs, labelField: field, detect: opts.detect,
           handleUnit: opts.editing ? (opts.unitSelId || null) : null });   // 阵形朝向手柄（同圈手柄之规：编辑态选中对象才出）
       if (on("spots") && opts.grid && opts.wsurf) drawSpotHeights(ctx, c2, meta, opts.spotTable || null, opts.grid, opts.wsurf, field, opts.contourStep || 0, on("terrain") && on("contour"));   // 标高点占位：让地名与部队
       if (on("terrain") && on("contour") && opts.ruleField && opts.grid && opts.wsurf)   // 等高线注记**最后**占位：让地名、部队与标高点（线由地形渲染器画，故并 terrain 门）

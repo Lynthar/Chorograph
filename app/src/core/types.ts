@@ -218,6 +218,7 @@ export interface Unit extends Timed {
   speed?: number;             // 可覆速度 km/日（缺省用兵种表默认 v）
   morale?: number;            // 士气 0–100（缺省＝未记录，不显示不落盘）
   faction?: string | null;
+  org?: string;               // 上级（自由文本，如「第 I 军」）：同阵营同名的部队在图上按一组汇总；读端只经 core/units.unitOrg
   track: TrackPt[];
   ranges?: { 名称?: string; km: number }[];   // 旧多圈火力（v0.14 遗留）：只读回退——渲染取首条，表单保存归一为 range
   range?: number;             // 火力投射半径 km（与 vision 同机制：数字输入+圈上手柄拖动、拖近零清除）
@@ -232,7 +233,7 @@ export interface Unit extends Timed {
   radarTgtM?: number;         // 假定目标高度 m；缺键＝RADAR_TGT_M
   altM?: number;              // 飞行高度基线（海拔 m，飞行部队）：航点与基线都没有＝不判视线
   /* 阵形足印（柱B）：正面宽与纵深（km），缺省＝无足印＝标准兵棋框逐位不变。
-     放大到足印够宽（>BAR_MIN_PX）才改画按比例的阵位条——万人步阵与二千轻骑不再同框等大。 */
+     放大到足印够宽（render/unitlayout.BAR_MIN_PX）才改画按比例的阵位条——万人步阵与二千轻骑不再同框等大。 */
   frontKm?: number;
   depthKm?: number;           // 缺省＝正面 ÷ DEPTH_RATIO
   note?: string;

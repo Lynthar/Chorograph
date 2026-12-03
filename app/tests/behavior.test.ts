@@ -23,7 +23,8 @@ import { fmtStrength, nodeEyeM, parseStrength, rangeDirect, setUnitPoint, unitAl
 import { astar, computeRoute } from "../src/core/route.ts";
 import { drawEdges, RIVER_FAR_KM, RIVER_FAR_PX, RIVER_HEAD_PX, RIVER_MIN_PX, riverFloorPx, riverHeads, riverNear, riverShape, riverTaper, riverWpx, wallTeeth } from "../src/render/edges.ts";
 import { RIVER_WATER_PX, riverGeom, riverSet, riverThr } from "../src/render/rivers.ts";
-import { facingHandlePx, pickFacingHandle, unitSpots } from "../src/render/units.ts";
+import { facingHandlePx, pickFacingHandle } from "../src/render/units.ts";
+import { unitSpots } from "../src/render/unitlayout.ts";
 import { changedBox, coastInk, planTile, sameGeom, shoreAt, tileCovers, unionBB, wrapCopies } from "../src/render/terrainCPU.ts";
 import { drawFactions, type LoopBudget } from "../src/render/factions.ts";
 import { blankWorld, clampWorldBBox, countsOf, normalizeWorld, sampleWorld, SAMPLE_WORLDS, WORLD_KM_PER_DEG, WORLD_RADIUS_KM } from "../src/core/world.ts";

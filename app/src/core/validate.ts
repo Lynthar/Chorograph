@@ -314,6 +314,7 @@ export function validateWorld(w: unknown): ValidateResult {
     if (nk && nk.noFire && (u.range != null || u.ranges != null))
       W(`${p}.range`, `「${nk.名}」无远程投射能力，火力圈不会绘制`);
     refFaction(`${p}.faction`, u.faction);
+    if (u.org != null && typeof u.org !== "string") W(`${p}.org`, "上级不是文本，将被忽略");
     if (u.track != null && !Array.isArray(u.track)) W(`${p}.track`, "航点不是数组，将被清空");
     if (Array.isArray(u.track) && u.track.length > 100000) F(`${p}.track`, "航点数过多（疑损坏或恶意档）");   // 位置插值逐帧遍历航点
     else if (Array.isArray(u.track)) {

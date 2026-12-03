@@ -2,7 +2,7 @@
    点击＝选中（检查器出卡）并飞到当前时刻位置。「＋ 新增部队」＝先入列表（未入场，track 空），
    在检查器改名设属性，再按住列表项拖到地图放置（HTML5 DnD→画布 drop 落首航点）；画布点击恒为选择。
    战略图（2026-07-31 起可摆基础部队）走同一套流程，只是时刻粒度为年/月、属性只到基础五项。
-   ⚠超速标记只在选中部队的检查器卡里给出（可达性预算只算选中部队且只在战术图算，见 orchestrate 的编排 effect）。 */
+   ⚠超速标记只给选中的部队（图上的全程路线与检查器卡）（可达性预算只算选中部队且只在战术图算，见 orchestrate 的编排 effect）。 */
 import { fmtStrength, unitKind, unitMoraleAt, unitPos, unitSpeedAt, unitStrengthAt } from "../core/units.ts";
 import { addUnitUnplaced } from "../app/editops.ts";
 import { flyReqSig, isTacSig, mutateWorld, selSig, showToast, worldSig, yearSig } from "../app/state.ts";

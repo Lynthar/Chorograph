@@ -16,8 +16,9 @@ import { distKm, geoLon } from "../core/geo.ts";
 import { esc, fmtKm, tget } from "../core/util.ts";
 import { edgeLenKm, polylineKm, rdp } from "../core/geometry.ts";
 import { pickEdge, pickNode, pickOp, nodesInBox, layerOn } from "../render/overlay.ts";
-import { pickUnit, pickFacingHandle, pickRangeHandle, unitsInBox, type RingHit } from "../render/units.ts";
-import { bearingDeg, fmtStrength, unitMoraleAt, unitPos, unitStatusAt, unitStrengthAt } from "../core/units.ts";
+import { pickFacingHandle, pickRangeHandle, unitsInBox, type RingHit } from "../render/units.ts";
+import { pickUnit, unitSelSet, type UnitHit } from "../render/unitlayout.ts";
+import { bearingDeg, fmtStrength, isCmd, unitMoraleAt, unitOrg, unitPos, unitStatusAt, unitStrengthAt } from "../core/units.ts";
 import { pickDecor, decorIdsInRadius, decorsInBox, ecoForeignIdsInDisc } from "../render/decor.ts";
 import { worldSig, yearSig, selSig, hoverSig, layersSig, selNode, selEdge, selUnit, selMembers,
   modeSig, editSubSig, linkTypeSig, linkFromSig, isTacSig, setRailTool, pickEditSub, showToast,
@@ -39,7 +40,7 @@ import { $ } from "./dom.ts";
 import type { ShellCtx } from "./ctx.ts";
 import type { Host } from "./host.ts";
 import type { LibraryIO } from "./library.ts";
-import type { WorldNode } from "../core/types.ts";
+import type { World, WorldNode } from "../core/types.ts";
 
 /** 画的盆的结局在光标读数里的说法（下标同 core/gen2.BasinWaters 的 kind） */
 const BASIN_KIND = ["外流湖", "咸湖", "盐滩", "被海灌进"] as const;
@@ -59,7 +60,7 @@ interface MultiDrag extends ObjDrag { sx: number; sy: number; t: number;
   dorig: { id: string; lon0: number; lat0: number }[] }      // 框选中的布景原位（moveDecor 按位移整组平移）
 type RangeDrag = RingHit & ObjDrag;
 type FacingDrag = { id: string; lon: number; lat: number } & ObjDrag;
-type IdDrag = { id: string } & ObjDrag;
+type IdDrag = { id: string; next?: string } & ObjDrag;   // next＝按在一摞里选中的那支上：没拖就松手，轮到这一支
 
 /** frame 每帧只读的交互视图（画线预览/框选矩形/笔刷环定位共用） */
 export interface PointerView {
@@ -94,12 +95,18 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     if (!world) { tip.style.display = "none"; return; }
     const layers = layersSig.peek(), yearNow = yearSig.peek();
     const inside = onMap(x, y);
-    const un = inside && unitPickable() ? pickUnit(cam(), ctx.meta, world, yearNow, x, y) : null;
+    const uh = inside ? unitAt(world, x, y) : null, un = uh && (uh.held || uh.u);
     const ed = inside && !un && !nd ? pickEdge(cam(), ctx.meta, world, yearNow, x, y, layers) : null;
     /* 可靠性后缀（柱B）：确证不出字（缺省无须声明），推断/传说才标——同检查器卡片之规 */
     const certSuf = (v: unknown): string => { const c = tget(CERTAINTY, v); return c ? ` · ${esc(c.名)}` : ""; };
     let html = "";
-    if (un) {
+    if (uh && uh.stack && !uh.held) {   // 悬停在一摞上：报它是谁、几支、合计多少，成员名列出来（图上放不下的名字在这里看）
+      const ms = uh.stack.map(q => q.u), body = ms.filter(q => !isCmd(q)), org = body.every(q => unitOrg(q) === unitOrg(body[0])) ? unitOrg(body[0]) : "";
+      const f = body[0].faction ? world.factions.find(q => q.id === body[0].faction) : null;
+      const sum = fmtStrength(ms.reduce((a, q) => a + (unitStrengthAt(q, yearNow) || 0), 0));
+      html = `<b>${esc(org || "一摞")}</b> ×${body.length}${f ? ` · ${esc(f.名称 || f.id)}` : ""}${sum ? ` · 兵力 ${esc(sum)}` : ""}` +
+        `<br>${ms.slice(0, 6).map(q => esc(q.名称 || q.id)).join("、")}${ms.length > 6 ? ` 等 ${ms.length} 支` : ""}<br>点一下选中一支，再点换下一支`;
+    } else if (un) {
       const k = tget(ALL_KINDS, un.kind), f = un.faction ? world.factions.find(q => q.id === un.faction) : null;
       const st = tget(UNIT_STATUS, unitStatusAt(un, yearNow) || "");
       const sf = fmtStrength(unitStrengthAt(un, yearNow));
@@ -174,6 +181,26 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
   /* 部队可拾取＝与渲染同一道门（layerOn：开关 × tacOnly）。战略图 2026-07-31 起也画部队，
      故判据不再是「战术图 && 层开」——门在 LAYERS 标记上，改层属性即两边同步。 */
   const unitPickable = () => layerOn(layersSig.peek(), ctx.meta, "units");
+  /* 点到的部队：层关着＝点不到；选中集合与叠加层同一个拼法（摆位随它变） */
+  const unitAt = (world: World, x: number, y: number): UnitHit | null => {
+    if (!unitPickable()) return null;
+    const sv = selSig.peek();
+    return pickUnit(cam(), ctx.meta, world, yearSig.peek(), x, y, unitSelSet(sv && sv.kind === "unit" ? sv.id : null, sv && sv.kind === "multi" ? sv.unitIds : null));
+  };
+  /* 编辑态按在部队上。光标下是那一支自己的记号＝选中并起拖（框选成员＝整组拖）；只按在一摞的牌面上＝选中轮到的那支、不起拖
+     ——牌面不在任何一支的真实位置上，拖它会把部队甩到光标处。返回是否吃掉这一按下 */
+  const pressUnit = (world: World, e: PointerEvent): boolean => {
+    const hit = unitAt(world, e.offsetX, e.offsetY);
+    if (!hit) return false;
+    const sv = selSig.value, h = hit.held;
+    if (!h) { selSig.value = { kind: "unit", id: hit.u.id }; return true; }
+    if (sv && sv.kind === "multi" && sv.unitIds && sv.unitIds.includes(h.id)) { startMultiDrag(sv, e); return true; }
+    stopPlay();   // 播放中拖部队：冻结时刻，航点只落起手当日（否则逐 move 散作一串、toast 报错日）
+    unitDrag = { id: h.id, pushed: false, x0: e.offsetX, y0: e.offsetY, ...(hit.stack && hit.u !== h ? { next: hit.u.id } : {}) };
+    selSig.value = { kind: "unit", id: h.id };
+    canvas.style.cursor = "move"; canvas.setPointerCapture(e.pointerId);
+    return true;
+  };
   /* 圈手柄的门＝与 drawRanges 同一道 layerOn（含 tacOnly）而不是生开关：ranges/vision 都标了
      tacOnly，战略图上整体不画，用生开关就留下一圈看不见却拖得动的热区——按下即静默改写半径。
      按下与悬停两处曾各写一份（同 unitPickable 收口时漏下的那条），此处收口。 */
@@ -593,15 +620,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
         canvas.setPointerCapture(e.pointerId);
         return;
       }
-      const un = unitPickable()   // 部队层隐藏＝不可点选（同框选门）
-        ? pickUnit(cam(), ctx.meta, world, yearSig.value, e.offsetX, e.offsetY) : null;
-      if (un) {
-        const s = selSig.value;
-        if (s && s.kind === "multi" && s.unitIds && s.unitIds.includes(un.id)) { startMultiDrag(s, e); return; }
-        stopPlay();   // 播放中拖部队：冻结时刻，航点只落起手当日（否则逐 move 散作一串、toast 报错日）
-        unitDrag = { id: un.id, pushed: false, x0: e.offsetX, y0: e.offsetY }; selSig.value = { kind: "unit", id: un.id };
-        canvas.style.cursor = "move"; canvas.setPointerCapture(e.pointerId); return;
-      }
+      if (pressUnit(world, e)) return;
     }
     if (world && modeSig.value === "edit" && editSubSig.value === "select") {
       // Shift+拖=强制框选（压过元素拾取，v0.14）
@@ -610,16 +629,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
         canvas.setPointerCapture(e.pointerId);
         return;
       }
-      if (unitPickable()) {   // 部队优先于地点（框小、常压在地点上层）；层隐藏不可选
-        const un = pickUnit(cam(), ctx.meta, world, yearSig.value, e.offsetX, e.offsetY);
-        if (un) {
-          const s = selSig.value;
-          if (s && s.kind === "multi" && s.unitIds && s.unitIds.includes(un.id)) { startMultiDrag(s, e); return; }   // 按住框选中的部队=整体拖移
-          stopPlay();   // 同军工具：播放中拖部队冻结时刻
-          unitDrag = { id: un.id, pushed: false, x0: e.offsetX, y0: e.offsetY }; selSig.value = { kind: "unit", id: un.id };
-          canvas.style.cursor = "move"; canvas.setPointerCapture(e.pointerId); return;
-        }
-      }
+      if (pressUnit(world, e)) return;   // 部队优先于地点（框小、常压在地点上层）
       const hit = pickNode(cam(), ctx.meta, world, yearSig.value, e.offsetX, e.offsetY, pickGate());
       if (hit) {
         const s = selSig.value;
@@ -852,6 +862,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     if (unitDrag) {   // 拖动部队收笔：航点已随移动写入——toast 报所记时刻（时间坞忘对时的防呆）
       const ud = unitDrag; unitDrag = null; canvas.style.cursor = "";
       if (ud.pushed) showToast(`已记录 ${fmtWhen(calOf(ctx.meta.calendar), ctx.meta.mapKind === "tactical", yearSig.peek())} 位置`, { undo: true });
+      else if (ud.next) selSig.value = { kind: "unit", id: ud.next };   // 一摞里没拖就松手＝再点一下：轮到下一支
       return;
     }
     if (decorDrag) { decorDrag = null; canvas.style.cursor = ""; return; }
@@ -921,8 +932,8 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
       if (mode === "browse" || (mode === "edit" && editSubSig.value === "select")) {
         /* 拾取优先级：部队 > 地点 > 作战线 > 连线——部队画在地点之上（战场主角），点你看见的最上层，
            与「选择」子工具 pointerdown 同序。浏览态此前不认部队＝检查器里齐备的部队卡片够不着。 */
-        const un = unitPickable() ? pickUnit(cam(), ctx.meta, world, yearSig.value, e.offsetX, e.offsetY) : null;
-        if (un) { clearOpSel(); selSig.value = { kind: "unit", id: un.id }; }
+        const un = unitAt(world, e.offsetX, e.offsetY);   // 点在一摞上＝轮到的那一支
+        if (un) { clearOpSel(); selSig.value = { kind: "unit", id: un.u.id }; }
         else if (hit) { clearOpSel(); selSig.value = { kind: "node", id: hit.id }; }
         else {
           const selId = (selSig.value && selSig.value.kind === "node") ? selSig.value.id : null;

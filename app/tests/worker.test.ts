@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { buildGridCells, gridGeom, overrideDiff, roadCellSet, type Grid } from "../src/core/grid.ts";
 import { astar, cellCenter, cellCost, computeRoute, lonlatToCell, measureLegs, routeReport } from "../src/core/route.ts";
 import { DEPTH_RATIO, bearingDeg, footCornersLL, setUnitPoint, unitFacingAt, unitFootKm, unitLegs, unitPos } from "../src/core/units.ts";
-import { pickUnit, unitSpots } from "../src/render/units.ts";
+import { pickUnit, unitSpots } from "../src/render/unitlayout.ts";
 import { project, type Camera } from "../src/core/projection.ts";
 import { yearRangeOf } from "../src/core/time.ts";
 import { distKm } from "../src/core/geo.ts";
@@ -253,33 +253,6 @@ describe("部队（语义）", () => {
   });
 });
 
-describe("部队堆叠偏移（绘制拾取同源）", () => {
-  const cam: Camera = { lon0: 100, lat0: 30, degPerPx: 0.01, w: 800, h: 600, flat: false, lonShift: 0 };
-  const units: Unit[] = [
-    { id: "u1", kind: "inf", track: [{ t: 0, lon: 100, lat: 30 }] },
-    { id: "u2", kind: "cav", track: [{ t: 0, lon: 100, lat: 30 }] },
-    { id: "u3", kind: "bow", track: [{ t: 0, lon: 100.5, lat: 30 }] }
-  ];
-  const world = plainWorld({ units });
-  it("同点第二支按数组序错开 (+7,-6)、异点不动、未入场不占位", () => {
-    const sp = unitSpots(cam, META, world, 0);
-    assert.strictEqual(sp.length, 3);
-    const [bx, by] = project(cam, 100, 30);
-    assert.deepStrictEqual([sp[0].x, sp[0].y], [bx, by], "首支在真实位置");
-    assert.deepStrictEqual([sp[1].x - bx, sp[1].y - by], [7, -6], "同点第二支阶梯错开");
-    const [cx2, cy2] = project(cam, 100.5, 30);
-    assert.deepStrictEqual([sp[2].x, sp[2].y], [cx2, cy2], "异点不受牵连");
-    const w2 = plainWorld({ units: [units[0], { id: "gone", kind: "inf", track: [] }, units[1]] });
-    assert.strictEqual(unitSpots(cam, META, w2, 0).length, 2, "未入场（track 空）不入位");
-  });
-  it("pickUnit 拾偏移后的位置＝点你看见的那个框", () => {
-    const [bx, by] = project(cam, 100, 30);
-    assert.strictEqual(pickUnit(cam, META, world, 0, bx, by)!.id, "u1", "真实位＝首支");
-    assert.strictEqual(pickUnit(cam, META, world, 0, bx + 7, by - 6)!.id, "u2", "偏移位＝第二支");
-    assert.strictEqual(pickUnit(cam, META, world, 0, bx + 200, by), null, "远处空拾");
-  });
-});
-
 describe("阵形足印与朝向（柱B）", () => {
   const kpd = 2 * Math.PI * 10000 / 360;          // META 默认星球：每纬度 km
   const near = (a: number, b: number, eps = 1e-6) => assert.ok(Math.abs(a - b) < eps, `${a} ≈ ${b}`);
@@ -338,7 +311,7 @@ describe("阵形足印与朝向（柱B）", () => {
     assert.ok(fl[0] > 100 && fr[0] > 100, "前缘整体偏东");
   });
 
-  it("unitSpots：足印够宽才成阵位条，阵位条不吃堆叠偏移（框态照旧）", () => {
+  it("unitSpots：足印够宽才成阵位条，否则标准框，都在真实位置", () => {
     const cam: Camera = { lon0: 100, lat0: 30, degPerPx: 0.0004, w: 800, h: 600, flat: false, lonShift: 0 };
     const bar: Unit = { id: "bar", kind: "inf", frontKm: 4, track: [{ t: 0, lon: 100, lat: 30 }] };
     const box: Unit = { id: "box", kind: "cav", track: [{ t: 0, lon: 100, lat: 30 }] };
@@ -346,7 +319,7 @@ describe("阵形足印与朝向（柱B）", () => {
     assert.ok(sp[0].foot, "正面 4km 在 0.0004°/px 下远超阈值＝阵位条");
     assert.strictEqual(sp[1].foot, null, "未设正面＝标准框");
     const [bx, by] = project(cam, 100, 30);
-    assert.deepStrictEqual([sp[1].x, sp[1].y], [bx, by], "阵位条不占堆叠位＝同点的框仍在真实位");
+    assert.deepStrictEqual([sp[1].x, sp[1].y], [bx, by], "同点的框在真实位");
     // 缩到足印窄于阈值即回落标准框（远景逐位不变）
     const far: Camera = { ...cam, degPerPx: 0.5 };
     assert.strictEqual(unitSpots(far, META, plainWorld({ units: [bar] }), 0)[0].foot, null, "远景回落标准框");
@@ -357,10 +330,10 @@ describe("阵形足印与朝向（柱B）", () => {
     const bar: Unit = { id: "bar", kind: "inf", frontKm: 4, track: [{ t: 0, lon: 100, lat: 30, facing: 0 }] };
     const world2 = plainWorld({ units: [bar] });
     const [cx, cy] = project(cam, 100, 30);
-    assert.strictEqual(pickUnit(cam, META, world2, 0, cx, cy)!.id, "bar", "条心命中");
+    assert.strictEqual(pickUnit(cam, META, world2, 0, cx, cy)!.u.id, "bar", "条心命中");
     /* 2km 折像素：角点经度换算里的 cos(纬度) 与投影的 cosk 在视心处相消——屏上 km 各向同性 */
     const halfFrontPx = 2 / kpd / 0.0004;
-    assert.strictEqual(pickUnit(cam, META, world2, 0, cx + halfFrontPx * 0.9, cy)!.id, "bar", "条内近前右仍命中");
+    assert.strictEqual(pickUnit(cam, META, world2, 0, cx + halfFrontPx * 0.9, cy)!.u.id, "bar", "条内近前右仍命中");
     assert.strictEqual(pickUnit(cam, META, world2, 0, cx + halfFrontPx * 1.2, cy), null, "条外不中（不再是恒定 12px 框）");
   });
 });

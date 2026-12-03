@@ -9,7 +9,7 @@
    字段带持久小标签（.frow>label，对齐设计；填值后仍有标识）。 */
 import { useRef, useState } from "preact/hooks";
 import { ALL_KINDS, ARC_DEG, ARM_NAME, MODERN_KINDS, RADAR_M, RADAR_TGT_M, UNIT_KINDS, armOptional } from "../core/constants.ts";
-import { DEPTH_RATIO, isModern, unitArm, unitEyeM, unitFireDirect, unitFireKm, unitFootKm, unitKind } from "../core/units.ts";
+import { DEPTH_RATIO, isModern, unitArm, unitEyeM, unitFireDirect, unitFireKm, unitFootKm, unitOrg } from "../core/units.ts";
 import { applyUnitForm } from "../app/editops.ts";
 import { deleteUnitAt, inspEditSig, isTacSig, modeSig, mutateWorld, showToast, warnNumInput, worldSig } from "../app/state.ts";
 import type { Arm, Unit } from "../core/types.ts";
@@ -38,6 +38,8 @@ export function UnitForm({ u }: { u: Unit }) {
   /* 飞行部队：眼位与天线＝飞行高度（观察高度、天线高度两格不出），火力恒直射（射击方式不出） */
   const air = (armOn ? arm : kd.arm) === "air";
   const foot = unitFootKm(u);
+  /* 本图已有的上级（下拉提示）：同名才算一组，手敲容易差一个字 */
+  const orgs = [...new Set((world.units || []).map(unitOrg).filter(Boolean))].sort();
   const val = (id: string) => (box.current?.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>("#" + id))?.value ?? "";
   /** 未渲染的行＝undefined＝applyUnitForm 不动那个键（区别于空串的「清空」语义） */
   const valOpt = (id: string) => (box.current?.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>("#" + id))?.value;
@@ -74,7 +76,7 @@ export function UnitForm({ u }: { u: Unit }) {
         strength: val("uf_str"), strengthUnit: val("uf_strunit"), speed: val("uf_speed"), morale: valOpt("uf_morale"),
         range: valOpt("uf_range"), fire: valOpt("uf_fire"), arcDeg: valOpt("uf_arc"), vision: valOpt("uf_vision"), eyeM: valOpt("uf_eye"),
         radar: valOpt("uf_radar"), radarM: valOpt("uf_radarm"), radarTgtM: valOpt("uf_radartgt"), altM: valOpt("uf_alt"), note: val("uf_note"),
-        frontKm: valOpt("uf_front"), depthKm: valOpt("uf_depth")
+        frontKm: valOpt("uf_front"), depthKm: valOpt("uf_depth"), org: val("uf_org")
       });
     });
     inspEditSig.value = false;
@@ -91,6 +93,10 @@ export function UnitForm({ u }: { u: Unit }) {
           <option value="" selected={!u.faction}>（无所属）</option>
           {world.factions.map(x => <option key={x.id} value={x.id} selected={u.faction === x.id}>{x.名称 || x.id}</option>)}
         </select></div>
+      <div class="frow"><label for="uf_org">上级（留空＝没有）</label>
+        <input class="fld" id="uf_org" defaultValue={unitOrg(u)} placeholder="如 第 I 军" list="uf_orgs"
+          title="上级编制：同一派系里上级相同的部队，图上挨着时并成一个军级记号或圈成一组，只出一个标签" />
+        <datalist id="uf_orgs">{orgs.map(o => <option key={o} value={o} />)}</datalist></div>
       <div class="frow"><label for="uf_kind">兵种（定符号 · 默认速度 · 默认移动方式）</label>
         <select class="fld" id="uf_kind" title="兵种：决定图上符号、默认速度、默认移动方式与有无火力投射"
           onChange={e => {

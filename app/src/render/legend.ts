@@ -1,5 +1,5 @@
 /* 图例块（2026-07 特化·相位批）：只画进导出 PNG,不上画布。内容自动取图内**当刻**实际出现的——
-   在场派系、在场部队的兵种与状态徽章、图上用到的可靠性档位;全空=不画。
+   在场派系、在场部队的兵种与状态、图上用到的可靠性档位;全空=不画。
    ⚠ 四行同一口径「这一帧真出现的」(2026-07-29 收口:原兵种取全体部队、状态取全时段用过的,
    于是长平相位0 的图例里列着 t7 才入场的辎重)。代价=各帧图例高矮不一,如实即可。
    右下角锚、宣纸底衬同比例尺;色调恒定不随主题（同「出图垫纸色」裁决:产物不随主题变）。
@@ -8,11 +8,12 @@ import { ALL_KINDS, CERTAINTY, CERTAINTY_ORDER, UNIT_STATUS } from "../core/cons
 import { activeAt } from "../core/time.ts";
 import { tget } from "../core/util.ts";
 import { unitPos, unitStatusAt } from "../core/units.ts";
-import { drawStatusBadge } from "./units.ts";
+import { ROUT_FILL } from "./units.ts";
 import { layerOn } from "./overlay.ts";
 import type { Meta, World } from "../core/types.ts";
 
-const ROW = 17, PADX = 9, PADY = 8, SW = 22, MARGIN = 12;
+const ROW = 17, PADX = 9, PADY = 8, SW = 24, MARGIN = 12;
+const UNIT_GREY = "#6b6b6b";
 
 /** 图例条目（纯函数，可测）：**这一帧真出现的**——当刻在场 × 该层真的画得出来。
     ⚠ 「真出现」两个条件缺一不可：此前只判「当刻在场」，于是关掉部队层导出一张纯地形图，
@@ -43,13 +44,21 @@ export function drawLegend(g: CanvasRenderingContext2D, world: World, T: number,
     g.fillStyle = f.color || "#888"; g.fillRect(x, y - 5, 14, 10);
     g.strokeStyle = "rgba(60,48,30,.5)"; g.lineWidth = 1; g.strokeRect(x, y - 5, 14, 10);
   } });
-  for (const k of kinds) rows.push({ label: ALL_KINDS[k].名, draw: (x, y) => {   // 迷你单位框（同 drawUnitSymbol 形制;兵种不属派系=灰边）
-    g.fillStyle = "rgba(24,26,30,.78)"; g.strokeStyle = "#6b6b6b"; g.lineWidth = 1.3;
-    g.fillRect(x, y - 5.5, 16, 11); g.strokeRect(x, y - 5.5, 16, 11);
-    g.fillStyle = "#f2ede2"; g.font = "bold 8px system-ui,sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
-    g.fillText(ALL_KINDS[k].glyph, x + 8, y + 0.5);
+  /** 迷你单位框（同部队标准框的形制；不属哪个派系＝灰底）。rout＝溃退的白底虚边 */
+  const miniBox = (x: number, y: number, glyph: string, rout: boolean): void => {
+    g.fillStyle = rout ? ROUT_FILL : UNIT_GREY; g.strokeStyle = rout ? UNIT_GREY : "#ffffff"; g.lineWidth = 1.2;
+    if (rout) g.setLineDash([3, 2]);
+    g.fillRect(x, y - 5.5, 16, 11); g.strokeRect(x, y - 5.5, 16, 11); g.setLineDash([]);
+    g.fillStyle = rout ? UNIT_GREY : "#ffffff"; g.font = "bold 8px system-ui,sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
+    g.fillText(glyph, x + 8, y + 0.5);
+  };
+  for (const k of kinds) rows.push({ label: ALL_KINDS[k].名, draw: (x, y) => miniBox(x, y, ALL_KINDS[k].glyph, false) });
+  /* 状态只列记号上有专门画法的：交战＝外面一圈红框（阵位条是前缘外一道红线）、溃退＝白底虚边；对峙只写在标签的状态词上，不用解码 */
+  if (stats.includes("battle")) rows.push({ label: UNIT_STATUS.battle.名, draw: (x, y) => {
+    miniBox(x + 2, y, "", false);
+    g.strokeStyle = UNIT_STATUS.battle.color; g.lineWidth = 1.2; g.strokeRect(x, y - 7.5, 20, 15);
   } });
-  for (const s of stats) rows.push({ label: UNIT_STATUS[s].名, draw: (x, y) => drawStatusBadge(g, x + 7, y, s, UNIT_STATUS[s].color) });
+  if (stats.includes("rout")) rows.push({ label: UNIT_STATUS.rout.名, draw: (x, y) => miniBox(x, y, "", true) });
   /* 可靠性（柱B）：图内真出现的档位才列——「诚实性」要在图上说得出，读图人才知道虚线不是别的意思 */
   for (const k of certs) rows.push({ label: CERTAINTY[k].名, draw: (x, y) => {
     g.save();

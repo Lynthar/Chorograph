@@ -72,6 +72,31 @@ export function unitAltAt(u: Unit, T: number): number | null {
   return a + (b - a) * k;
 }
 
+/** 上级：同阵营同名即一组（图上并成军级记号、圈成一组）；非文本与空白＝没有 */
+export function unitOrg(u: Unit): string { return typeof u.org === "string" ? u.org.trim() : ""; }
+/** 指挥部：不起一摞、不计入一摞的支数 */
+export function isCmd(u: Unit): boolean { return u.kind === "cmd"; }
+/** 当刻所在的航段，两端不在同一点才算在走；驻止、未入场＝null */
+export function unitLegAt(u: Unit, T: number): [TrackPt, TrackPt] | null {
+  const p = unitPos(u, T), tr = u.track || [];
+  if (!p || p.i + 1 >= tr.length) return null;
+  const a = tr[p.i], b = tr[p.i + 1];
+  return a.lon === b.lon && a.lat === b.lat ? null : [a, b];
+}
+/** 兵力剩几成（对入场时的兵力）：降了不到 2% 或无从可取＝null */
+export function unitLoss(u: Unit, T: number): number | null {
+  const tr = u.track || [];
+  if (!tr.length) return null;
+  const base = unitStrengthAt(u, tr[0].t) || 0, cur = unitStrengthAt(u, T) || 0;
+  return base > 0 && cur > 0 && cur < base * 0.98 ? cur / base : null;
+}
+/** 没选中的部队尾迹回看多久：全部航点时间跨度的 5%，钳在 1/24～1/3（战术图上是 1～8 小时） */
+export function trailWindow(units: Unit[] | undefined): number {
+  let lo = Infinity, hi = -Infinity;
+  for (const u of units || []) for (const q of u.track || []) { if (q.t < lo) lo = q.t; if (q.t > hi) hi = q.t; }
+  return hi > lo ? Math.max(1 / 24, Math.min(1 / 3, (hi - lo) * 0.05)) : 0.25;
+}
+
 /** 兵力落库归一：只认纯数字（或纯数字串），返回「人」数；空/文本/非正数一律 null＝不设此键。
     严格到不容「8000骑」这类半数值——parseFloat 会悄悄取走 8000 丢掉「骑」，那正是要根除的静默变形。 */
 export function parseStrength(v: unknown): number | null {
