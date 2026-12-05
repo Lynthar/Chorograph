@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { project, type Camera } from "../src/core/projection.ts";
 import { minDppFor } from "../src/core/projection.ts";
 import { isCmd, unitArrowAt, unitFacingAt, unitFillAt, unitFull, unitLegAt, unitOrg, unitShape, unitStateAt } from "../src/core/units.ts";
-import { MARK_MIN, MARK_R, layoutUnits, markAt, markRadius, pickUnit, spotBox, unitSelSet } from "../src/render/unitlayout.ts";
+import { MARK_MIN, MARK_R, layoutUnits, markAt, markPoly, markRadius, markTurn, pickUnit, spotBox, unitSelSet } from "../src/render/unitlayout.ts";
 import { placeUnitLabels, type UnitLabel } from "../src/render/unitlabels.ts";
 import { createLabelField } from "../src/render/labels.ts";
 import { opLabelPos } from "../src/render/edges.ts";
@@ -99,6 +99,27 @@ describe("记号大小", () => {
     const [mx, my] = markAt(s), frontY = (s.foot![0][1] + s.foot![1][1]) / 2;
     assert.ok(Math.abs(mx - s.x) < 1e-6, "朝北：记号与部队位置同一竖线");
     assert.ok(Math.abs(my - (frontY + 12)) < 1e-6, "在前缘之南（后侧）12 px");
+  });
+  it("有前沿线的记号转到对着线：朝北不转、朝东转 90°；三角的角顶着线，离线 2 px；没有前沿线的不转", () => {
+    const near: Camera = { ...cam, degPerPx: 0.0004 };
+    const at = (facing: number, shape?: "tri"): ReturnType<typeof layoutUnits>["singles"][number] =>
+      layoutUnits(near, META, mk([{ id: "p", kind: "linf", faction: "a", frontKm: 4, depthKm: 1, ...(shape ? { shape } : {}), track: [{ t: 0, lon: 100, lat: 30, facing }] }]), 0).singles[0];
+    assert.ok(Math.abs(markTurn(at(0))) < 1e-6);
+    assert.ok(Math.abs(markTurn(at(90)) - Math.PI / 2) < 1e-3, "朝东＝顺时针转 90°");
+    const t = at(0, "tri"), [mx, my] = markAt(t), frontY = (t.foot![0][1] + t.foot![1][1]) / 2;
+    assert.ok(Math.abs(my - (frontY + 10 * 1.14 + 2)) < 1e-6, "三角按顶角离线 2 px");
+    assert.ok(Math.abs(mx - t.x) < 1e-6);
+    assert.equal(markTurn(layoutUnits(cam, META, mk([U("x", 0, { frontKm: 4, track: [{ t: 0, lon: 100, lat: 30, facing: 90 }] })]), 0).singles[0]), 0, "缩远了没有前沿线＝不转");
+  });
+  it("转过的记号外接盒罩住转后的轮廓（三角斜着时比正着宽）", () => {
+    const near: Camera = { ...cam, degPerPx: 0.0004 };
+    const s = layoutUnits(near, META, mk([{ id: "p", kind: "linf", faction: "a", shape: "tri", frontKm: 4, depthKm: 1, track: [{ t: 0, lon: 100, lat: 30, facing: 45 }] }]), 0).singles[0];
+    const b = spotBox(s), [mx, my] = markAt(s), a = markTurn(s);
+    for (const [u, v] of markPoly("tri", s.r)!) {
+      const x = mx + u * Math.cos(a) - v * Math.sin(a), y = my + u * Math.sin(a) + v * Math.cos(a);
+      assert.ok(x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1, "顶点在盒里");
+    }
+    assert.ok(b.x1 - b.x0 > 2 * (s.r + 2), "斜着的三角比正着的盒子宽");
   });
   it("两条前沿线挨着时，压着别的记号的那一个沿自己的线挪开", () => {
     const near: Camera = { ...cam, degPerPx: 0.0004 };

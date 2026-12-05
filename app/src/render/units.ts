@@ -12,7 +12,7 @@ import { activeAt, ownerAt } from "../core/time.ts";
 import { hexA, hexRGB, tget } from "../core/util.ts";
 import type { LabelField } from "./labels.ts";
 import { darkOf, placeUnitLabels, type UnitLabel } from "./unitlabels.ts";
-import { MARK_GAP, footBox, layoutUnits, markAt, spotBox, stackBox, stackStep, type Box, type UnitLayout, type UnitSpot, type UnitStack } from "./unitlayout.ts";
+import { CI_K, MARK_GAP, footBox, layoutUnits, markAt, markFwd, markPoly, markTurn, spotBox, stackBox, stackStep, type Box, type UnitLayout, type UnitSpot, type UnitStack } from "./unitlayout.ts";
 import { detectedBy, type VisMask, type VisMasks } from "../core/viewshed.ts";
 import type { SightRes } from "../worker/routeProto.ts";
 import type { MarkShape, Meta, Unit, World } from "../core/types.ts";
@@ -52,58 +52,52 @@ const iconOf = (st: string | null | undefined): { 名: string; color: string } |
 
 /* ── 记号 ── */
 
-/** 圆的半径比方块的半边略大，三种形状看着一般大 */
-const CI_K = 1.1;
-/** 方块与三角的轮廓点；圆＝null */
-function markPoly(shape: MarkShape, x: number, y: number, r: number): [number, number][] | null {
-  if (shape === "sq") return [[x - r, y - r], [x + r, y - r], [x + r, y + r], [x - r, y + r]];
-  if (shape === "tri") return [[x, y - r * 1.14], [x + r * 1.24, y + r * .94], [x - r * 1.24, y + r * .94]];
-  return null;
-}
-/** 记号的路径；grow＝往外扩几像素 */
-function markPath(ctx: CanvasRenderingContext2D, shape: MarkShape, x: number, y: number, r: number, grow = 0): void {
+/** 记号的路径（以记号中心为原点，调用方先平移、转好）；grow＝往外扩几像素 */
+function markPath(ctx: CanvasRenderingContext2D, shape: MarkShape, r: number, grow = 0): void {
   ctx.beginPath();
-  const p = markPoly(shape, x, y, r);
-  if (!p) { ctx.arc(x, y, r * CI_K + grow, 0, 7); return; }
-  const cy = shape === "tri" ? y + r * .247 : y, k = 1 + grow / (shape === "tri" ? r * .7 : r);
-  p.forEach((q, i) => { const X = x + (q[0] - x) * k, Y = cy + (q[1] - cy) * k; i ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y); });
+  const p = markPoly(shape, r);
+  if (!p) { ctx.arc(0, 0, r * CI_K + grow, 0, 7); return; }
+  const cy = shape === "tri" ? r * .247 : 0, k = 1 + grow / (shape === "tri" ? r * .7 : r);
+  p.forEach((q, i) => { const X = q[0] * k, Y = cy + (q[1] - cy) * k; i ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y); });
   ctx.closePath();
 }
-/** 记号的上沿与下沿 */
-const markSpan = (shape: MarkShape, y: number, r: number): [number, number] =>
-  shape === "sq" ? [y - r, y + r] : shape === "ci" ? [y - r * CI_K, y + r * CI_K] : [y - r * 1.14, y + r * .94];
-/** 自记号中心沿 d 到轮廓的距离 */
-function markExt(shape: MarkShape, x: number, y: number, r: number, d: [number, number]): number {
-  const p = markPoly(shape, x, y, r);
+/** 记号的前沿与后沿（以中心为原点，朝上为前） */
+const markSpan = (shape: MarkShape, r: number): [number, number] =>
+  shape === "sq" ? [-r, r] : shape === "ci" ? [-r * CI_K, r * CI_K] : [-r * 1.14, r * .94];
+/** 自记号中心沿 d 到轮廓的距离（不转的记号） */
+function markExt(shape: MarkShape, r: number, d: [number, number]): number {
+  const p = markPoly(shape, r);
   if (!p) return r * CI_K;
   let best = r;
   for (let i = 0; i < p.length; i++) {
     const a = p[i], b = p[(i + 1) % p.length], ex = b[0] - a[0], ey = b[1] - a[1], den = d[0] * ey - d[1] * ex;
     if (Math.abs(den) < 1e-9) continue;
-    const t = ((a[0] - x) * ey - (a[1] - y) * ex) / den, k = ((a[0] - x) * d[1] - (a[1] - y) * d[0]) / den;
+    const t = (a[0] * ey - a[1] * ex) / den, k = (a[0] * d[1] - a[1] * d[0]) / den;
     if (t > 0 && k >= 0 && k <= 1) best = t;
   }
   return best;
 }
 
-export interface MarkLook { shape: MarkShape; col: string; fill: number; k: number; st: string | null; sel: boolean; cmd?: boolean }
-/** 一个记号：纸色底，自下往上填到 fill，颜色浓度 k；外框压深的部队色。溃退＝虚线外框，交战＝外面一圈红框，指挥部中间一个白点 */
+/** turn＝转角（弧度，`unitlayout.markTurn`）；缺省不转 */
+export interface MarkLook { shape: MarkShape; col: string; fill: number; k: number; st: string | null; sel: boolean; cmd?: boolean; turn?: number }
+/** 一个记号：纸色底，自后往前（不转的就是自下往上）填到 fill，颜色浓度 k；外框压深的部队色。溃退＝虚线外框，交战＝外面一圈红框，指挥部中间一个白点 */
 export function drawMark(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, m: MarkLook): void {
-  const dark = darkOf(m.col), [top, bot] = markSpan(m.shape, y, r), lv = bot - (bot - top) * m.fill;
+  const dark = darkOf(m.col), [top, bot] = markSpan(m.shape, r), lv = bot - (bot - top) * m.fill, w = (bot - top) * .75;
   ctx.save();
+  ctx.translate(x, y); if (m.turn) ctx.rotate(m.turn);
   if (m.sel) { ctx.shadowColor = "#d4b24a"; ctx.shadowBlur = 10; }
-  markPath(ctx, m.shape, x, y, r); ctx.fillStyle = PAPER_FILL; ctx.fill();
+  markPath(ctx, m.shape, r); ctx.fillStyle = PAPER_FILL; ctx.fill();
   ctx.shadowBlur = 0;
   ctx.save(); ctx.clip();
-  ctx.fillStyle = tint(m.col, m.k); ctx.fillRect(x - r * 1.4, lv, r * 2.8, bot - lv + 1);
-  if (m.fill > .02 && m.fill < .98) { ctx.strokeStyle = dark; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(x - r * 1.4, lv); ctx.lineTo(x + r * 1.4, lv); ctx.stroke(); }
+  ctx.fillStyle = tint(m.col, m.k); ctx.fillRect(-w, lv, 2 * w, bot - lv + 1);
+  if (m.fill > .02 && m.fill < .98) { ctx.strokeStyle = dark; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(-w, lv); ctx.lineTo(w, lv); ctx.stroke(); }
   ctx.restore();
-  markPath(ctx, m.shape, x, y, r); ctx.lineJoin = "round"; ctx.strokeStyle = dark; ctx.lineWidth = m.st === "rout" ? 1.9 : 1.6;
+  markPath(ctx, m.shape, r); ctx.lineJoin = "round"; ctx.strokeStyle = dark; ctx.lineWidth = m.st === "rout" ? 1.9 : 1.6;
   if (m.st === "rout") ctx.setLineDash([3.5, 2.6]);
   ctx.stroke(); ctx.setLineDash([]);
-  if (m.st === "battle") { markPath(ctx, m.shape, x, y, r, Math.max(2.2, r * .32)); ctx.strokeStyle = hexA(UNIT_STATUS.battle.color, .9); ctx.lineWidth = 1.4; ctx.stroke(); }
+  if (m.st === "battle") { markPath(ctx, m.shape, r, Math.max(2.2, r * .32)); ctx.strokeStyle = hexA(UNIT_STATUS.battle.color, .9); ctx.lineWidth = 1.4; ctx.stroke(); }
   if (m.cmd) {
-    ctx.beginPath(); ctx.arc(x, m.shape === "tri" ? y + r * .2 : y, r * .36, 0, 7);
+    ctx.beginPath(); ctx.arc(0, m.shape === "tri" ? r * .2 : 0, r * .36, 0, 7);
     ctx.fillStyle = "#ffffff"; ctx.fill(); ctx.strokeStyle = dark; ctx.lineWidth = 1; ctx.stroke();
   }
   ctx.restore();
@@ -166,8 +160,10 @@ function drawStack(ctx: CanvasRenderingContext2D, k: UnitStack, col: string, T: 
   const mk = w > 0 ? kw / w : 1;
   ctx.save();
   for (const o of [2 * step, step]) {
-    markPath(ctx, shape, x + o, y - o, r); ctx.fillStyle = tint(col, mk * .7); ctx.fill();
+    ctx.save(); ctx.translate(x + o, y - o);
+    markPath(ctx, shape, r); ctx.fillStyle = tint(col, mk * .7); ctx.fill();
     ctx.strokeStyle = dark; ctx.lineWidth = 1; ctx.stroke();
+    ctx.restore();
   }
   ctx.restore();
   drawMark(ctx, x, y, r, { shape, col, fill: full > 0 ? cur / full : 1, k: mk, st, sel: false });
@@ -247,7 +243,7 @@ export function spotArrow(cam: Camera, meta: Meta | undefined, s: UnitSpot, T: n
     d = [(q[0] - o[0]) / L, (q[1] - o[1]) / L];
   }
   /* 有前沿线的自线外 3 px 起（记号贴在线后），其余自记号边外 3 px 起 */
-  const [mx, my] = markAt(s), r = s.r, sc = unitArrowAt(u, T), ext = (s.foot ? r + MARK_GAP : markExt(unitShape(u), mx, my, r, d)) + Math.max(2, r * .3), len1 = ARROW_LEN * r, len = len1 * sc.L;
+  const [mx, my] = markAt(s), r = s.r, sc = unitArrowAt(u, T), ext = (s.foot ? markFwd(s) + MARK_GAP : markExt(unitShape(u), r, d)) + Math.max(2, r * .3), len1 = ARROW_LEN * r, len = len1 * sc.L;
   return { x0: mx + d[0] * ext, y0: my + d[1] * ext, x1: mx + d[0] * (ext + len), y1: my + d[1] * (ext + len), d, w: Math.max(ARROW_W_MIN, ARROW_W * r) * sc.W, k: r / 10, mx, my, ext, len1 };
 }
 /** 画朝向箭头。行进、交战与没有状态的＝实杆实头；防御＝杆头一道横挡；溃退＝虚杆白头。handle＝箭头尖外再画一个拖动用的小圆 */
@@ -373,7 +369,7 @@ export function drawUnits(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta
     if (s.foot && f) claimEdge(f, s.foot[0], s.foot[1]);
     const handle = u.id === opts.handleUnit, a = spotArrow(cam, meta, s, T, handle);
     if (a) drawFaceArrow(ctx, a, col, st, f, handle);
-    drawMark(ctx, mx, my, r, { shape: unitShape(u), col, fill: unitFillAt(u, T), k: moraleK(u, T), st, sel: selMe, cmd: isCmd(u) });
+    drawMark(ctx, mx, my, r, { shape: unitShape(u), col, fill: unitFillAt(u, T), k: moraleK(u, T), st, sel: selMe, cmd: isCmd(u), turn: markTurn(s) });
     claim(spotBox(s));
     icon(mx, my, r, a ? a.d : null, st, false);
     halo(u, mx, my, s.foot);

@@ -1,9 +1,9 @@
 /* 部队在屏上怎么摆：各支的记号（方块 / 圆 / 三角）与前沿线、同处并成的一摞、同一上级并成的军级记号、
    同一上级挨着的前沿线圈成的一组。绘制与拾取共用这一份——点你看得见的那一个。 */
 import { minDppFor, project, visibleWorldCopies, type Camera } from "../core/projection.ts";
-import { footCornersLL, isCmd, unitFacingAt, unitFootKm, unitOrg, unitPos, unitStrengthAt, type UnitPos } from "../core/units.ts";
+import { footCornersLL, isCmd, unitFacingAt, unitFootKm, unitOrg, unitPos, unitShape, unitStrengthAt, type UnitPos } from "../core/units.ts";
 import { pointInPoly } from "../core/geometry.ts";
-import type { Meta, Unit, World } from "../core/types.ts";
+import type { MarkShape, Meta, Unit, World } from "../core/types.ts";
 
 /** 足印够宽才另画前沿线：正面屏宽 ≤ 此值＝只有记号 */
 export const BAR_MIN_PX = 34;
@@ -80,17 +80,46 @@ export function footBox(foot: number[][]): Box {
   for (const q of foot) { if (q[0] < x0) x0 = q[0]; if (q[0] > x1) x1 = q[0]; if (q[1] < y0) y0 = q[1]; if (q[1] > y1) y1 = q[1]; }
   return { x0, y0, x1, y1 };
 }
+/* ── 记号的几何（绘制、摆位、拾取同读） ── */
+
+/** 圆的半径比方块的半边略大，三种形状看着一般大 */
+export const CI_K = 1.1;
+/** 记号的轮廓点：以记号中心为原点、朝上为前；圆＝null */
+export function markPoly(shape: MarkShape, r: number): [number, number][] | null {
+  if (shape === "sq") return [[-r, -r], [r, -r], [r, r], [-r, r]];
+  if (shape === "tri") return [[0, -r * 1.14], [r * 1.24, r * .94], [-r * 1.24, r * .94]];
+  return null;
+}
+/** 记号怎么转（弧度，画布上顺时针，0＝朝上）：有前沿线的让三角的一个角、方块的一条边正对着线，其余不转 */
+export function markTurn(s: UnitSpot): number {
+  if (!s.foot) return 0;
+  const f = s.foot, fx = f[0][0] - f[3][0], fy = f[0][1] - f[3][1];
+  return fx || fy ? Math.atan2(fx, -fy) : 0;
+}
+/** 记号中心到它朝前那一头的距离 */
+export function markFwd(s: UnitSpot): number {
+  const p = markPoly(unitShape(s.u), s.r);
+  return p ? Math.max(...p.map(q => -q[1])) : s.r * CI_K;
+}
 /** 记号离前沿线留的缝（px） */
 export const MARK_GAP = 2;
 /** 记号画在哪：有前沿线的贴在线中点的后侧（两军接战时前沿线挨着，骑在线上的两个记号会叠在一起），其余在部队位置 */
 export function markAt(s: UnitSpot): [number, number] {
   if (!s.foot) return [s.x, s.y];
   const f = s.foot, sl = s.sl || 0, fx = (f[0][0] + f[1][0]) / 2 + (f[1][0] - f[0][0]) * sl, fy = (f[0][1] + f[1][1]) / 2 + (f[1][1] - f[0][1]) * sl;
-  const dx = f[3][0] - f[0][0], dy = f[3][1] - f[0][1], L = Math.hypot(dx, dy) || 1, k = (s.r + MARK_GAP) / L;
+  const dx = f[3][0] - f[0][0], dy = f[3][1] - f[0][1], L = Math.hypot(dx, dy) || 1, k = (markFwd(s) + MARK_GAP) / L;
   return [fx + dx * k, fy + dy * k];
 }
-/** 记号的外接盒 */
-export const spotBox = (s: UnitSpot): Box => { const [x, y] = markAt(s), r = s.r + 2; return { x0: x - r, y0: y - r, x1: x + r, y1: y + r }; };
+/** 记号的外接盒（外扩 2 px）：转过的按转后的轮廓取 */
+export function spotBox(s: UnitSpot): Box {
+  const [x, y] = markAt(s), p = s.foot ? markPoly(unitShape(s.u), s.r) : null;
+  if (!p) { const r = s.r + 2; return { x0: x - r, y0: y - r, x1: x + r, y1: y + r }; }
+  const a = markTurn(s), c = Math.cos(a), n = Math.sin(a);
+  let hx = 0, hy = 0;
+  for (const [u, v] of p) { hx = Math.max(hx, Math.abs(u * c - v * n)); hy = Math.max(hy, Math.abs(u * n + v * c)); }
+  hx = Math.max(hx, s.r) + 2; hy = Math.max(hy, s.r) + 2;
+  return { x0: x - hx, y0: y - hy, x1: x + hx, y1: y + hy };
+}
 /** 一摞右上露出的两层各错开多少 */
 export const stackStep = (k: UnitStack): number => k.r / 4;
 /** 一摞的外接盒（牌面加右上露出的两层） */
@@ -208,7 +237,7 @@ export function pickUnit(cam: Camera, meta: Meta | undefined, world: World, T: n
     const lay = layoutUnits({ ...cam, lonShift: shift }, meta, world, T, sel);
     for (const sp of [...lay.singles, ...lay.lifted]) {
       let d: number;
-      const [mx, my] = markAt(sp), md = Math.max(Math.abs(x - mx), Math.abs(y - my)), reach = Math.max(8, sp.r + 2);
+      const [mx, my] = markAt(sp), b = spotBox(sp), md = Math.max(Math.abs(x - mx), Math.abs(y - my)), reach = Math.max(8, (b.x1 - b.x0) / 2, (b.y1 - b.y0) / 2);
       if (md < reach) d = md / reach * 7;
       else if (sp.foot && pointInPoly(x, y, sp.foot)) {
         const cx = (sp.foot[0][0] + sp.foot[2][0]) / 2, cy = (sp.foot[0][1] + sp.foot[2][1]) / 2;
