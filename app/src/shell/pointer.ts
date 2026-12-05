@@ -16,9 +16,9 @@ import { distKm, geoLon } from "../core/geo.ts";
 import { esc, fmtKm, tget } from "../core/util.ts";
 import { edgeLenKm, polylineKm, rdp } from "../core/geometry.ts";
 import { pickEdge, pickNode, pickOp, nodesInBox, layerOn } from "../render/overlay.ts";
-import { pickFacingHandle, pickRangeHandle, unitsInBox, type RingHit } from "../render/units.ts";
+import { FACE_HANDLE_PX, pickFacingHandle, pickRangeHandle, unitsInBox, type RingHit } from "../render/units.ts";
 import { pickUnit, unitSelSet, type UnitHit } from "../render/unitlayout.ts";
-import { bearingDeg, fmtStrength, isCmd, unitMoraleAt, unitOrg, unitPos, unitStatusAt, unitStrengthAt } from "../core/units.ts";
+import { bearingDeg, fmtStrength, isCmd, unitFull, unitMoraleAt, unitOrg, unitPos, unitStateAt, unitStrengthAt } from "../core/units.ts";
 import { pickDecor, decorIdsInRadius, decorsInBox, ecoForeignIdsInDisc } from "../render/decor.ts";
 import { worldSig, yearSig, selSig, hoverSig, layersSig, selNode, selEdge, selUnit, selMembers,
   modeSig, editSubSig, linkTypeSig, linkFromSig, isTacSig, setRailTool, pickEditSub, showToast,
@@ -59,7 +59,8 @@ interface MultiDrag extends ObjDrag { sx: number; sy: number; t: number;
   uorig: { id: string; lon0: number; lat0: number }[];       // 框选中的部队在起手时刻的原位（拖动改写该时刻航点）
   dorig: { id: string; lon0: number; lat0: number }[] }      // 框选中的布景原位（moveDecor 按位移整组平移）
 type RangeDrag = RingHit & ObjDrag;
-type FacingDrag = { id: string; lon: number; lat: number } & ObjDrag;
+/** 拖朝向箭头尖：旋转中心＝部队位置；记号中心、杆起点离它多远、一倍箭头多长（屏幕 px，按下那一刻的）用来把光标距离折成长短倍数 */
+type FacingDrag = { id: string; lon: number; lat: number; mx: number; my: number; ext: number; len1: number } & ObjDrag;
 type IdDrag = { id: string; next?: string } & ObjDrag;   // next＝按在一摞里选中的那支上：没拖就松手，轮到这一支
 
 /** frame 每帧只读的交互视图（画线预览/框选矩形/笔刷环定位共用） */
@@ -108,9 +109,9 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
         `<br>${ms.slice(0, 6).map(q => esc(q.名称 || q.id)).join("、")}${ms.length > 6 ? ` 等 ${ms.length} 支` : ""}<br>点一下选中一支，再点换下一支`;
     } else if (un) {
       const k = tget(ALL_KINDS, un.kind), f = un.faction ? world.factions.find(q => q.id === un.faction) : null;
-      const st = tget(UNIT_STATUS, unitStatusAt(un, yearNow) || "");
-      const sf = fmtStrength(unitStrengthAt(un, yearNow));
-      const str = sf ? ` · 兵力 ${esc(sf)}` : "";
+      const st = tget(UNIT_STATUS, unitStateAt(un, yearNow) || "");
+      const cur = unitStrengthAt(un, yearNow) || 0, full = unitFull(un) || 0, sf = fmtStrength(cur);
+      const str = sf ? ` · 兵力 ${esc(sf)}${full > 0 && cur < full * .98 ? ` / ${esc(fmtStrength(full))}` : ""}` : "";
       const mo = unitMoraleAt(un, yearNow);
       html = `<b>${esc(un.名称 || un.id)}</b> ${k ? `${esc(k.glyph)} ${esc(k.名)}` : "部队"}` +
         `${f ? ` · ${esc(f.名称 || f.id)}` : ""}${str}${mo != null ? ` · 士气 ${mo}` : ""}${st ? ` · ${esc(st.名)}` : ""}`;
@@ -181,12 +182,10 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
   /* 部队可拾取＝与渲染同一道门（layerOn：开关 × tacOnly）。战略图 2026-07-31 起也画部队，
      故判据不再是「战术图 && 层开」——门在 LAYERS 标记上，改层属性即两边同步。 */
   const unitPickable = () => layerOn(layersSig.peek(), ctx.meta, "units");
-  /* 点到的部队：层关着＝点不到；选中集合与叠加层同一个拼法（摆位随它变） */
-  const unitAt = (world: World, x: number, y: number): UnitHit | null => {
-    if (!unitPickable()) return null;
-    const sv = selSig.peek();
-    return pickUnit(cam(), ctx.meta, world, yearSig.peek(), x, y, unitSelSet(sv && sv.kind === "unit" ? sv.id : null, sv && sv.kind === "multi" ? sv.unitIds : null));
-  };
+  /* 选中的部队集合：与叠加层同一个拼法（摆位随它变） */
+  const unitSel = (): ReadonlySet<string> | null => { const sv = selSig.peek(); return unitSelSet(sv && sv.kind === "unit" ? sv.id : null, sv && sv.kind === "multi" ? sv.unitIds : null); };
+  /* 点到的部队：层关着＝点不到 */
+  const unitAt = (world: World, x: number, y: number): UnitHit | null => unitPickable() ? pickUnit(cam(), ctx.meta, world, yearSig.peek(), x, y, unitSel()) : null;
   /* 编辑态按在部队上。光标下是那一支自己的记号＝选中并起拖（框选成员＝整组拖）；只按在一摞的牌面上＝选中轮到的那支、不起拖
      ——牌面不在任何一支的真实位置上，拖它会把部队甩到光标处。返回是否吃掉这一按下 */
   const pressUnit = (world: World, e: PointerEvent): boolean => {
@@ -595,12 +594,12 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
       const sv = selSig.value;
       const hu = sv && sv.kind === "unit" ? sv.id : null, hn = sv && sv.kind === "node" ? sv.id : null;
       if (hu || hn) {
-        /* 朝向手柄先于半径手柄判：它小且贴着阵位条，半径手柄在圈的左右极点上，两者极少同处；
+        /* 朝向手柄先于半径手柄判：它小且贴着记号，半径手柄在圈的左右极点上，两者极少同处；
            真同处时该让更具体的那个赢。 */
-        const fh = hu && unitPickable() ? pickFacingHandle(cam(), ctx.meta, world, yearSig.value, e.offsetX, e.offsetY, hu) : null;
+        const fh = hu && unitPickable() ? pickFacingHandle(cam(), ctx.meta, world, yearSig.value, e.offsetX, e.offsetY, hu, unitSel()) : null;
         if (fh) {
           stopPlay();   // 播放中转向：冻结时刻，阵位不随播放漂移（同半径手柄之规）
-          facingDrag = { ...fh, pushed: false, x0: e.offsetX, y0: e.offsetY };
+          facingDrag = { id: fh.id, lon: fh.lon, lat: fh.lat, mx: fh.mx, my: fh.my, ext: fh.ext, len1: fh.len1, pushed: false, x0: e.offsetX, y0: e.offsetY };
           canvas.style.cursor = "grabbing"; canvas.setPointerCapture(e.pointerId);
           return;
         }
@@ -765,8 +764,10 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
       if (!armDrag(facingDrag, e)) return;   // 一次拖动=一步撤销（越死区才算拖动；点选阵位的手抖不该转向）
       const ll = unproject(cam(), e.offsetX, e.offsetY);
       const fd = facingDrag;
-      const deg = bearingDeg(ctx.meta, fd.lon, fd.lat, dataLon(ctx.meta, ll[0]), ll[1]);   // 朝向＝阵心指向光标
-      if (deg != null) mutateWorldLive(w => setUnitFacing(w, fd.id, yearSig.peek(), deg));
+      const deg = bearingDeg(ctx.meta, fd.lon, fd.lat, dataLon(ctx.meta, ll[0]), ll[1]);   // 朝向＝部队位置指向光标
+      /* 长短＝光标离记号多远，扣掉杆起点与手柄在箭头尖外的那一截，按一倍箭头折成倍数（setUnitFacing 钳进 ARR_L） */
+      const L = (Math.hypot(e.offsetX - fd.mx, e.offsetY - fd.my) - fd.ext - FACE_HANDLE_PX) / fd.len1;
+      if (deg != null) mutateWorldLive(w => setUnitFacing(w, fd.id, yearSig.peek(), deg, L));
       return;
     }
     if (rangeDrag) {
@@ -816,7 +817,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
         const sv = selSig.value;
         const hu = sv && sv.kind === "unit" ? sv.id : null, hn = sv && sv.kind === "node" ? sv.id : null;
         const over = inside && (hu || hn) && pickRangeHandle(cam(), ctx.meta, worldSig.value, yearSig.value, e.offsetX, e.offsetY, hu, hn, rangeGate());
-        const overF = inside && !over && hu && unitPickable() && pickFacingHandle(cam(), ctx.meta, worldSig.value, yearSig.value, e.offsetX, e.offsetY, hu);
+        const overF = inside && !over && hu && unitPickable() && pickFacingHandle(cam(), ctx.meta, worldSig.value, yearSig.value, e.offsetX, e.offsetY, hu, unitSel());
         const want = over ? "ew-resize" : overF ? "grab" : "";
         /* 只在进出手柄时动光标：空格平移把光标设成 grab，别让这里把它抹掉 */
         if (!spaceHeld && canvas.style.cursor !== want && (want || canvas.style.cursor === "ew-resize" || canvas.style.cursor === "grab"))

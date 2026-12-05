@@ -1,9 +1,9 @@
-/* 部队渲染：标准框（阵营色当底）、阵位条的前沿线、一摞与军级记号、行进箭头与兵力损耗条、尾迹、
-   火力/视野/雷达圈与各手柄。日戳 T 即 yearNow。各绘制函数按单相机工作——由 overlay 的世界拷贝循环逐拷贝调用；
+/* 部队渲染：记号（方块 / 圆 / 三角：填充＝兵力，深浅＝士气）、阵位的前沿线、一摞与军级记号、朝向箭头、状态小图标、
+   选中部队的全程路线、火力/视野/雷达圈与各手柄。日戳 T 即 yearNow。各绘制函数按单相机工作——由 overlay 的世界拷贝循环逐拷贝调用；
    摆位与拾取在 unitlayout，标签在 unitlabels。 */
 import { project, projectSeq, visibleWorldCopies, type Camera } from "../core/projection.ts";
 import { kmPerDeg, lonCos } from "../core/geo.ts";
-import { fmtStrength, isCmd, isModern, arcDegOf, nodeVisionKm, rangeDirect, trailWindow, unitFireDirect, unitFireKm, unitKind, unitLegAt, unitLoss, unitPos, radarKmOf, unitStatusAt, unitStrengthAt, type Leg } from "../core/units.ts";
+import { fmtStrength, isCmd, isModern, arcDegOf, nodeVisionKm, rangeDirect, unitArrowAt, unitFacingAt, unitFillAt, unitFireDirect, unitFireKm, unitFull, unitLegAt, unitMoraleAt, unitPos, radarKmOf, unitShape, unitStateAt, unitStrengthAt, type Leg } from "../core/units.ts";
 import { maskCoverage, maskOutline } from "./maskraster.ts";
 import type { Pt } from "../core/geometry.ts";
 import { simplifyLine } from "../core/geojson.ts";
@@ -11,54 +11,106 @@ import { UNIT_STATUS } from "../core/constants.ts";
 import { activeAt, ownerAt } from "../core/time.ts";
 import { hexA, hexRGB, tget } from "../core/util.ts";
 import type { LabelField } from "./labels.ts";
-import { placeUnitLabels, type BarGlyph, type UnitLabel } from "./unitlabels.ts";
-import { STACK_H, STACK_W, footBox, spotBox, stackBox, unitSpots, type Box, type UnitLayout, type UnitSpot, type UnitStack } from "./unitlayout.ts";
+import { darkOf, placeUnitLabels, type UnitLabel } from "./unitlabels.ts";
+import { MARK_GAP, footBox, layoutUnits, markAt, spotBox, stackBox, stackStep, type Box, type UnitLayout, type UnitSpot, type UnitStack } from "./unitlayout.ts";
 import { detectedBy, type VisMask, type VisMasks } from "../core/viewshed.ts";
 import type { SightRes } from "../worker/routeProto.ts";
-import type { Meta, Unit, World } from "../core/types.ts";
+import type { MarkShape, Meta, Unit, World } from "../core/types.ts";
 
-/** 部队色=所属派系色（缺省暗红） */
+/** 部队色：自己设的优先，否则所属派系色（缺省暗红） */
 function boxColor(world: World, u: Unit): string {
+  if (typeof u.color === "string" && hexRGB(u.color)) return u.color;
   const f = u.faction ? world.factions.find(x => x.id === u.faction) : null;
   return (f && f.color) || "#a03030";
 }
-/** 衬在线与短尾底下的纸色边 */
+/** 衬在线底下的纸色边 */
 const PAPER_EDGE = "rgba(251,247,234,.85)";
-/** 溃退的底色 */
-export const ROUT_FILL = "rgba(246,243,234,.9)";
-/** 压在底色 col 上的字与边：浅底用墨、深底用白 */
-export function inkOn(col: string): string {
-  const q = hexRGB(col);
-  return q && (q[0] * .299 + q[1] * .587 + q[2] * .114) / 255 > .55 ? "#1a1c20" : "#ffffff";
-}
-const glyphOf = (u: Unit): string => { const k = unitKind(u); return k ? k.glyph : String(u.kind || "?").slice(0, 1); };
+/** 记号里没填到的部分 */
+const PAPER = [251, 247, 234], PAPER_FILL = "rgba(251,247,234,.95)";
 const strOf = (u: Unit, T: number): number => +(unitStrengthAt(u, T) as number) || 0;
 /** 短名：去掉全角括号里的注 */
 const shortName = (u: Unit): string => { const n = u.名称 || "部队"; return n.replace(/（[^）]*）/g, "") || n; };
 
-/** 标准框：阵营色当底，字与边按底色深浅取黑白。状态画在记号本身——溃退＝白底虚边、交战＝外面一圈红框 */
-function drawUnitSymbol(ctx: CanvasRenderingContext2D, x: number, y: number, col: string, u: Unit, selMe: boolean, st?: string | null): void {
-  const W = 26, H = 17, rout = st === "rout", ink = inkOn(col);
-  ctx.save();
-  if (selMe) { ctx.shadowColor = "#d4b24a"; ctx.shadowBlur = 10; }
-  ctx.fillStyle = rout ? ROUT_FILL : hexA(col, .95);
-  ctx.strokeStyle = rout ? col : ink; ctx.lineWidth = rout ? 2 : 1.6;
-  if (rout) ctx.setLineDash([4, 3]);
-  ctx.fillRect(x - W / 2, y - H / 2, W, H); ctx.strokeRect(x - W / 2, y - H / 2, W, H);
-  ctx.setLineDash([]);
-  ctx.shadowBlur = 0;
-  if (st === "battle") {
-    ctx.strokeStyle = hexA(UNIT_STATUS.battle.color, .85); ctx.lineWidth = 1.3;
-    ctx.strokeRect(x - W / 2 - 2.5, y - H / 2 - 2.5, W + 5, H + 5);
+/* ── 兵力与士气怎么读成画法 ── */
+
+const fullOf = (u: Unit): number => unitFull(u) || 0;
+/** 颜色的浓度：士气 100 最深、0 约两成，没填按最深 */
+function moraleK(u: Unit, T: number): number {
+  const m = unitMoraleAt(u, T);
+  return m == null ? 1 : .2 + .8 * Math.min(100, Math.max(0, m)) / 100;
+}
+/** col 按浓度 k 调进纸色 */
+function tint(col: string, k: number): string {
+  const q = hexRGB(col) || [160, 48, 48];
+  return `rgb(${q.map((v, i) => Math.round(PAPER[i] + (v - PAPER[i]) * k)).join(",")})`;
+}
+
+/* ── 状态：读法只经 core/units.unitStateAt（航点上写的优先；没写而正在走的算行进） ── */
+
+/** 有小图标的状态（行进 / 防御 / 交战 / 溃退）；旧档的对峙没有图标，写在标签的状态词上 */
+const iconOf = (st: string | null | undefined): { 名: string; color: string } | null => { const sd = tget(UNIT_STATUS, st); return sd && !sd.old ? sd : null; };
+
+/* ── 记号 ── */
+
+/** 圆的半径比方块的半边略大，三种形状看着一般大 */
+const CI_K = 1.1;
+/** 方块与三角的轮廓点；圆＝null */
+function markPoly(shape: MarkShape, x: number, y: number, r: number): [number, number][] | null {
+  if (shape === "sq") return [[x - r, y - r], [x + r, y - r], [x + r, y + r], [x - r, y + r]];
+  if (shape === "tri") return [[x, y - r * 1.14], [x + r * 1.24, y + r * .94], [x - r * 1.24, y + r * .94]];
+  return null;
+}
+/** 记号的路径；grow＝往外扩几像素 */
+function markPath(ctx: CanvasRenderingContext2D, shape: MarkShape, x: number, y: number, r: number, grow = 0): void {
+  ctx.beginPath();
+  const p = markPoly(shape, x, y, r);
+  if (!p) { ctx.arc(x, y, r * CI_K + grow, 0, 7); return; }
+  const cy = shape === "tri" ? y + r * .247 : y, k = 1 + grow / (shape === "tri" ? r * .7 : r);
+  p.forEach((q, i) => { const X = x + (q[0] - x) * k, Y = cy + (q[1] - cy) * k; i ? ctx.lineTo(X, Y) : ctx.moveTo(X, Y); });
+  ctx.closePath();
+}
+/** 记号的上沿与下沿 */
+const markSpan = (shape: MarkShape, y: number, r: number): [number, number] =>
+  shape === "sq" ? [y - r, y + r] : shape === "ci" ? [y - r * CI_K, y + r * CI_K] : [y - r * 1.14, y + r * .94];
+/** 自记号中心沿 d 到轮廓的距离 */
+function markExt(shape: MarkShape, x: number, y: number, r: number, d: [number, number]): number {
+  const p = markPoly(shape, x, y, r);
+  if (!p) return r * CI_K;
+  let best = r;
+  for (let i = 0; i < p.length; i++) {
+    const a = p[i], b = p[(i + 1) % p.length], ex = b[0] - a[0], ey = b[1] - a[1], den = d[0] * ey - d[1] * ex;
+    if (Math.abs(den) < 1e-9) continue;
+    const t = ((a[0] - x) * ey - (a[1] - y) * ex) / den, k = ((a[0] - x) * d[1] - (a[1] - y) * d[0]) / den;
+    if (t > 0 && k >= 0 && k <= 1) best = t;
   }
-  ctx.fillStyle = rout ? col : ink; ctx.font = "bold 11px system-ui,sans-serif";
-  ctx.textAlign = "center"; ctx.textBaseline = "middle";
-  ctx.fillText(glyphOf(u), x, y + 0.5);
+  return best;
+}
+
+export interface MarkLook { shape: MarkShape; col: string; fill: number; k: number; st: string | null; sel: boolean; cmd?: boolean }
+/** 一个记号：纸色底，自下往上填到 fill，颜色浓度 k；外框压深的部队色。溃退＝虚线外框，交战＝外面一圈红框，指挥部中间一个白点 */
+export function drawMark(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, m: MarkLook): void {
+  const dark = darkOf(m.col), [top, bot] = markSpan(m.shape, y, r), lv = bot - (bot - top) * m.fill;
+  ctx.save();
+  if (m.sel) { ctx.shadowColor = "#d4b24a"; ctx.shadowBlur = 10; }
+  markPath(ctx, m.shape, x, y, r); ctx.fillStyle = PAPER_FILL; ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.save(); ctx.clip();
+  ctx.fillStyle = tint(m.col, m.k); ctx.fillRect(x - r * 1.4, lv, r * 2.8, bot - lv + 1);
+  if (m.fill > .02 && m.fill < .98) { ctx.strokeStyle = dark; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(x - r * 1.4, lv); ctx.lineTo(x + r * 1.4, lv); ctx.stroke(); }
+  ctx.restore();
+  markPath(ctx, m.shape, x, y, r); ctx.lineJoin = "round"; ctx.strokeStyle = dark; ctx.lineWidth = m.st === "rout" ? 1.9 : 1.6;
+  if (m.st === "rout") ctx.setLineDash([3.5, 2.6]);
+  ctx.stroke(); ctx.setLineDash([]);
+  if (m.st === "battle") { markPath(ctx, m.shape, x, y, r, Math.max(2.2, r * .32)); ctx.strokeStyle = hexA(UNIT_STATUS.battle.color, .9); ctx.lineWidth = 1.4; ctx.stroke(); }
+  if (m.cmd) {
+    ctx.beginPath(); ctx.arc(x, m.shape === "tri" ? y + r * .2 : y, r * .36, 0, 7);
+    ctx.fillStyle = "#ffffff"; ctx.fill(); ctx.strokeStyle = dark; ctx.lineWidth = 1; ctx.stroke();
+  }
   ctx.restore();
 }
 
-/** 阵位条的条身。战列（frontEdge）只画前沿线：前缘一道粗线、两端各折回一小段表示翼，纵深不画；溃退＝虚线，交战＝前缘外侧一道红线。
-    现代图的防区是地段不是战列，画轮廓：三成填色加描边，溃退白底虚边，交战外扩一圈红线。pts＝前左→前右→后右→后左 */
+/** 阵位的前沿线。战列（frontEdge）：前缘一道粗线、两端各折回一小段表示翼，纵深不画；溃退＝虚线，交战＝前缘外侧一道红线。
+    现代图的防区是地段不是战列，画轮廓：三成填色加描边，溃退虚边，交战外扩一圈红线。pts＝前左→前右→后右→后左 */
 function drawBarBody(ctx: CanvasRenderingContext2D, pts: [number, number][], col: string, st: string | null | undefined, selMe: boolean, frontEdge: boolean): void {
   const [a, b, c, d] = pts, rout = st === "rout", cx = (a[0] + c[0]) / 2, cy = (a[1] + c[1]) / 2;
   const red = hexA(UNIT_STATUS.battle.color, .9);
@@ -89,38 +141,43 @@ function drawBarBody(ctx: CanvasRenderingContext2D, pts: [number, number][], col
   }
   ctx.restore();
 }
-/** 阵位条的兵种字：正立（不随条转），字号随纵深收，at 缺省条心 */
-function drawBarGlyph(ctx: CanvasRenderingContext2D, pts: [number, number][], u: Unit, col: string, at?: [number, number]): void {
-  const x = at ? at[0] : (pts[0][0] + pts[2][0]) / 2, y = at ? at[1] : (pts[0][1] + pts[2][1]) / 2;
-  const dpx = Math.hypot(pts[0][0] - pts[3][0], pts[0][1] - pts[3][1]);
-  ctx.save();
-  ctx.font = `bold ${Math.max(7, Math.min(11, dpx * 0.8)).toFixed(1)}px system-ui,sans-serif`; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-  ctx.lineWidth = 3; ctx.strokeStyle = "rgba(255,255,255,.85)"; ctx.strokeText(glyphOf(u), x, y);
-  ctx.fillStyle = col; ctx.fillText(glyphOf(u), x, y);
-  ctx.restore();
-}
 
-/** 一摞：牌面写 ×N（N 不计指挥部，有指挥部另写「帅」），右上露出两层。全员溃退＝白底虚边，有人交战＝外面一圈红框 */
-function drawStack(ctx: CanvasRenderingContext2D, k: UnitStack, col: string, T: number): void {
-  const W = STACK_W, H = STACK_H, { x, y } = k, body = k.members.filter(s => !isCmd(s.u)), sts = body.map(s => unitStatusAt(s.u, T));
-  const rout = sts.every(q => q === "rout"), ink = inkOn(col);
-  ctx.save();
-  for (const o of [6, 3]) {
-    ctx.fillStyle = hexA(col, .7); ctx.strokeStyle = ink; ctx.lineWidth = 1;
-    ctx.fillRect(x - W / 2 + o, y - H / 2 - o, W, H); ctx.strokeRect(x - W / 2 + o, y - H / 2 - o, W, H);
+/** 一摞里兵力最大的那支不是指挥部的成员 */
+const leadOf = (k: UnitStack): UnitSpot => k.members.find(s => !isCmd(s.u)) || k.members[0];
+/** 一摞整体的状态：全员溃退＝溃退，有人交战＝交战，否则过半的那一种 */
+function stackState(body: UnitSpot[], T: number): string | null {
+  const sts = body.map(s => unitStateAt(s.u, T));
+  if (sts.every(q => q === "rout")) return "rout";
+  if (sts.includes("battle")) return "battle";
+  const cnt = new Map<string, number>(); let best: string | null = null, n = 0;
+  for (const q of sts) if (q) cnt.set(q, (cnt.get(q) || 0) + 1);
+  for (const [q, v] of cnt) if (v > n) { best = q; n = v; }
+  return best && n * 2 >= sts.length ? best : null;
+}
+/** 一摞：牌面是兵力最大那支的形状，右上露出两层，右下写 ×N（N 不计指挥部）。填充＝各支当前之和 ÷ 满编之和，浓度按兵力加权 */
+function drawStack(ctx: CanvasRenderingContext2D, k: UnitStack, col: string, T: number, st: string | null): void {
+  const { x, y, r } = k, step = stackStep(k), body = k.members.filter(s => !isCmd(s.u)), shape = unitShape(leadOf(k).u), dark = darkOf(col);
+  let cur = 0, full = 0, kw = 0, w = 0;
+  for (const s of body) {
+    const c = strOf(s.u, T), f = fullOf(s.u), wt = Math.max(c, 1);
+    if (c > 0 && f > 0) { cur += Math.min(c, f); full += f; }
+    kw += moraleK(s.u, T) * wt; w += wt;
   }
-  ctx.fillStyle = rout ? ROUT_FILL : hexA(col, .95); ctx.strokeStyle = rout ? col : ink; ctx.lineWidth = rout ? 2.4 : 1.6;
-  if (rout) ctx.setLineDash([4, 3]);
-  ctx.fillRect(x - W / 2, y - H / 2, W, H); ctx.strokeRect(x - W / 2, y - H / 2, W, H);
-  ctx.setLineDash([]);
-  if (sts.includes("battle")) { ctx.strokeStyle = hexA(UNIT_STATUS.battle.color, .9); ctx.lineWidth = 1.4; ctx.strokeRect(x - W / 2 - 3, y - H / 2 - 3, W + 6, H + 6); }
-  const cmd = body.length < k.members.length;
-  ctx.fillStyle = rout ? col : ink; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-  ctx.font = "bold 12.5px system-ui,sans-serif"; ctx.fillText(`×${body.length}`, x + (cmd ? 6 : 0), y + 0.5);
-  if (cmd) { ctx.font = "bold 9.5px system-ui,sans-serif"; ctx.fillText("帅", x - 10, y + 0.5); }
+  const mk = w > 0 ? kw / w : 1;
+  ctx.save();
+  for (const o of [2 * step, step]) {
+    markPath(ctx, shape, x + o, y - o, r); ctx.fillStyle = tint(col, mk * .7); ctx.fill();
+    ctx.strokeStyle = dark; ctx.lineWidth = 1; ctx.stroke();
+  }
+  ctx.restore();
+  drawMark(ctx, x, y, r, { shape, col, fill: full > 0 ? cur / full : 1, k: mk, st, sel: false });
+  ctx.save();
+  ctx.font = "bold 11px system-ui,sans-serif"; ctx.textAlign = "left"; ctx.textBaseline = "middle"; ctx.lineJoin = "round";
+  ctx.lineWidth = 3; ctx.strokeStyle = "rgba(255,255,255,.92)"; ctx.strokeText(`×${body.length}`, x + r + 3, y + r - 2);
+  ctx.fillStyle = dark; ctx.fillText(`×${body.length}`, x + r + 3, y + r - 2);
   ctx.restore();
 }
-/** 轮廓：军级记号的成员散得开时、同一上级的阵位条圈成一组时，垫一圈淡色虚线 */
+/** 轮廓：军级记号的成员散得开时、同一上级的阵位圈成一组时，垫一圈淡色虚线 */
 function drawHull(ctx: CanvasRenderingContext2D, hull: [number, number][], col: string): void {
   ctx.save();
   ctx.beginPath(); hull.forEach((q, i) => i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1])); ctx.closePath();
@@ -139,199 +196,208 @@ function strokeSeq(ctx: CanvasRenderingContext2D, cam: Camera, pts: { lon: numbe
   ctx.restore();
 }
 
-/** 选中部队的全程尾迹：已走过=实线+日刻度点；未来计划=虚线淡显；超行程的腿标红+⚠（legs 为外部预算缓存，不在帧内算路） */
+/** 选中部队的全程路线，一律细虚线：走过的深、还没走的淡，每个走过的航点一个小点；超行程的腿标红加 ⚠（legs 为外部预算缓存，不在帧内算路） */
 function drawTrail(ctx: CanvasRenderingContext2D, cam: Camera, col: string, u: Unit, T: number,
   p: { lon: number; lat: number }, legs: Leg[] | undefined): void {
   const tr = u.track || []; if (tr.length < 2) return;
+  const dark = darkOf(col);
   const past = tr.filter(q => q.t <= T).map(q => ({ lon: q.lon, lat: q.lat }));
   past.push({ lon: p.lon, lat: p.lat });
-  if (past.length > 1) strokeSeq(ctx, cam, past, col, 2, .75);
+  if (past.length > 1) { strokeSeq(ctx, cam, past, "#fbf7ea", 3, .7); strokeSeq(ctx, cam, past, dark, 1.4, .9, [5, 3.5]); }
   const fut = [{ lon: p.lon, lat: p.lat }, ...tr.filter(q => q.t > T).map(q => ({ lon: q.lon, lat: q.lat }))];
-  if (fut.length > 1) strokeSeq(ctx, cam, fut, col, 1.6, .38, [5, 4]);
+  if (fut.length > 1) strokeSeq(ctx, cam, fut, dark, 1.2, .45, [2, 4]);
   tr.forEach(q => {
     if (q.t > T) return;
     const [x, y] = project(cam, q.lon, q.lat);
-    ctx.save(); ctx.beginPath(); ctx.arc(x, y, 2, 0, 7); ctx.fillStyle = hexA(col, .85); ctx.fill(); ctx.restore();
+    ctx.save(); ctx.beginPath(); ctx.arc(x, y, 1.8, 0, 7); ctx.fillStyle = dark; ctx.fill(); ctx.restore();
   });
   if (legs) legs.forEach(L => {
     if (L.ok) return;
     const a = project(cam, L.a.lon, L.a.lat), b = project(cam, L.b.lon, L.b.lat);
-    ctx.save(); ctx.strokeStyle = "#c0392b"; ctx.lineWidth = 3; ctx.setLineDash([3, 3]); ctx.globalAlpha = .9;
+    ctx.save(); ctx.strokeStyle = "#c0392b"; ctx.lineWidth = 2.2; ctx.setLineDash([5, 3.5]); ctx.globalAlpha = .9;
     ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
     ctx.font = "bold 12px system-ui,sans-serif"; ctx.fillStyle = "#c0392b"; ctx.textAlign = "center";
     ctx.fillText("⚠", (a[0] + b[0]) / 2, (a[1] + b[1]) / 2 - 4);
     ctx.restore();
   });
 }
-/** 短尾最长多少屏幕像素 */
-const TAIL_PX = 110;
-/** 没选中部队的尾迹：只留贴着部队的一截，最近 win 时间内走过的路、不过 TAIL_PX，越往后越细 */
-function drawTail(ctx: CanvasRenderingContext2D, cam: Camera, col: string, u: Unit, T: number, p: { lon: number; lat: number }, win: number): void {
-  const tr = u.track || []; if (tr.length < 2) return;
-  const t0 = T - win, ll: { lon: number; lat: number }[] = [], p0 = unitPos(u, t0);
-  if (p0) ll.push(p0);
-  for (const q of tr) if (q.t > t0 && q.t <= T) ll.push(q);
-  ll.push(p);
-  const xy = projectSeq(cam, ll);
-  if (xy.length !== ll.length || xy.length < 2) return;
-  const rev = xy.reverse(), pts: [number, number, number][] = [[rev[0][0], rev[0][1], 0]];
-  let s = 0;
-  for (let i = 0; i + 1 < rev.length && s < TAIL_PX; i++) {
-    const a = rev[i], b = rev[i + 1], L = Math.hypot(b[0] - a[0], b[1] - a[1]); if (L < 1e-6) continue;
-    const use = Math.min(L, TAIL_PX - s), n = Math.max(1, Math.ceil(use / 7));
-    for (let k = 1; k <= n; k++) { const f = use * k / n / L; pts.push([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, s + use * k / n]); }
-    s += use;
-  }
-  if (pts.length < 2 || s < 10) return;
-  const lf: [number, number][] = [], rt: [number, number][] = [];
-  for (let i = 0; i < pts.length; i++) {
-    const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)], L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
-    const nx = -(b[1] - a[1]) / L, ny = (b[0] - a[0]) / L, h = .35 + 2.3 * (1 - pts[i][2] / s);
-    lf.push([pts[i][0] + nx * h, pts[i][1] + ny * h]); rt.push([pts[i][0] - nx * h, pts[i][1] - ny * h]);
-  }
-  ctx.save(); ctx.beginPath();
-  lf.forEach((q, i) => i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]));
-  for (let i = rt.length - 1; i >= 0; i--) ctx.lineTo(rt[i][0], rt[i][1]);
-  ctx.closePath(); ctx.lineJoin = "round";
-  ctx.strokeStyle = PAPER_EDGE; ctx.lineWidth = 2.4; ctx.stroke();
-  ctx.fillStyle = hexA(col, .85); ctx.fill();
-  ctx.restore();
-}
 
-/** 行进方向（屏幕单位向量）：在走、且所在航段在屏上不短于 6 px 才有 */
-function moveDir(cam: Camera, u: Unit, T: number): [number, number] | null {
-  const leg = unitLegAt(u, T); if (!leg) return null;
-  const a = project(cam, leg[0].lon, leg[0].lat), b = project(cam, leg[1].lon, leg[1].lat);
-  const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy);
-  return L >= 6 ? [dx / L, dy / L] : null;
+/* ── 朝向箭头 ── */
+
+/** 一倍的箭头：长是记号半径的 ARROW_LEN 倍，杆宽是 ARROW_W 倍（不细过 ARROW_W_MIN） */
+const ARROW_LEN = 1.8, ARROW_W = .22, ARROW_W_MIN = 1.5;
+export interface FaceArrow {
+  x0: number; y0: number; x1: number; y1: number; d: [number, number]; w: number;
+  /** 记号半径 ÷ 10：箭头头部的尺寸跟着它 */ k: number;
+  /** 记号中心、杆起点离它多远、一倍箭头多长（拖箭头尖改长短按它们折算） */ mx: number; my: number; ext: number; len1: number;
 }
-const ARROW_LEN = 24;
-/** 自盒心沿 d 到盒边的距离 */
-const boxExt = (hw: number, hh: number, d: [number, number]): number => Math.min(hw / (Math.abs(d[0]) || 1e-6), hh / (Math.abs(d[1]) || 1e-6));
-/** 自阵位条的条心沿 d 到条边的距离 */
-function footExt(foot: [number, number][], cx: number, cy: number, d: [number, number]): number {
-  let best = 0;
-  for (let i = 0; i < 4; i++) {
-    const p = foot[i], q = foot[(i + 1) % 4], ex = q[0] - p[0], ey = q[1] - p[1], den = d[0] * ey - d[1] * ex;
-    if (Math.abs(den) < 1e-9) continue;
-    const t = ((p[0] - cx) * ey - (p[1] - cy) * ex) / den, k = ((p[0] - cx) * d[1] - (p[1] - cy) * d[0]) / den;
-    if (t > 0 && k >= 0 && k <= 1 && t > best) best = t;
+/** 一支部队的朝向箭头（绘制与拾取同源）：自记号边外 3 px 起沿朝向。指挥部只在走的时候有；朝向无从可取的没有，force 时按正北给 */
+export function spotArrow(cam: Camera, meta: Meta | undefined, s: UnitSpot, T: number, force = false): FaceArrow | null {
+  const u = s.u;
+  if (isCmd(u) && !unitLegAt(u, T) && !force) return null;
+  let d: [number, number];
+  if (s.foot) {
+    const fx = (s.foot[0][0] + s.foot[1][0]) / 2 - (s.foot[0][0] + s.foot[2][0]) / 2, fy = (s.foot[0][1] + s.foot[1][1]) / 2 - (s.foot[0][1] + s.foot[2][1]) / 2, L = Math.hypot(fx, fy) || 1;
+    d = [fx / L, fy / L];
+  } else {
+    const deg = unitFacingAt(meta, u, T);
+    if (deg == null && !force) return null;
+    const a = (deg || 0) * Math.PI / 180, e = 1e-4, o = project(cam, s.p.lon, s.p.lat), q = project(cam, s.p.lon + Math.sin(a) * e / lonCos(meta, s.p.lat), s.p.lat + Math.cos(a) * e);
+    const L = Math.hypot(q[0] - o[0], q[1] - o[1]) || 1;
+    d = [(q[0] - o[0]) / L, (q[1] - o[1]) / L];
   }
-  return best;
+  /* 有前沿线的自线外 3 px 起（记号贴在线后），其余自记号边外 3 px 起 */
+  const [mx, my] = markAt(s), r = s.r, sc = unitArrowAt(u, T), ext = (s.foot ? r + MARK_GAP : markExt(unitShape(u), mx, my, r, d)) + Math.max(2, r * .3), len1 = ARROW_LEN * r, len = len1 * sc.L;
+  return { x0: mx + d[0] * ext, y0: my + d[1] * ext, x1: mx + d[0] * (ext + len), y1: my + d[1] * (ext + len), d, w: Math.max(ARROW_W_MIN, ARROW_W * r) * sc.W, k: r / 10, mx, my, ext, len1 };
 }
-/** 行进箭头：自记号边外 4 px 起、长 ARROW_LEN。交战的粗一档，溃退的虚杆白头。field 有则占位 */
-function drawMoveArrow(ctx: CanvasRenderingContext2D, cx: number, cy: number, ext: number, d: [number, number], col: string, st: string | null | undefined, f?: LabelField): void {
-  const x0 = cx + d[0] * (ext + 4), y0 = cy + d[1] * (ext + 4), x1 = x0 + d[0] * ARROW_LEN, y1 = y0 + d[1] * ARROW_LEN;
-  const w = st === "battle" ? 3.6 : 2.2, hw = st === "battle" ? 7 : 5.5, bx = x1 - d[0] * 10, by = y1 - d[1] * 10, hx = -d[1], hy = d[0];
-  const shaft = (): void => { ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(bx, by); };
-  const head = (): void => { ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(bx + hx * hw, by + hy * hw); ctx.lineTo(bx - hx * hw, by - hy * hw); ctx.closePath(); };
+/** 画朝向箭头。行进、交战与没有状态的＝实杆实头；防御＝杆头一道横挡；溃退＝虚杆白头。handle＝箭头尖外再画一个拖动用的小圆 */
+function drawFaceArrow(ctx: CanvasRenderingContext2D, a: FaceArrow, col: string, st: string | null, f?: LabelField, handle = false): void {
+  const { x0, y0, x1, y1, d, w, k } = a, nx = -d[1], ny = d[0];
   if (f) f.claim({ x: Math.min(x0, x1) - 5, y: Math.min(y0, y1) - 5, w: Math.abs(x1 - x0) + 10, h: Math.abs(y1 - y0) + 10 });
   ctx.save(); ctx.lineCap = "butt"; ctx.lineJoin = "round";
-  ctx.strokeStyle = "rgba(255,255,255,.9)"; ctx.lineWidth = w + 2.6; shaft(); ctx.stroke(); ctx.lineWidth = 2.6; head(); ctx.stroke();
-  ctx.strokeStyle = col; ctx.lineWidth = w; if (st === "rout") ctx.setLineDash([4, 3]); shaft(); ctx.stroke(); ctx.setLineDash([]);
-  head();
-  if (st === "rout") { ctx.fillStyle = "#f6f3ea"; ctx.fill(); ctx.lineWidth = 1.5; ctx.stroke(); } else { ctx.fillStyle = col; ctx.fill(); }
+  const edge = "rgba(255,255,255,.92)";
+  if (st === "hold") {
+    const bl = Math.max(6.5 * k, w * 2.6);
+    const shaft = (): void => { ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke(); };
+    const bar = (): void => { ctx.beginPath(); ctx.moveTo(x1 + nx * bl, y1 + ny * bl); ctx.lineTo(x1 - nx * bl, y1 - ny * bl); ctx.stroke(); };
+    ctx.strokeStyle = edge; ctx.lineWidth = w + 2.6; shaft(); ctx.lineWidth = w + 3.4; bar();
+    ctx.strokeStyle = col; ctx.lineWidth = w; shaft(); ctx.lineWidth = w + .8; bar();
+  } else {
+    const hl = Math.max(8 * k, w * 3.3), hw = Math.max(4.6 * k, w * 2), bx = x1 - d[0] * hl, by = y1 - d[1] * hl;
+    const shaft = (): void => { ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(bx, by); ctx.stroke(); };
+    const head = (): void => { ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(bx + nx * hw, by + ny * hw); ctx.lineTo(bx - nx * hw, by - ny * hw); ctx.closePath(); };
+    ctx.strokeStyle = edge; ctx.lineWidth = w + 2.6; shaft(); ctx.stroke(); ctx.lineWidth = 2.6; head(); ctx.stroke();
+    ctx.strokeStyle = col; ctx.lineWidth = w; if (st === "rout") ctx.setLineDash([4, 3]); shaft(); ctx.setLineDash([]);
+    head();
+    if (st === "rout") { ctx.fillStyle = "#f6f3ea"; ctx.fill(); ctx.lineWidth = 1.5; ctx.stroke(); } else { ctx.fillStyle = col; ctx.fill(); }
+  }
+  if (handle) {
+    ctx.beginPath(); ctx.arc(x1 + d[0] * FACE_HANDLE_PX, y1 + d[1] * FACE_HANDLE_PX, 4, 0, 7);
+    ctx.fillStyle = "#fbf7ea"; ctx.fill(); ctx.strokeStyle = col; ctx.lineWidth = 1.6; ctx.stroke();
+  }
   ctx.restore();
 }
-/** 兵力损耗条：标准框下方一道、阵位条沿后缘外侧一道，剩几成画几成（绿 / 黄 / 红） */
-function drawLossBar(ctx: CanvasRenderingContext2D, s: UnitSpot, r: number): void {
-  let ax: number, ay: number, ex: number, ey: number;
-  if (s.foot) {
-    const [a, , c, d] = s.foot, cx = (a[0] + c[0]) / 2, cy = (a[1] + c[1]) / 2, mx = (c[0] + d[0]) / 2, my = (c[1] + d[1]) / 2;
-    const L = Math.hypot(mx - cx, my - cy) || 1, ox = (mx - cx) / L * 3.5, oy = (my - cy) / L * 3.5;
-    ax = d[0] + ox; ay = d[1] + oy; ex = c[0] + ox; ey = c[1] + oy;
-  } else { ax = s.x - 13; ay = s.y + 12; ex = s.x + 13; ey = ay; }
-  const line = (k: number): void => { ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(ax + (ex - ax) * k, ay + (ey - ay) * k); ctx.stroke(); };
-  ctx.save(); ctx.lineCap = "butt";
-  ctx.strokeStyle = "rgba(255,255,255,.9)"; ctx.lineWidth = 5; line(1);
-  ctx.strokeStyle = "rgba(40,36,30,.55)"; ctx.lineWidth = 3; line(1);
-  ctx.strokeStyle = r > .66 ? "#3f8a3a" : r > .33 ? "#c9962a" : "#c0392b"; line(r);
+/** 拖动手柄在箭头尖外多远（px） */
+export const FACE_HANDLE_PX = 6;
+/** 朝向手柄的屏幕位（绘制与拾取同源） */
+export const facingHandlePx = (a: FaceArrow): [number, number] => [a.x1 + a.d[0] * FACE_HANDLE_PX, a.y1 + a.d[1] * FACE_HANDLE_PX];
+
+/* ── 状态小图标 ── */
+
+/** 图标圆片的半径：记号半径的八成，钳在 4.2–7.5 px */
+const iconR = (r: number): number => Math.min(7.5, Math.max(4.2, r * .8));
+/** 状态小图标：白底圆片、状态色描边，里面行进＝双折线、防御＝盾、交战＝交叉刀、溃退＝白旗。R＝圆片半径 */
+export function drawStateIcon(ctx: CanvasRenderingContext2D, x: number, y: number, st: string, R: number): void {
+  const sd = iconOf(st); if (!sd) return;
+  const c = sd.color, k = R / 7.5;
+  ctx.save(); ctx.translate(x, y); ctx.scale(k, k); ctx.lineCap = "round"; ctx.lineJoin = "round";
+  ctx.beginPath(); ctx.arc(0, 0, 7.5, 0, 7); ctx.fillStyle = "rgba(255,255,255,.96)"; ctx.fill(); ctx.strokeStyle = c; ctx.lineWidth = 1.3 / k; ctx.stroke();
+  ctx.strokeStyle = c; ctx.fillStyle = c; ctx.lineWidth = Math.max(1.5, 1.2 / k);
+  if (st === "march") {
+    for (const o of [-2.9, 1]) { ctx.beginPath(); ctx.moveTo(o - 1.3, -3.2); ctx.lineTo(o + 1.9, 0); ctx.lineTo(o - 1.3, 3.2); ctx.stroke(); }
+  } else if (st === "hold") {
+    ctx.beginPath(); ctx.moveTo(-3.5, -3.8); ctx.lineTo(3.5, -3.8); ctx.lineTo(3.5, .2);
+    ctx.quadraticCurveTo(3.3, 3.3, 0, 4.6); ctx.quadraticCurveTo(-3.3, 3.3, -3.5, .2); ctx.closePath(); ctx.fill();
+  } else if (st === "battle") {
+    for (const q of [1, -1]) {
+      ctx.beginPath(); ctx.moveTo(-3.7 * q, 3.7); ctx.lineTo(3.7 * q, -3.7); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(-3.4 * q, .9); ctx.lineTo(-.9 * q, 3.4); ctx.stroke();
+    }
+  } else {
+    ctx.beginPath(); ctx.moveTo(-2.9, -4.2); ctx.lineTo(-2.9, 4.4); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-2.9, -4.2); ctx.lineTo(4, -2.5); ctx.lineTo(-2.9, -.3); ctx.closePath();
+    ctx.fillStyle = "#ffffff"; ctx.fill(); ctx.lineWidth = Math.max(1.2, 1 / k); ctx.stroke();
+  }
   ctx.restore();
+}
+/** 图标摆在记号的哪个角：四个角里离箭头方向最远的那个；一摞的右上露着两层，不摆那里 */
+function iconAt(x: number, y: number, r: number, d: [number, number] | null, stack: boolean): [number, number] {
+  let best: [number, number] = [-1, -1], bv = Infinity;
+  for (const c of [[-1, -1], [1, -1], [-1, 1], [1, 1]] as [number, number][]) {
+    if (stack && c[0] === 1 && c[1] === -1) continue;
+    const v = d ? c[0] * d[0] + c[1] * d[1] : 0;
+    if (v < bv - 1e-6) { bv = v; best = c; }
+  }
+  return [x + best[0] * (r + iconR(r) * .33), y + best[1] * (r + iconR(r) * .33)];
 }
 
 export interface UnitDrawOpts {
-  handleUnit?: string | null;      // 编辑态选中部队 id → 其阵位条画朝向拖动手柄（调用方已并编辑态门）
-  trails?: boolean;                 // 行军尾迹层
+  handleUnit?: string | null;      // 编辑态选中部队 id → 它的朝向箭头尖外画拖动手柄（调用方已并编辑态门）
   labels?: boolean;                 // 地名标签层（部队名·兵力）
-  sel?: ReadonlySet<string> | null; // 选中与框选的部队 id（泥金光晕、全程尾迹、标签必出）；与摆位、拾取用的是同一个集合
+  sel?: ReadonlySet<string> | null; // 选中与框选的部队 id（泥金光晕、全程路线、标签必出）；与摆位、拾取用的是同一个集合
   legs?: Map<string, Leg[]>;        // 可达性预算（外壳缓存；缺省=不标超速）
   labelField?: LabelField;          // 帧内标签避让场（与地名/标注共用）；缺省=不避让
   detect?: Map<string, SightRes[]>; // 飞行部队被他派看见（外壳算好）：看见的画探测圈
 }
 
-/** 朝向手柄离前缘的屏幕距（px）：够远才不压在条上、够近才还看得出属于这个阵位 */
-const FACE_OUT_PX = 14;
-/** 朝向手柄的屏幕位（绘制与拾取同源）：前缘中点沿「条心→前缘」方向外推。foot＝阵位条四角（前左→前右→后右→后左） */
-export function facingHandlePx(foot: [number, number][]): [number, number] {
-  const fx = (foot[0][0] + foot[1][0]) / 2, fy = (foot[0][1] + foot[1][1]) / 2;
-  const cx = (foot[0][0] + foot[2][0]) / 2, cy = (foot[0][1] + foot[2][1]) / 2;
-  const dx = fx - cx, dy = fy - cy, L = Math.hypot(dx, dy) || 1;
-  return [fx + dx / L * FACE_OUT_PX, fy + dy / L * FACE_OUT_PX];
-}
-
-/** 垫在作战线与地名之下的一趟：没选中部队的短尾、军与组的轮廓、阵位条的条身——字在上，条不挡字 */
-export function drawUnitUnder(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta | undefined, world: World, T: number, lay: UnitLayout, opts: UnitDrawOpts = {}): void {
+/** 垫在作战线与地名之下的一趟：军与组的轮廓、阵位的前沿线——字在上，线不挡字 */
+export function drawUnitUnder(ctx: CanvasRenderingContext2D, _cam: Camera, meta: Meta | undefined, world: World, T: number, lay: UnitLayout, opts: UnitDrawOpts = {}): void {
   const isSel = (u: Unit): boolean => !!opts.sel && opts.sel.has(u.id);
-  if (opts.trails) {
-    const win = trailWindow(world.units);
-    for (const s of [...lay.singles, ...lay.stacks.flatMap(k => k.members)]) if (!isSel(s.u)) drawTail(ctx, cam, boxColor(world, s.u), s.u, T, s.p, win);
-  }
   for (const g of lay.groups) drawHull(ctx, g.hull, boxColor(world, g.members[0].u));
   for (const k of lay.stacks) if (k.hull) drawHull(ctx, k.hull, boxColor(world, k.members[0].u));
-  for (const s of lay.singles) if (s.foot) drawBarBody(ctx, s.foot, boxColor(world, s.u), unitStatusAt(s.u, T), isSel(s.u), !isModern(meta));
+  for (const s of lay.singles) if (s.foot) drawBarBody(ctx, s.foot, boxColor(world, s.u), unitStateAt(s.u, T), isSel(s.u), !isModern(meta));
+}
+
+/** 前沿线沿线切成小段各占一块：斜着的长线整块外接盒占位会吃掉一大片空地 */
+function claimEdge(f: LabelField, a: number[], b: number[]): void {
+  const n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 22));
+  for (let i = 0; i < n; i++) {
+    const x0 = a[0] + (b[0] - a[0]) * i / n, y0 = a[1] + (b[1] - a[1]) * i / n, x1 = a[0] + (b[0] - a[0]) * (i + 1) / n, y1 = a[1] + (b[1] - a[1]) * (i + 1) / n;
+    f.claim({ x: Math.min(x0, x1) - 3, y: Math.min(y0, y1) - 3, w: Math.abs(x1 - x0) + 6, h: Math.abs(y1 - y0) + 6 });
+  }
 }
 
 /** 画部队的记号与标签（单相机；overlay 拷贝循环内、地名之后调）。记号压在地点之上，标签让地名：
-    紧凑的记号（标准框、一摞、行进箭头）先占位，标签随后按兵力大小依次放，放不下不画（选中的必出）。
-    状态写在记号本身与标签的状态词上，在走的带行进箭头，减员的带损耗条。 */
+    记号、朝向箭头与状态图标先占位，标签随后按兵力大小依次放，放不下不画（选中的必出）。
+    状态画在记号的外框、箭头的样式与记号角上的小图标上；旧档的对峙没有图标，写在标签的状态词上。 */
 export function drawUnits(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta | undefined, world: World, T: number, lay: UnitLayout, opts: UnitDrawOpts = {}): void {
   const f = opts.labelField, isSel = (u: Unit): boolean => !!opts.sel && opts.sel.has(u.id);
   const claim = (b: Box): void => { if (f) f.claim({ x: b.x0, y: b.y0, w: b.x1 - b.x0, h: b.y1 - b.y0 }); };
-  const chipOf = (st: string | null | undefined): { t: string; c: string } | null => { const sd = tget(UNIT_STATUS, st); return sd ? { t: sd.名, c: sd.color } : null; };
-  /** 过半成员同一个状态才写 */
-  const majorChip = (ss: UnitSpot[]): { t: string; c: string } | null => {
-    const cnt = new Map<string, number>(); let best: string | null = null, n = 0;
-    for (const s of ss) { const st = unitStatusAt(s.u, T); if (st) cnt.set(st, (cnt.get(st) || 0) + 1); }
-    for (const [k, v] of cnt) if (v > n) { best = k; n = v; }
-    return best && n * 2 >= ss.length ? chipOf(best) : null;
+  /** 标签上的状态词：只给没有图标的旧状态 */
+  const chipOf = (st: string | null | undefined): { t: string; c: string } | null => { const sd = tget(UNIT_STATUS, st); return sd && sd.old ? { t: sd.名, c: sd.color } : null; };
+  const icon = (x: number, y: number, r: number, d: [number, number] | null, st: string | null, stack: boolean): void => {
+    if (!iconOf(st)) return;
+    const [ix, iy] = iconAt(x, y, r, d, stack), R = iconR(r);
+    drawStateIcon(ctx, ix, iy, st!, R); claim({ x0: ix - R, y0: iy - R, x1: ix + R, y1: iy + R });
   };
   const halo = (u: Unit, x: number, y: number, foot: [number, number][] | null): void => {
     const seen = opts.detect ? detectedBy(opts.detect.get(u.id)) : [];
     if (seen.length) drawDetectHalo(ctx, x, y, foot, observerColor(world, T, seen.find(r => r.ring === "radar") || seen[0]), seen.some(r => r.ring === "radar"));
   };
   const sumOf = (ss: UnitSpot[]): string => { const t = fmtStrength(ss.reduce((a, s) => a + strOf(s.u, T), 0)); return t ? ` ${t}` : ""; };
-  const labels: UnitLabel[] = [], bars: BarGlyph[] = [];
-  /** 一支单画的部队：记号、损耗条、行进箭头、探测圈，连同它的标签请求 */
+  const labels: UnitLabel[] = [];
+  /** 一支单画的部队：记号、朝向箭头、状态图标、探测圈，连同它的标签请求 */
   const one = (s: UnitSpot, lifted: boolean): void => {
-    const u = s.u, selMe = isSel(u), st = unitStatusAt(u, T), col = boxColor(world, u), bx = spotBox(s), cx = (bx.x0 + bx.x1) / 2, cy = (bx.y0 + bx.y1) / 2;
-    if (opts.trails && selMe && !lifted) drawTrail(ctx, cam, col, u, T, s.p, opts.legs && opts.legs.get(u.id));
-    if (s.foot) {
-      const foot = s.foot;
-      bars.push({ foot, glyph: at => drawBarGlyph(ctx, foot, u, col, at) });
-      if (u.id === opts.handleUnit) drawFacingHandle(ctx, foot, col);
-    } else { drawUnitSymbol(ctx, s.x, s.y, col, u, selMe, st); claim(bx); }
-    const loss = unitLoss(u, T), d = moveDir(cam, u, T);
-    if (loss != null) drawLossBar(ctx, s, loss);
-    if (d) drawMoveArrow(ctx, cx, cy, s.foot ? footExt(s.foot, cx, cy, d) : boxExt(13, 8.5, d), d, col, st, f);
-    halo(u, s.x, s.y, s.foot);
-    const inG = lay.grouped.has(u.id), str = fmtStrength(unitStrengthAt(u, T));
-    labels.push({ text: shortName(u) + (str && !inG ? ` ${str}` : ""), chip: chipOf(st), col, pri: isCmd(u) ? 4e8 : strOf(u, T) || 4000, box: bx, foot: s.foot, force: selMe });
+    const u = s.u, selMe = isSel(u), st = unitStateAt(u, T), col = boxColor(world, u), [mx, my] = markAt(s), r = s.r;
+    if (selMe && !lifted) drawTrail(ctx, cam, col, u, T, s.p, opts.legs && opts.legs.get(u.id));
+    if (s.foot && f) claimEdge(f, s.foot[0], s.foot[1]);
+    const handle = u.id === opts.handleUnit, a = spotArrow(cam, meta, s, T, handle);
+    if (a) drawFaceArrow(ctx, a, col, st, f, handle);
+    drawMark(ctx, mx, my, r, { shape: unitShape(u), col, fill: unitFillAt(u, T), k: moraleK(u, T), st, sel: selMe, cmd: isCmd(u) });
+    claim(spotBox(s));
+    icon(mx, my, r, a ? a.d : null, st, false);
+    halo(u, mx, my, s.foot);
+    const inG = lay.grouped.has(u.id), cur = strOf(u, T), full = fullOf(u);
+    const str = selMe && cur > 0 && full > 0 && cur < full * .98 ? `${fmtStrength(cur)} / ${fmtStrength(full)}` : fmtStrength(unitStrengthAt(u, T));
+    labels.push({ text: shortName(u) + (str && (!inG || selMe) ? ` ${str}` : ""), chip: chipOf(st), col, pri: isCmd(u) ? 4e8 : cur || 4000, box: spotBox(s), force: selMe });
   };
-  if (opts.trails) for (const s of lay.lifted) drawTrail(ctx, cam, boxColor(world, s.u), s.u, T, s.p, opts.legs && opts.legs.get(s.u.id));
+  for (const s of lay.lifted) drawTrail(ctx, cam, boxColor(world, s.u), s.u, T, s.p, opts.legs && opts.legs.get(s.u.id));
   for (const s of lay.singles) one(s, false);
   for (const k of lay.stacks) {
-    const col = boxColor(world, k.members[0].u), body = k.members.filter(s => !isCmd(s.u)), bx = stackBox(k);
-    drawStack(ctx, k, col, T); claim(bx);
-    const d = moveDir(cam, body[0].u, T);
-    if (d) drawMoveArrow(ctx, k.x, k.y, boxExt(STACK_W / 2 + 6, STACK_H / 2 + 6, d), d, col, unitStatusAt(body[0].u, T), f);
+    const lead = leadOf(k), col = boxColor(world, lead.u), body = k.members.filter(s => !isCmd(s.u)), bx = stackBox(k), st = stackState(body, T);
+    /* 一摞的箭头取兵力最大那支的，只在它在走或设过朝向时画：静止的一摞按上一段方向画，会被读成整摞在动 */
+    const la = unitLegAt(lead.u, T) || isFinite(+((lead.u.track || [])[lead.p.i] || {}).facing!) ? spotArrow(cam, meta, { ...lead, x: k.x, y: k.y, foot: null, r: k.r, sl: undefined }, T) : null;
+    if (la) drawFaceArrow(ctx, la, col, st, f);
+    drawStack(ctx, k, col, T, st); claim(bx);
+    icon(k.x, k.y, k.r, la ? la.d : null, st, true);
     const seen = k.members.find(s => opts.detect && detectedBy(opts.detect.get(s.u.id)).length);
     if (seen) halo(seen.u, k.x, k.y, [[bx.x0, bx.y0], [bx.x1, bx.y0], [bx.x1, bx.y1], [bx.x0, bx.y1]]);
-    labels.push({ text: (k.org || `${shortName(body[0].u)} 等 ${body.length} 支`) + sumOf(k.members), chip: majorChip(body), col, pri: 5e8 + k.members.reduce((a, s) => a + strOf(s.u, T), 0), bold: !!k.org, far: true, box: bx });
+    labels.push({ text: (k.org || `${shortName(body[0].u)} 等 ${body.length} 支`) + sumOf(k.members), chip: chipOf(st), col, pri: 5e8 + k.members.reduce((a, s) => a + strOf(s.u, T), 0), bold: !!k.org, far: true, box: bx });
   }
   for (const s of lay.lifted) one(s, true);
-  if (!opts.labels) { for (const b of bars) b.glyph(); return; }
+  if (!opts.labels) return;
   for (const g of lay.groups) labels.push({ text: g.org + sumOf(g.members), chip: null, col: boxColor(world, g.members[0].u), pri: 1e9, box: footBox(g.hull), bold: true, far: true });
-  placeUnitLabels(ctx, f, labels, bars);
+  placeUnitLabels(ctx, f, labels);
 }
 
 /** 观察者（部队或地点）的派系色：探测圈用看见它的那一方的颜色 */
@@ -378,19 +444,6 @@ function ringPx(cam: Camera, meta: Meta | undefined, lon: number, lat: number, k
   const rx = Math.abs(project(cam, lon + km * dLat / cosn, lat)[0] - cx);
   const ry = Math.abs(cy - project(cam, lon, lat + km * dLat)[1]);
   return [cx, cy, rx, ry];
-}
-
-/** 朝向拖动手柄（编辑态·选中部队）：前缘外一枚小圆 + 一段短柄——**圆区别于半径手柄的方块**，
-    图上一眼看得出哪个是转向、哪个是调半径 */
-function drawFacingHandle(ctx: CanvasRenderingContext2D, foot: [number, number][], col: string): void {
-  const [hx, hy] = facingHandlePx(foot);
-  const fx = (foot[0][0] + foot[1][0]) / 2, fy = (foot[0][1] + foot[1][1]) / 2;
-  ctx.save();
-  ctx.strokeStyle = col; ctx.lineWidth = 1.6; ctx.lineCap = "round";
-  ctx.beginPath(); ctx.moveTo(fx, fy); ctx.lineTo(hx, hy); ctx.stroke();
-  ctx.beginPath(); ctx.arc(hx, hy, 4, 0, 7);
-  ctx.fillStyle = "#fbf7ea"; ctx.fill(); ctx.stroke();
-  ctx.restore();
 }
 
 /** 圈半径拖动手柄（编辑态·选中对象）：火力圈=右侧小方块、视野圈=左侧 */
@@ -596,17 +649,19 @@ export function drawRanges(ctx: CanvasRenderingContext2D, cam: Camera, meta: Met
 
 export interface RingHit { owner: "unit" | "node"; id: string; ring: "vision" | "range" | number; lon: number; lat: number }
 
-/** 朝向手柄拾取（编辑态·选中部队）：命中返回旋转中心＝部队当日位置。自带世界拷贝循环（同 pickUnit）；
-    走 unitSpots ＝与绘制同源（点你看得见的那一枚）。命中半径与圈手柄同为 7px。 */
+/** 朝向箭头尖的手柄拾取（编辑态·选中部队）：命中返回旋转中心＝部队当日位置，连同记号中心与箭头的长短基准（拖动改长短按它折算）。
+    自带世界拷贝循环；摆位走 layoutUnits 且传同一个选中集合＝与绘制同源（记号沿前沿线挪开过的也点得准）。命中半径与圈手柄同为 7px。 */
 export function pickFacingHandle(cam: Camera, meta: Meta | undefined, world: World, T: number,
-  x: number, y: number, unitId: string | null): { id: string; lon: number; lat: number } | null {
+  x: number, y: number, unitId: string | null, sel?: ReadonlySet<string> | null): ({ id: string; lon: number; lat: number } & FaceArrow) | null {
   if (!unitId) return null;
   for (const shift of visibleWorldCopies(cam, meta)) {
-    const c2: Camera = { ...cam, lonShift: shift };
-    for (const s of unitSpots(c2, meta, world, T)) {
-      if (s.u.id !== unitId || !s.foot) continue;
-      const [hx, hy] = facingHandlePx(s.foot);
-      if (Math.hypot(x - hx, y - hy) <= 7) return { id: s.u.id, lon: s.p.lon, lat: s.p.lat };
+    const c2: Camera = { ...cam, lonShift: shift }, lay = layoutUnits(c2, meta, world, T, sel);
+    for (const s of [...lay.singles, ...lay.lifted]) {
+      if (s.u.id !== unitId) continue;
+      const a = spotArrow(c2, meta, s, T, true);
+      if (!a) continue;
+      const [hx, hy] = facingHandlePx(a);
+      if (Math.hypot(x - hx, y - hy) <= 7) return { id: s.u.id, lon: s.p.lon, lat: s.p.lat, ...a };
     }
   }
   return null;

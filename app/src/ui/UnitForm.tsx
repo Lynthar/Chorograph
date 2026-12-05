@@ -1,6 +1,6 @@
-/* 部队编辑表单（UI 1:1 还原 v0.14 renderUnitInfo 编辑区/uf_save）：名称/所属/兵种/移动方式/兵力/速度/
-   士气/火力/视野/阵形/说明一次提交；删除带确认。兵种决定符号与默认速度、默认移动方式；速度留空=兵种默认。
-   兵力＝数值字段，存档统一记人数，输入端给单位（人/千/万）免数零。
+/* 部队编辑表单（UI 1:1 还原 v0.14 renderUnitInfo 编辑区/uf_save）：名称/所属/记号（形状 · 颜色）/兵种/移动方式/兵力与满编/速度/
+   士气/火力/视野/阵形/说明一次提交；删除带确认。兵种决定默认速度、默认移动方式与射程视野缺省；速度留空=兵种默认。
+   兵力＝数值字段，存档统一记人数，输入端给单位（人/千/万）免数零；满编与兵力共用这个单位。
    **移动方式**（旧称军种，数据键仍是 u.arm）只对编制上真有陆运/水运/空运之分的兵种（后勤/运输/侦察/
    特殊/指挥）出这一行——骑兵肯定陆行、舰船肯定水行，给个选项只是噪音（判据 core 的 armOptional）。
    ⚠ **战略图**（2026-07-31 起可放基础部队）只出 名称/归属/兵种/移动方式/兵力/速度/说明：士气与火力/
@@ -8,11 +8,11 @@
    applyUnitForm 才不会把手编档里的这些键当成「清空」删掉。
    字段带持久小标签（.frow>label，对齐设计；填值后仍有标识）。 */
 import { useRef, useState } from "preact/hooks";
-import { ALL_KINDS, ARC_DEG, ARM_NAME, MODERN_KINDS, RADAR_M, RADAR_TGT_M, UNIT_KINDS, armOptional } from "../core/constants.ts";
-import { DEPTH_RATIO, isModern, unitArm, unitEyeM, unitFireDirect, unitFireKm, unitFootKm, unitOrg } from "../core/units.ts";
+import { ALL_KINDS, ARC_DEG, ARM_NAME, MARK_SHAPES, MODERN_KINDS, RADAR_M, RADAR_TGT_M, UNIT_KINDS, armOptional } from "../core/constants.ts";
+import { DEPTH_RATIO, isModern, unitArm, unitEyeM, unitFireDirect, unitFireKm, unitFootKm, unitOrg, unitShape } from "../core/units.ts";
 import { applyUnitForm } from "../app/editops.ts";
 import { deleteUnitAt, inspEditSig, isTacSig, modeSig, mutateWorld, showToast, warnNumInput, worldSig } from "../app/state.ts";
-import type { Arm, Unit } from "../core/types.ts";
+import type { Arm, MarkShape, Unit } from "../core/types.ts";
 import { tget } from "../core/util.ts";
 
 export function UnitForm({ u }: { u: Unit }) {
@@ -28,6 +28,11 @@ export function UnitForm({ u }: { u: Unit }) {
   /* 直射/曲射同为受控：射角那一格只在曲射时出现，靠 DOM 查不到「刚出现的那一帧」（同 arm 之规） */
   const [fireMode, setFireMode] = useState<"arc" | "direct">(unitFireDirect(u) ? "direct" : "arc");
   const fw = modern ? "防区" : "阵形";   // 现代图的正面·纵深叫防区（防御地段，不是战列），数据键不变
+  /* 颜色受控：空＝跟所属派系（拾色框里显示派系色，点「用派系色」回到空）；所属派系也受控，拾色框才跟着换派系变 */
+  const [col, setCol] = useState<string>(typeof u.color === "string" ? u.color : "");
+  const [fac, setFac] = useState<string>(() => world.factions.some(x => x.id === u.faction) ? u.faction! : "");   // 指向已删派系的同「无所属」（下拉里也只能这么显示）
+  const facCol = world.factions.find(x => x.id === fac)?.color || "#a03030";
+  const names = world.meta.markNames || {};
   /* 兵种下拉按时代给清单（古代表被平价基线锁着，现代另立一张）；查表仍走合表。
      当前兵种不在本代清单里时**必须另立一项**——否则「打开表单什么都不改就保存」会把它静默换成清单第一项。 */
   const kindList = modern ? MODERN_KINDS : UNIT_KINDS;
@@ -47,6 +52,8 @@ export function UnitForm({ u }: { u: Unit }) {
   const sRaw = typeof u.strength === "number" && isFinite(u.strength) && u.strength > 0 ? u.strength : 0;
   const sMul = sRaw >= 10000 ? 10000 : 1;
   const sVal = sRaw ? String(+(sRaw / sMul).toFixed(4)) : "";
+  const fRaw = typeof u.full === "number" && isFinite(u.full) && u.full > 0 ? u.full : 0;
+  const fVal = fRaw ? String(+(fRaw / sMul).toFixed(4)) : "";
 
   /* 数值字段的静默变形回执：空删语义会把打错的原值抹掉而毫无声响——只报不改，同 parseWhenInput 之规 */
   const warnNum = (id: string, 名: string, tail: string, allowZero = false) =>
@@ -56,6 +63,7 @@ export function UnitForm({ u }: { u: Unit }) {
     /* 每个数值字段都要有回执——原先只覆盖兵力与速度，其余打错即静默删键而 toast 照说「已保存修改」，
        正是本项目自订「数值字段静默变形要报回执」针对的失败模式。⚠ 士气 0＝崩溃是有意义的值，故放行 0。 */
     warnNum("uf_str", "兵力", "该项已清空");
+    warnNum("uf_full", "满编", "已回落兵力");
     warnNum("uf_speed", "速度", "已回落兵种默认");
     warnNum("uf_morale", "士气", "该项已清空", true);
     warnNum("uf_range", "火力半径", "该项已清空");
@@ -72,8 +80,9 @@ export function UnitForm({ u }: { u: Unit }) {
       const target = (w.units || []).find(x => x.id === u.id);
       if (!target) return;
       applyUnitForm(target, {
-        名称: val("uf_name"), faction: val("uf_fac"), kind, arm: armOn ? arm : "",
-        strength: val("uf_str"), strengthUnit: val("uf_strunit"), speed: val("uf_speed"), morale: valOpt("uf_morale"),
+        名称: val("uf_name"), faction: fac, kind, arm: armOn ? arm : "",
+        strength: val("uf_str"), strengthUnit: val("uf_strunit"), full: val("uf_full"), shape: val("uf_shape"), color: col,
+        speed: val("uf_speed"), morale: valOpt("uf_morale"),
         range: valOpt("uf_range"), fire: valOpt("uf_fire"), arcDeg: valOpt("uf_arc"), vision: valOpt("uf_vision"), eyeM: valOpt("uf_eye"),
         radar: valOpt("uf_radar"), radarM: valOpt("uf_radarm"), radarTgtM: valOpt("uf_radartgt"), altM: valOpt("uf_alt"), note: val("uf_note"),
         frontKm: valOpt("uf_front"), depthKm: valOpt("uf_depth"), org: val("uf_org")
@@ -89,16 +98,25 @@ export function UnitForm({ u }: { u: Unit }) {
       <div class="frow"><label for="uf_name">名称</label>
         <input class="fld" id="uf_name" defaultValue={u.名称 || ""} placeholder="部队名称" /></div>
       <div class="frow"><label for="uf_fac">所属派系</label>
-        <select class="fld" id="uf_fac">
-          <option value="" selected={!u.faction}>（无所属）</option>
-          {world.factions.map(x => <option key={x.id} value={x.id} selected={u.faction === x.id}>{x.名称 || x.id}</option>)}
+        <select class="fld" id="uf_fac" value={fac} onChange={e => setFac((e.currentTarget as HTMLSelectElement).value)}>
+          <option value="">（无所属）</option>
+          {world.factions.map(x => <option key={x.id} value={x.id}>{x.名称 || x.id}</option>)}
         </select></div>
+      <div class="frow"><label>记号 · 形状与颜色（形状代表什么在设置里约定）</label>
+        <div class="fx2">
+          <select class="fld" id="uf_shape" aria-label="记号形状" title="图上记号的形状：方块 / 圆 / 三角，各代表什么由你约定（设置里填了的进出图图例）">
+            {(Object.keys(MARK_SHAPES) as MarkShape[]).map(k => <option key={k} value={k} selected={unitShape(u) === k}>{MARK_SHAPES[k]}{names[k] ? `（${names[k]}）` : ""}</option>)}
+          </select>
+          <input class="fld" id="uf_color" type="color" aria-label="记号颜色" value={col || facCol} style={{ flex: "0 0 3em", padding: "1px" }}
+            title="这支部队自己的颜色：记号、箭头与标签都用它；不设＝所属派系色" onInput={e => setCol((e.currentTarget as HTMLInputElement).value)} />
+          <button type="button" class="bt ghost" disabled={!col} title="回到所属派系的颜色" onClick={() => setCol("")}>用派系色</button>
+        </div></div>
       <div class="frow"><label for="uf_org">上级（留空＝没有）</label>
         <input class="fld" id="uf_org" defaultValue={unitOrg(u)} placeholder="如 第 I 军" list="uf_orgs"
           title="上级编制：同一派系里上级相同的部队，图上挨着时并成一个军级记号或圈成一组，只出一个标签" />
         <datalist id="uf_orgs">{orgs.map(o => <option key={o} value={o} />)}</datalist></div>
-      <div class="frow"><label for="uf_kind">兵种（定符号 · 默认速度 · 默认移动方式）</label>
-        <select class="fld" id="uf_kind" title="兵种：决定图上符号、默认速度、默认移动方式与有无火力投射"
+      <div class="frow"><label for="uf_kind">兵种（定默认速度 · 默认移动方式 · 有无火力）</label>
+        <select class="fld" id="uf_kind" title="兵种：决定默认速度、默认移动方式、有无火力投射与观察高度缺省；图上的记号形状另在上面一栏选"
           onChange={e => {
             const nk = (e.currentTarget as HTMLSelectElement).value;
             setKind(nk);
@@ -116,10 +134,12 @@ export function UnitForm({ u }: { u: Unit }) {
             {(Object.keys(ARM_NAME) as Arm[]).map(a => <option key={a} value={a}>{ARM_NAME[a]}</option>)}
           </select></div>
       )}
-      <div class="frow"><label>兵力（数值 · 存档统一记人数）</label>
+      <div class="frow"><label>兵力 · 满编（数值 · 存档统一记人数；满编留空＝取兵力）</label>
         <div class="fx2">
           <input class="fld" id="uf_str" aria-label="兵力" type="number" min={0} step="any" defaultValue={sVal} placeholder="如 45"
-            title="只收数值：图上标签与列表按人数自动折算显示（≥1 万记作「45万」）" />
+            title="只收数值：图上标签与列表按人数自动折算显示（≥1 万记作「45万」）。这是基线，动向里逐航点可改" />
+          <input class="fld" id="uf_full" aria-label="满编" type="number" min={0} step="any" defaultValue={fVal} placeholder="满编"
+            title="满编：图上的记号按「当前兵力 ÷ 满编」自下往上填色，打掉多少留白多少；留空＝取左边的兵力" />
           <select class="fld" id="uf_strunit" aria-label="兵力 · 输入单位" title="输入单位：仅为免数零，存档一律折成人数">
             <option value="1" selected={sMul === 1}>人</option>
             <option value="1000">千</option>
@@ -184,12 +204,12 @@ export function UnitForm({ u }: { u: Unit }) {
               placeholder={`目标 缺省 ${RADAR_TGT_M} m`}
               title={`假定目标离地面的高度（米）：低空 ${RADAR_TGT_M}、中空数千；目标越高，地平线越远。留空＝${RADAR_TGT_M} m`} />
           </div></div>}
-        <div class="frow"><label>{fw}正面 · 纵深 km（留空＝标准兵棋框；纵深留空＝正面÷{DEPTH_RATIO}）</label>
+        <div class="frow"><label>{fw}正面 · 纵深 km（留空＝只有记号；纵深留空＝正面÷{DEPTH_RATIO}）</label>
           <div class="fx2">
             <input class="fld" id="uf_front" aria-label={`${fw}正面 km`} type="number" min={0} step={0.1}
               defaultValue={typeof u.frontKm === "number" && u.frontKm > 0 ? String(u.frontKm) : ""}
               placeholder="正面 如 2"
-              title={`${fw}正面宽 km：放大到正面够宽时，兵棋框改画按比例的${modern ? "防区框" : "阵位条"}（朝向取航点 facing，缺省=行进方向）；视线眼位可在其长边一半内挑最高处`} />
+              title={`${fw}正面宽 km：放大到正面够宽时另画按比例的${modern ? "防区轮廓" : "前沿线"}，记号贴在线后（朝向取航点 facing，缺省=行进方向）；视线眼位可在其长边一半内挑最高处`} />
             <input class="fld" id="uf_depth" aria-label={`${fw}纵深 km`} type="number" min={0} step={0.1}
               defaultValue={typeof u.depthKm === "number" && u.depthKm > 0 ? String(u.depthKm) : ""}
               placeholder={foot ? `纵深 缺省 ${+foot.depth.toFixed(2)}` : "纵深"}
@@ -204,7 +224,7 @@ export function UnitForm({ u }: { u: Unit }) {
         <button class="bt danger-ghost tr" onClick={del}>删除此部队</button>
       </div>
       <div class="hint">{tac
-        ? <>把时间轴拖到某日再<b>拖动部队</b>=记录该日位置（同日重拖=改写）；点航点日期=时间轴跳到该日；行军里程按当日地形/道路以该兵种寻路计算。「军」工具下选中部队，<b>拖动圈上小方块</b>可直接调火力（圈右）/视野（圈左）半径；航点行的状态（交战/对峙/溃退）自该航点起生效。</>
+        ? <>把时间轴拖到某日再<b>拖动部队</b>=记录该日位置（同日重拖=改写）；点航点日期=时间轴跳到该日；行军里程按当日地形/道路以该兵种寻路计算。「军」工具下选中部队，<b>拖动圈上小方块</b>可直接调火力（圈右）/视野（圈左）半径；航点行的状态（行进/防御/交战/溃退）、朝向与箭头长短粗细自该航点起生效；选中部队后拖<b>箭头尖</b>可转向、拉长缩短。</>
         : <>把时间轴拨到某年再<b>拖动部队</b>=记录该年位置（同年重拖=改写），多个年份即构成军团的逐年推进；点航点年份=时间轴跳到该年。战场尺度的账目（士气/火力/视野/阵形）只在战术图上出现。</>}</div>
     </div>
   );

@@ -23,8 +23,8 @@ import { fmtStrength, nodeEyeM, parseStrength, rangeDirect, setUnitPoint, unitAl
 import { astar, computeRoute } from "../src/core/route.ts";
 import { drawEdges, RIVER_FAR_KM, RIVER_FAR_PX, RIVER_HEAD_PX, RIVER_MIN_PX, riverFloorPx, riverHeads, riverNear, riverShape, riverTaper, riverWpx, wallTeeth } from "../src/render/edges.ts";
 import { RIVER_WATER_PX, riverGeom, riverSet, riverThr } from "../src/render/rivers.ts";
-import { facingHandlePx, pickFacingHandle } from "../src/render/units.ts";
-import { unitSpots } from "../src/render/unitlayout.ts";
+import { facingHandlePx, pickFacingHandle, spotArrow } from "../src/render/units.ts";
+import { layoutUnits, unitSpots } from "../src/render/unitlayout.ts";
 import { changedBox, coastInk, planTile, sameGeom, shoreAt, tileCovers, unionBB, wrapCopies } from "../src/render/terrainCPU.ts";
 import { drawFactions, type LoopBudget } from "../src/render/factions.ts";
 import { blankWorld, clampWorldBBox, countsOf, normalizeWorld, sampleWorld, SAMPLE_WORLDS, WORLD_KM_PER_DEG, WORLD_RADIUS_KM } from "../src/core/world.ts";
@@ -1200,27 +1200,31 @@ describe("战场表达（柱B）：微地物/工事线/主帅", () => {
     assert.deepStrictEqual(EDGE_STYLE.wall, { color: "#55504a", w: 2.8, 名: "工事" });
     assert.deepStrictEqual(UNIT_KINDS.cmd, { 名: "指挥", glyph: "帅", v: 60, arm: "land" });
   });
-  it("朝向手柄：落在前缘外沿朝向方向，绘制与拾取同源，7px 内命中、外围不中，无阵位条不出手柄", () => {
+  it("朝向手柄：在箭头尖外沿朝向方向，绘制与拾取同源，7px 内命中、外围不中；有没有前沿线都有，未选中不拾取", () => {
     const cam: Camera = { lon0: 0, lat0: 0, degPerPx: 0.0001, w: 800, h: 600, flat: true };
     const meta = { worldModel: "flat", kmPerDeg: 111.19, mapKind: "tactical" } as Meta;
     const w = { meta, factions: [], nodes: [], edges: [], decor: [],
       units: [{ id: "a", 名称: "阵", kind: "linf", frontKm: 2, depthKm: 0.4, track: [{ t: 0, lon: 0, lat: 0, facing: 0 }] },
               { id: "b", 名称: "点", kind: "linf", track: [{ t: 0, lon: 0.02, lat: 0, facing: 0 }] }] } as unknown as World;
+    const handleOf = (ww: World, id: string): [number, number] => {
+      const lay = layoutUnits(cam, meta, ww, 0, null), s2 = [...lay.singles, ...lay.lifted].find(q => q.u.id === id)!;
+      return facingHandlePx(spotArrow(cam, meta, s2, 0, true)!);
+    };
     const spot = unitSpots(cam, meta, w, 0).find(s2 => s2.u.id === "a")!;
-    assert.ok(spot.foot, "2km 正面在此缩放下该出阵位条");
-    const [hx, hy] = facingHandlePx(spot.foot!);
-    const [cx, cy] = [(spot.foot![0][0] + spot.foot![2][0]) / 2, (spot.foot![0][1] + spot.foot![2][1]) / 2];
-    assert.ok(hy < cy, "朝向 0°＝正北，手柄在阵心之上");
-    assert.ok(Math.abs(hx - cx) < 0.5, "正北时手柄与阵心同一竖线");
+    assert.ok(spot.foot, "2km 正面在此缩放下该出前沿线");
+    const [hx, hy] = handleOf(w, "a");
+    assert.ok(hy < spot.y, "朝向 0°＝正北，手柄在部队位置之上");
+    assert.ok(Math.abs(hx - spot.x) < 0.5, "正北时手柄与部队位置同一竖线");
     assert.ok(pickFacingHandle(cam, meta, w, 0, hx, hy, "a"), "手柄中心命中");
     assert.ok(pickFacingHandle(cam, meta, w, 0, hx + 6, hy, "a"), "7px 内命中");
     assert.strictEqual(pickFacingHandle(cam, meta, w, 0, hx + 12, hy, "a"), null, "7px 外不中");
-    assert.strictEqual(pickFacingHandle(cam, meta, w, 0, hx, hy, "b"), null, "无阵位条的部队没有朝向手柄");
+    const [bx, by] = handleOf(w, "b");
+    assert.ok(pickFacingHandle(cam, meta, w, 0, bx, by, "b"), "没有前沿线的部队也有朝向手柄（在它的箭头尖外）");
+    assert.strictEqual(pickFacingHandle(cam, meta, w, 0, hx, hy, "b"), null, "别人的手柄位置不算");
     assert.strictEqual(pickFacingHandle(cam, meta, w, 0, hx, hy, null), null, "未选中＝不拾取");
     const east = { ...w, units: [{ ...(w.units![0] as object), track: [{ t: 0, lon: 0, lat: 0, facing: 90 }] }] } as unknown as World;
-    const es = unitSpots(cam, meta, east, 0)[0];
-    const [ex, ey] = facingHandlePx(es.foot!);
-    assert.ok(ex > cx && Math.abs(ey - cy) < 0.5, "朝向 90°＝正东，手柄转到阵心右侧");
+    const [ex, ey] = handleOf(east, "a");
+    assert.ok(ex > spot.x && Math.abs(ey - spot.y) < 0.5, "朝向 90°＝正东，手柄转到部队位置右侧");
   });
   it("现代兵种另立一表：与古代表键不相交、合表按 id 解析、符号互不相同、附表的键都在合表里", () => {
     assert.strictEqual(Object.keys(MODERN_KINDS).length, 30, "陆军九 + 空军五 + 海军十六");
@@ -1760,8 +1764,8 @@ describe("拾取图层门（绘制与拾取同源，防隐形可选）", () => {
   });
   it("layerOn：tacOnly 层在非战术图上一律不画（层面板没有它们的行＝用户关不掉）", () => {
     const tacM = { mapKind: "tactical" } as const, strM = {};
-    /* ⚠ units 2026-07-31 起**不再** tacOnly（战略图可摆基础部队）；战场尺度的三层仍是战术图专属 */
-    for (const id of ["trails", "ranges", "vision"]) {
+    /* ⚠ units 2026-07-31 起**不再** tacOnly（战略图可摆基础部队）；战场尺度的圈仍是战术图专属 */
+    for (const id of ["ranges", "vision", "radar"]) {
       assert.strictEqual(layerOn({}, strM, id), false, `${id} 在战略图上不该画`);
       assert.strictEqual(layerOn({}, tacM, id), true, `${id} 在战术图上缺省开`);
       assert.strictEqual(layerOn({ [id]: false }, tacM, id), false, "战术图上开关照旧生效");
@@ -1770,7 +1774,7 @@ describe("拾取图层门（绘制与拾取同源，防隐形可选）", () => {
       assert.strictEqual(layerOn({}, strM, id), true);
       assert.strictEqual(layerOn({ [id]: false }, strM, id), false);
     }
-    assert.strictEqual(layerOn(undefined, undefined, "trails"), false, "无 meta＝非战术图");
+    assert.strictEqual(layerOn(undefined, undefined, "ranges"), false, "无 meta＝非战术图");
     assert.strictEqual(layerOn(undefined, undefined, "units"), true, "部队层不再是战术图专属");
   });
   /* 渲染选项唯一装配点（帧循环 / 出图 / 缩略图三处共用）：底图样式只翻 flat 一位，其余项不因样式而变——
@@ -2433,24 +2437,34 @@ describe("出图图例条目 legendItems", () => {
             { id: "n2", type: "city", lon: 2, lat: 2, certainty: "legend", since: 200 }],
     edges: [{ from: "n1", to: "n2", type: "road", certainty: "legend" },
             { from: "n1", to: "n2", type: "wall", certainty: "inferred" }],
-    units: [{ id: "u1", kind: "linf", track: [{ t: 0, lon: 1, lat: 1, st: "battle" }] },
-            { id: "u2", kind: "lcav", track: [{ t: 300, lon: 2, lat: 2 }] }],
+    units: [{ id: "u1", kind: "linf", shape: "ci", track: [{ t: 0, lon: 1, lat: 1, st: "battle" }] },
+            { id: "u2", kind: "lcav", shape: "tri", track: [{ t: 300, lon: 2, lat: 2 }] },
+            { id: "u3", kind: "lcav", track: [{ t: 400, lon: 2, lat: 2, st: "standoff" }] }],
     decor: [], terrainOverrides: []
   } as unknown as Parameters<typeof legendItems>[0];
+  const named = { ...W, meta: { ...W.meta, markNames: { ci: "步兵", tri: "骑兵", sq: "辎重" } } } as typeof W;
 
   it("当刻不在场的不列（派系时段、未入场的部队、当刻无该状态）", () => {
-    const at0 = legendItems(W, 0);
+    const at0 = legendItems(named, 0);
     assert.deepStrictEqual(at0.facs.map(f => f.id), ["f1"], "f2 的时段还没开始");
-    assert.deepStrictEqual(at0.kinds, ["linf"], "u2 在 t=300 才入场");
+    assert.deepStrictEqual(at0.shapes, [{ shape: "ci", name: "步兵" }], "u2 在 t=300 才入场；没有在场的方块，辎重不列");
     assert.deepStrictEqual(at0.stats, ["battle"]);
-    const at300 = legendItems(W, 300);
+    assert.strictEqual(at0.units, true);
+    const at300 = legendItems(named, 300);
     assert.deepStrictEqual(at300.facs.map(f => f.id), ["f1", "f2"]);
-    assert.deepStrictEqual(at300.kinds.sort(), ["lcav", "linf"]);
+    assert.deepStrictEqual(at300.shapes.map(s => s.shape), ["ci", "tri"], "按方块、圆、三角的次序");
+    assert.deepStrictEqual(legendItems(named, 400).stats, ["battle"], "旧档的对峙没有图标，不进图例");
   });
 
-  it("关掉的层不列：部队层关＝兵种与状态行一并消失（原先关了层仍照列）", () => {
-    const off = legendItems(W, 0, { units: false });
-    assert.deepStrictEqual([off.kinds, off.stats], [[], []]);
+  it("形状只列约定了含义的：设置里没填就不知道该写什么", () => {
+    assert.deepStrictEqual(legendItems(W, 300).shapes, []);
+    const half = { ...W, meta: { ...W.meta, markNames: { tri: "骑兵" } } } as typeof W;
+    assert.deepStrictEqual(legendItems(half, 300).shapes, [{ shape: "tri", name: "骑兵" }]);
+  });
+
+  it("关掉的层不列：部队层关＝形状、读法与状态行一并消失（原先关了层仍照列）", () => {
+    const off = legendItems(named, 0, { units: false });
+    assert.deepStrictEqual([off.shapes, off.stats, off.units], [[], [], false]);
     assert.deepStrictEqual(off.facs.map(f => f.id), ["f1"], "派系还由地点/涂域撑着，不该跟着消失");
   });
 
@@ -2468,7 +2482,7 @@ describe("出图图例条目 legendItems", () => {
 
   it("战术专属层在战略图上不算「出现」（同 layerOn 的 tacOnly 门）", () => {
     const strat = { ...W, meta: {} } as typeof W;
-    assert.deepStrictEqual(legendItems(strat, 0).kinds, ["linf"], "units 不是 tacOnly，战略图照列");
+    assert.strictEqual(legendItems(strat, 0).units, true, "units 不是 tacOnly，战略图照列");
   });
 });
 

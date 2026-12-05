@@ -379,8 +379,8 @@ function opChevrons(ctx: CanvasRenderingContext2D, pts: [number, number][], w: n
 /** 攻势线的纸色衬边：够宽够实，深色的线压在深底上也读得出是画上去的箭头、不是路 */
 const OP_EDGE = "rgba(251,247,234,.92)";
 
-/* 作战线（战役事件点的 ops[]）：事件当年显示——攻势=纸色衬边、沿线方向标、末端实心箭头，防线=行进方向左侧齿线
-   （reverse 翻面）；线色=所属派系（缺省红）。折线经 projectSeq 投影（跨 ±180° 不横穿全屏）。 */
+/* 作战线（战役事件点的 ops[] 与战术图上独立的 world.ops）：攻势=纸色衬边、沿线方向标、末端实心箭头，防线=行进方向左侧齿线
+   （reverse 翻面），轨迹=细虚线（不带箭头、齿与方向标）；线色=所属派系（缺省红）。折线经 projectSeq 投影（跨 ±180° 不横穿全屏）。 */
 /** 画一条作战线（叠加层与画线预览共用；ctx 已按 dpr 缩放、CSS 像素坐标系）。
     selected=true 在主描边下垫一圈泥金光晕表示选中。
     field：troop·label 注记经它互相避让并占位（落点见 opLabelPos）；预览调用不传。 */
@@ -388,9 +388,26 @@ export function drawOp(ctx: CanvasRenderingContext2D, cam: Camera, op: Op, world
   const pts = projectSeq(cam, op.pts);
   if (pts.length < 2) return;
   const col = (op.side && world.factions.find(f => f.id === op.side)?.color) || "#b0202a";
-  const w = op.w || 3;
-  ctx.lineJoin = "round"; ctx.lineCap = "round";
+  const trail = op.kind === "trail";
+  const w = trail ? Math.min(op.w || TRAIL_W, TRAIL_W_MAX) : op.w || 3;
+  ctx.lineJoin = "round"; ctx.lineCap = trail ? "butt" : "round";
   const trace = () => { ctx.beginPath(); pts.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.stroke(); };
+  if (trail) {   // 轨迹：一律细虚线，垫一道纸色边
+    if (selected) { ctx.strokeStyle = "rgba(202,164,90,.5)"; ctx.lineWidth = w + 9; trace(); }
+    ctx.strokeStyle = "rgba(251,247,234,.8)"; ctx.lineWidth = w + 2; trace();
+    ctx.setLineDash([5, 3.5]); ctx.strokeStyle = col; ctx.lineWidth = w; trace(); ctx.setLineDash([]);
+  } else drawOpBody(ctx, pts, op, col, w, selected, trace);
+  const txt = [op.troop, op.label].filter(Boolean).join("·");
+  if (txt) {
+    ctx.font = "11px KaiTi,楷体,serif"; ctx.lineWidth = 3; ctx.strokeStyle = "rgba(255,255,255,.88)";
+    const [tx, ty] = opLabelPos(pts, ctx.measureText(txt).width, field);
+    ctx.strokeText(txt, tx, ty); ctx.fillStyle = col; ctx.fillText(txt, tx, ty);
+  }
+}
+/** 轨迹的缺省粗细与上限（px）：它是细虚线，粗了就成了路 */
+export const TRAIL_W = 1.5, TRAIL_W_MAX = 2.2;
+/** 攻势线与防线的线身（衬边、主线、箭头或齿） */
+function drawOpBody(ctx: CanvasRenderingContext2D, pts: [number, number][], op: Op, col: string, w: number, selected: boolean, trace: () => void): void {
   if (op.dash) ctx.setLineDash([Math.max(7, w * 2.2), Math.max(5, w * 1.8)]);   // 虚线（佯动/隐蔽/撤退）；箭头与防线齿保持实画
   if (selected) { ctx.strokeStyle = "rgba(202,164,90,.5)"; ctx.lineWidth = w + 9; trace(); }   // 泥金光晕
   const attack = op.kind === "attack";
@@ -425,15 +442,17 @@ export function drawOp(ctx: CanvasRenderingContext2D, cam: Camera, op: Op, world
       acc += seg;
     }
   }
-  const txt = [op.troop, op.label].filter(Boolean).join("·");
-  if (txt) {
-    ctx.font = "11px KaiTi,楷体,serif"; ctx.lineWidth = 3; ctx.strokeStyle = "rgba(255,255,255,.88)";
-    const [tx, ty] = opLabelPos(pts, ctx.measureText(txt).width, field);
-    ctx.strokeText(txt, tx, ty); ctx.fillStyle = col; ctx.fillText(txt, tx, ty);
-  }
 }
+/** 画全部作战线：事件点上的按 opVisibleAt（选中事件＝回看它的全部线、淡一档），独立的线按自己的时段（缺省一直显示） */
 export function drawOps(ctx: CanvasRenderingContext2D, cam: Camera, world: World, yearNow: number,
-  selId?: string | null, opSel?: { evId: string; i: number } | null, field?: LabelField | null) {
+  selId?: string | null, opSel?: { evId: string | null; i: number } | null, field?: LabelField | null) {
+  (world.ops || []).forEach((op, i) => {
+    const on = activeAt(op, yearNow), selMe = !!opSel && opSel.evId == null && opSel.i === i;
+    if (!on && !selMe) return;                   // 选中的＝不在时段里也画（列表里点了要看得见）
+    ctx.save(); ctx.globalAlpha = on ? 0.95 : 0.8;
+    drawOp(ctx, cam, op, world, selMe, field);
+    ctx.restore();
+  });
   for (const ev of world.nodes) {
     if (ev.type !== "event" || !ev.ops) continue;
     const selEv = ev.id === selId;

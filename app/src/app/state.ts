@@ -11,7 +11,7 @@ import { calOf, monthsOf, parseWhenForm, ymdOverflow, type CalendarSpec } from "
 import { yearRangeOf } from "../core/time.ts";
 import { normalizeWorld, type SampleKind } from "../core/world.ts";
 import { createHistory, terrKey } from "./history.ts";
-import { removeDecor, removeEdgeAt, removeFaction, removeNode, removeUnit } from "./editops.ts";
+import { opsOf, removeDecor, removeEdgeAt, removeFaction, removeNode, removeUnit } from "./editops.ts";
 import { loadTemplates, type CalTemplate } from "../data/calstore.ts";
 import type { Climate } from "../core/types.ts";
 import type { GeoMapping, GeoScan } from "../core/geojson.ts";
@@ -27,9 +27,9 @@ import type { TerrainStyle } from "../render/renderer.ts";
 import type { Arm, Decor, Edge, Faction, Meta, Op, TerrainId, TerrainOverride, Unit, World, WorldNode } from "../core/types.ts";
 import { tget } from "../core/util.ts";
 
-/** 新壳已实现的图层子集（未实现的不出现在面板上）。trails/ranges/vision 为战术图专属（tacOnly）；
+/** 新壳已实现的图层子集（未实现的不出现在面板上）。ranges/vision/radar 为战术图专属（tacOnly）；
     units 两种图都画（2026-07-31 起战略图可摆基础部队） */
-export const IMPL_LAYERS = ["terrain", "contour", "spots", "decor", "graticule", "politics", "range", "road", "river", "trade", "wall", "nodes", "labels", "notes", "events", "arrows", "units", "trails", "ranges", "vision", "radar"];
+export const IMPL_LAYERS = ["terrain", "contour", "spots", "decor", "graticule", "politics", "range", "road", "river", "trade", "wall", "nodes", "labels", "notes", "events", "arrows", "units", "ranges", "vision", "radar"];
 
 export const worldSig = signal<World | null>(null);
 export const yearSig = signal(3107);
@@ -664,9 +664,9 @@ export const decorEraseRadiusPx = (): number => 6 + 5 * decorEraseSig.value;
 export const routePtsSig = signal<RoutePoint[]>([]);
 export const routeResSig = signal<ComputedRoute | null>(null);
 export const routeBusySig = signal(false);
-/* —— 作战线（战役事件点 ops[]）：绘制态 + 选中态 —— */
-export const opDrawSig = signal<{ evId: string; kind: Op["kind"] } | null>(null);   // 画线态：地图上按住拖一笔成线
-export const opSelSig = signal<{ evId: string; i: number } | null>(null);           // 选中的作战线（悬浮框编辑）
+/* —— 作战线（战役事件点 ops[] 与战术图上独立的 world.ops；evId＝null 指后者）：绘制态 + 选中态 —— */
+export const opDrawSig = signal<{ evId: string | null; kind: Op["kind"] } | null>(null);   // 画线态：地图上按住拖一笔成线
+export const opSelSig = signal<{ evId: string | null; i: number } | null>(null);           // 选中的作战线（悬浮框编辑）
 
 /** 切换模式：清空分析拾取点与连线起点（外壳据 modeSig 切换点击语义与光标） */
 export function setMode(m: ShellMode): void {
@@ -684,20 +684,20 @@ export function setMode(m: ShellMode): void {
    选中一条线时同时把其事件设为选中（selSig），线在非当年也随之可见（overlay 的 selId）；
    一次选中期间的多次改动合并为一步撤销（opDirty），与拖动同为 pushHistoryOnce + mutateWorldLive。 */
 let opDirty = false;
-/** 进入画线态（检查器「画攻势线/防线」按钮触发）：清掉当前选中 */
-export function startOpDraw(evId: string, kind: Op["kind"]): void {
+/** 进入画线态（事件点表单「画攻势线 / 画防线」与「军」面板「画防线 / 画轨迹」触发）：清掉当前选中 */
+export function startOpDraw(evId: string | null, kind: Op["kind"]): void {
   clearOpSel();
   opDrawSig.value = { evId, kind };
 }
 export function cancelOpDraw(): void {
   if (opDrawSig.peek()) opDrawSig.value = null;
 }
-/** 选中一条作战线：开悬浮框，事件保持选中（线跨年可见） */
-export function selectOp(evId: string, i: number): void {
+/** 选中一条作战线：开悬浮框，挂在事件点上的连事件一起选中（线跨年可见） */
+export function selectOp(evId: string | null, i: number): void {
   batch(() => {
     opDrawSig.value = null;
     opSelSig.value = { evId, i };
-    selSig.value = { kind: "node", id: evId };
+    if (evId != null) selSig.value = { kind: "node", id: evId };
   });
   opDirty = false;
 }
@@ -711,8 +711,7 @@ export function opEdit(fn: (op: Op) => void): void {
   if (!sel || !worldSig.peek()) return;
   if (!opDirty) { pushHistoryOnce(); opDirty = true; }
   mutateWorldLive(w => {
-    const ev = w.nodes.find(n => n.id === sel.evId);
-    const op = ev && ev.ops && ev.ops[sel.i];
+    const op = (opsOf(w, sel.evId) || [])[sel.i];
     if (op) fn(op);
   });
 }

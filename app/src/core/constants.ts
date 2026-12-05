@@ -1,7 +1,7 @@
 /* 领域常量（自 v0.14 index.html 原样迁移；黄金基准测试与旧实现深度比对——
    改这里的任何数值都是行为变更，须先想清楚旧存档兼容）。 */
 import { tget } from "./util.ts";
-import type { Arm, Climate, Ecotype, Landform, TerrainId } from "./types.ts";
+import type { Arm, Climate, Ecotype, Landform, MarkShape, TerrainId } from "./types.ts";
 
 /** 水陆判据：高程低于所在格水面 − WATER_EPS 即水（视线判定与侵蚀的陆地下限读它；着色器与 CPU 瓦片写的是字面 0.02，要改一起改） */
 export const WATER_EPS = 0.02;
@@ -72,9 +72,8 @@ export const LAYERS: LayerDef[] = [
   { id: "events", 名: "军事·战役(事件点)", on: true },
   { id: "arrows", 名: "军事·作战线(攻势/防线)", on: true },
   /* 部队层不设 tacOnly（2026-07-31）：战略图也可摆基础部队（名称/归属/兵种/兵力/速度＋逐年位置）——
-     军团的多年推进属战略语汇。尾迹/火力/视野仍是战术图专属＝战场尺度的账目。 */
+     军团的多年推进属战略语汇。火力/视野仍是战术图专属＝战场尺度的账目。行军尾迹层已撤（轨迹改成手画的线，归作战线层） */
   { id: "units", 名: "军事·部队(兵棋)", on: true },
-  { id: "trails", 名: "军事·行军尾迹", on: true, tacOnly: true },
   { id: "ranges", 名: "军事·火力射程", on: true, tacOnly: true },
   /* 视野（v0.15 新增，平价白名单）：部队侦察/瞭望半径点线圈 */
   { id: "vision", 名: "军事·视野范围", on: true, tacOnly: true },
@@ -83,11 +82,11 @@ export const LAYERS: LayerDef[] = [
 ];
 export const PRESETS: Record<string, Record<string, 1>> = {
   "政治": { terrain: 1, politics: 1, range: 1, road: 1, nodes: 1, labels: 1, notes: 1 },
-  "军事": { terrain: 1, politics: 1, range: 1, road: 1, river: 1, wall: 1, nodes: 1, labels: 1, notes: 1, events: 1, arrows: 1, units: 1, trails: 1, ranges: 1, vision: 1, radar: 1 },
+  "军事": { terrain: 1, politics: 1, range: 1, road: 1, river: 1, wall: 1, nodes: 1, labels: 1, notes: 1, events: 1, arrows: 1, units: 1, ranges: 1, vision: 1, radar: 1 },
   "经济": { terrain: 1, road: 1, river: 1, trade: 1, range: 1, nodes: 1, labels: 1, notes: 1 },
   "地理": { terrain: 1, contour: 1, spots: 1, decor: 1, graticule: 1, river: 1, range: 1, nodes: 1, labels: 1, notes: 1 },
-  "战术": { terrain: 1, contour: 1, spots: 1, decor: 1, road: 1, river: 1, wall: 1, range: 1, nodes: 1, labels: 1, notes: 1, events: 1, arrows: 1, units: 1, trails: 1, ranges: 1, vision: 1, radar: 1 },   // contour: 战场地文=棱线/凹路,等高线即战术图的骨架（2026-07 特化 P0 白名单）；wall=柱B 同批白名单
-  "全部": { terrain: 1, contour: 1, spots: 1, decor: 1, graticule: 1, politics: 1, range: 1, road: 1, river: 1, trade: 1, wall: 1, nodes: 1, labels: 1, notes: 1, events: 1, arrows: 1, units: 1, trails: 1, ranges: 1, vision: 1 }
+  "战术": { terrain: 1, contour: 1, spots: 1, decor: 1, road: 1, river: 1, wall: 1, range: 1, nodes: 1, labels: 1, notes: 1, events: 1, arrows: 1, units: 1, ranges: 1, vision: 1, radar: 1 },   // contour: 战场地文=棱线/凹路,等高线即战术图的骨架（2026-07 特化 P0 白名单）；wall=柱B 同批白名单
+  "全部": { terrain: 1, contour: 1, spots: 1, decor: 1, graticule: 1, politics: 1, range: 1, road: 1, river: 1, trade: 1, wall: 1, nodes: 1, labels: 1, notes: 1, events: 1, arrows: 1, units: 1, ranges: 1, vision: 1 }
 };
 
 /* 地点类型（11 类）→ 记号。rank 控制随缩放显隐：0=永远可见…4=贴近才见 */
@@ -230,13 +229,21 @@ export const SPEEDS: Record<Arm, { 名: string; v: number }[]> = {
   air: [{ 名: "飞舟", v: 200 }]
 };
 
-/* 部队状态（v0.15 新增）：航点可带 st——自该航点起生效到下一航点；缺省=行军/常态。
-   交战/对峙解决「双方部队挨在一起不知道在干什么」；旧版打开忽略此键，零迁移。 */
-export const UNIT_STATUS: Record<string, { 名: string; color: string }> = {
+/* 部队状态：航点可带 st——自该航点起生效到下一航点；没设而正在走的读作行进（core/units.unitStateAt）。
+   old＝旧档里的值：照读、标签上写词，状态下拉只在当前就是它时列出（数据不改写） */
+export const UNIT_STATUS: Record<string, { 名: string; color: string; old?: true }> = {
+  march:    { 名: "行进", color: "#2f6f8f" },
+  hold:     { 名: "防御", color: "#4d6b2f" },
   battle:   { 名: "交战", color: "#c0392b" },
-  standoff: { 名: "对峙", color: "#a8741a" },
-  rout:     { 名: "溃退", color: "#556270" }
+  rout:     { 名: "溃退", color: "#556270" },
+  standoff: { 名: "对峙", color: "#a8741a", old: true }
 };
+/** 部队记号的形状名（含义由用户在设置里约定，存 meta.markNames） */
+export const MARK_SHAPES: Record<MarkShape, string> = { sq: "方块", ci: "圆", tri: "三角" };
+/** 手动的记号大小（直径 px）可取的范围 */
+export const MARK_PX: readonly [number, number] = [8, 24];
+/** 朝向箭头的长短与粗细（倍数）可取的范围：清洗、表单、拖动同钳 */
+export const ARR_L: readonly [number, number] = [0.5, 3], ARR_W: readonly [number, number] = [1, 3];
 
 /* 兵棋部队兵种预设（符号/默认速度/默认移动方式）。
    2026-07-30 整表换代为通用十三类，2026-07-31 加「运输」＝十四类。表的次序即表单下拉次序：

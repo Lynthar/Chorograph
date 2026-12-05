@@ -3,10 +3,10 @@
    「编辑」随时开表单（inspEditSig；编辑模式恒开＝旧语义保留），表单替换卡片视图；
    数据语义与 v0.14 卡一致（对齐旧 renderInfo 系列），航点动向沿旧行内编辑（战役复原工作流）。 */
 import { useRef } from "preact/hooks";
-import { ARM_NAME, CERTAINTY, DECOR, EDGE_STYLE, EVENT_TYPES, NODE_STYLE, UNIT_STATUS } from "../core/constants.ts";
+import { ARM_NAME, ARR_L, ARR_W, CERTAINTY, DECOR, EDGE_STYLE, EVENT_TYPES, NODE_STYLE, UNIT_STATUS } from "../core/constants.ts";
 import { edgeLenKm, polylineKm } from "../core/geometry.ts";
 import { calOf, fmtT, fmtWhen, fmtWhenRange } from "../core/calendar.ts";
-import { fmtStrength, isModern, arcDegOf, nodeEyeM, nodeVisionKm, rangeDirect, unitAltAt, unitArm, unitEyeM, type TrackKey, unitFacingAt, unitFireDirect, unitFireKm, unitFootKm, unitInheritedAt, unitKind, unitMoraleAt, unitPos, radarKmOf, radarMOf, radarTgtMOf, unitSpeedAt, unitStatusAt, unitStrengthAt, unitOrg } from "../core/units.ts";
+import { fmtStrength, isModern, arcDegOf, nodeEyeM, nodeVisionKm, rangeDirect, unitAltAt, unitArm, unitEyeM, type TrackKey, unitFacingAt, unitFireDirect, unitFireKm, unitFootKm, unitInheritedAt, unitKind, unitMoraleAt, unitPos, radarKmOf, radarMOf, radarTgtMOf, unitSpeedAt, unitStateAt, unitStrengthAt, unitOrg } from "../core/units.ts";
 import { activeAt, ownerAt, paintLayersAt } from "../core/time.ts";
 import { fmtKm, tget } from "../core/util.ts";
 import type { Decor, Edge, Faction, Unit, World, WorldNode } from "../core/types.ts";
@@ -15,7 +15,7 @@ import type { SightRes } from "../worker/routeProto.ts";
 import { clearOpSel, readOnlySig, deleteDecorAt, deleteEdgeIdx, deleteFactionAt, deleteNodeAt, deleteUnitAt, inspEditSig, isTacSig, modeSig, mutateWorld, routePtsSig, routeResSig, selectOp, selDecor, selEdge, selFaction, selMulti, selMultiDecor, selNode, selSig, selUnit, setMode, showToast, noteFormWarn, tacReqSig, unitLegsSig, visMaskSig, detectSig, visFailSig, worldSig, yearSig } from "../app/state.ts";
 import { inFrame, mapFrame } from "../core/frame.ts";
 import { geoLon, mapLon } from "../core/geo.ts";
-import { deleteUnitWaypoint, removeDecor, removeNode, removeUnit, setUnitWaypointAt, shownLon, setUnitWaypointFacing, setUnitWaypointNum, setUnitWaypointStatus } from "../app/editops.ts";
+import { deleteUnitWaypoint, removeDecor, removeNode, removeUnit, setUnitWaypointAt, shownLon, setUnitWaypointArrow, setUnitWaypointFacing, setUnitWaypointNum, setUnitWaypointStatus } from "../app/editops.ts";
 import { NodeForm, TacErodeSelect, readTacErode } from "./NodeForm.tsx";
 import { EdgeForm } from "./EdgeForm.tsx";
 import { FactionForm } from "./FactionForm.tsx";
@@ -285,7 +285,6 @@ function TrackList({ u, editable }: { u: Unit; editable: boolean }) {
   const cal = calOf((world.meta || {}).calendar);
   const legs = unitLegsSig.value.get(u.id) || [];
   const track = u.track || [];
-  const foot = unitFootKm(u);
   const inh = (i: number, key: TrackKey) => unitInheritedAt(u, i, key);
   const air = unitArm(u) === "air";
   /* 战场尺度的逐航点控件（坐标微调/状态/朝向/逐航点存量）只在战术图出——战略图的部队是基础摆件，
@@ -316,23 +315,25 @@ function TrackList({ u, editable }: { u: Unit; editable: boolean }) {
                 onChange={e => { const v = parseFloat((e.currentTarget as HTMLInputElement).value); if (isFinite(v)) setPt(q.lon, v); }} />
             </> : <> · {shownLon(world.meta, q.lon)}°, {q.lat}°</>}
             {full ? <>{" "}
-              <select class="fld" title="自该航点起的状态（到下一航点为止）" key={i + ":st" + (q.st || "")}
+              <select class="fld" title="自该航点起的状态（到下一航点为止）；自动＝在走就算行进" key={i + ":st" + (q.st || "")}
                 style={{ width: "4.4em", display: "inline-block", padding: "1px 2px", margin: 0 }}
                 onChange={e => { const v = (e.currentTarget as HTMLSelectElement).value; mutateWorld(w => { setUnitWaypointStatus(w, u.id, i, v); }); }}>
-                <option value="" selected={!q.st}>常态</option>
-                {Object.entries(UNIT_STATUS).map(([k, d]) => <option key={k} value={k} selected={q.st === k}>{d.名}</option>)}
+                <option value="" selected={!q.st}>自动</option>
+                {/* 旧档的状态（对峙）只在当前就是它时列出：不列＝什么都不改就换掉的那一行会被存成别的 */}
+                {Object.entries(UNIT_STATUS).filter(([k, d]) => !d.old || q.st === k).map(([k, d]) => <option key={k} value={k} selected={q.st === k}>{d.名}{d.old ? "（旧）" : ""}</option>)}
+                {q.st && !tget(UNIT_STATUS, q.st) && <option value={q.st} selected>{q.st}（未知）</option>}
               </select>
             </> : (() => { const sd = tget(UNIT_STATUS, q.st);
               return sd ? <> <span class="tg" style={{ background: sd.color, padding: "1px 6px" }}>{sd.名}</span></> : null; })()}
-            {/* 朝向（柱B）：只在有足印时露面——无阵位条时填了也看不出来 */}
-            {foot && (full
+            {/* 朝向：图上的朝向箭头照它画（留空＝行进方向） */}
+            {full
               ? <>{" "}
                 <input class="fld" type="number" min={0} max={359} step={1} title="朝向°（0=正北顺时针；留空＝行进方向）" key={i + ":fc" + (q.facing ?? "")}
                   style={{ width: "3.8em", display: "inline-block", padding: "1px 3px", margin: 0 }}
                   placeholder="向°" defaultValue={q.facing != null ? String(q.facing) : ""}
                   onChange={e => { const v = (e.currentTarget as HTMLInputElement).value; mutateWorld(w => { setUnitWaypointFacing(w, u.id, i, v); }); }} />
               </>
-              : (q.facing != null ? <> · 朝向 {+(+q.facing).toFixed(0)}°</> : null))}
+              : (q.facing != null ? <> · 朝向 {+(+q.facing).toFixed(0)}°</> : null)}
             {L && <span class="sub" style={L.ok ? undefined : { color: "var(--q-zhu)" }}> {Math.round(L.km)}km{L.route ? "" : "(直线)"}/{fmtDur(L.days, cal.hpd)}·需{fmtDur(L.need, cal.hpd)}{L.ok ? "" : " ⚠"}</span>}
             {editable && <button type="button" class="link" style={{ color: "var(--q-zhu)" }} title="删此航点" onClick={() => { mutateWorld(w => { deleteUnitWaypoint(w, u.id, i); }); }}> ✕</button>}
             {/* 逐航点存量：兵力/速度/士气自该航点起生效。⚠ 留空＝「没变」而非回默认，故占位符显示的是
@@ -353,6 +354,16 @@ function TrackList({ u, editable }: { u: Unit; editable: boolean }) {
                       if (el.validity?.badInput) noteFormWarn(`${名}不是数值　该航点已回到沿用`);
                       mutateWorld(w => { setUnitWaypointNum(w, u.id, i, key, v); });
                     }} />
+                </span>
+              ))}
+              {/* 朝向箭头的长短与粗细（倍数）：同朝向，只管这一段，留空＝1 倍 */}
+              {([["arrL", "箭头长", ARR_L], ["arrW", "粗", ARR_W]] as const).map(([key, 名, [lo, hi]]) => (
+                <span key={key} style={{ marginRight: "6px", whiteSpace: "nowrap" }}>{名}{" "}
+                  <input class="fld" type="number" min={lo} max={hi} step={0.1} title={`朝向箭头的${名 === "粗" ? "粗细" : "长短"}（倍数 ${lo}–${hi}）：只管这一段；留空＝1 倍。图上拖箭头尖也能改长短`}
+                    key={i + ":" + key + (q[key] ?? "")}
+                    style={{ width: "3.6em", display: "inline-block", padding: "1px 3px", margin: 0 }}
+                    placeholder="1" defaultValue={q[key] != null ? String(q[key]) : ""}
+                    onChange={e => { const v = (e.currentTarget as HTMLInputElement).value; mutateWorld(w => { setUnitWaypointArrow(w, u.id, i, key, v); }); }} />
                 </span>
               ))}
             </div>}
@@ -384,7 +395,7 @@ function UnitCard({ u, world }: { u: Unit; world: World }) {
       <div class="tags">
         {f && <span class="tg" style={{ background: f.color || "#888" }}>{f.名称 || f.id}</span>}
         <span class="tg" style={{ background: "var(--tg-kind)" }}>{k ? `${k.glyph} ${k.名}` : (u.kind || "部队")}</span>
-        {(() => { const st = p ? unitStatusAt(u, T) : null; const sd = tget(UNIT_STATUS, st) || null;
+        {(() => { const st = p ? unitStateAt(u, T) : null; const sd = tget(UNIT_STATUS, st) || null;
           return sd ? <span class="tg" style={{ background: sd.color }}>{sd.名}</span> : null; })()}
       </div>
       <div class="kv2">
@@ -407,7 +418,7 @@ function UnitCard({ u, world }: { u: Unit; world: World }) {
           </>;
         })()}
         {(() => { const ft = unitFootKm(u); return ft
-          ? <><b>{isModern(world.meta) ? "防区" : "阵形"}</b><span class="num">正面 {+ft.front.toFixed(2)} × 纵深 {+ft.depth.toFixed(2)} km · 朝向 {Math.round(unitFacingAt(world.meta, u, T))}°</span></>
+          ? <><b>{isModern(world.meta) ? "防区" : "阵形"}</b><span class="num">正面 {+ft.front.toFixed(2)} × 纵深 {+ft.depth.toFixed(2)} km{(() => { const f = unitFacingAt(world.meta, u, T); return f != null ? ` · 朝向 ${Math.round(f)}°` : ""; })()}</span></>
           : null; })()}
       </div>
       {bad.length > 0 && <div class="err">⚠ {bad.length} 段行程超出速度上限——拉长间隔天数、绕开险地或调整速度（超速段在图上标红）</div>}

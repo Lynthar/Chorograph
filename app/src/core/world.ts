@@ -1,11 +1,11 @@
 /* 世界数据的规范化与构造（自 v0.14 index.html 原样迁移，黄金基准平价锁定）。
    normalizeWorld 是"单点迁移"哲学的载体：外部导入/旧存档缺什么补什么、旧字段就地升级，
    改这里的任何分支都是行为变更——旧档打开后的内容会跟着变，先想兼容。 */
-import { ALL_KINDS, LEGACY_KIND, LEGACY_TYPE, EVENT_TYPES, MZ_MAX, UNIT_KINDS } from "./constants.ts";
+import { ALL_KINDS, ARR_L, ARR_W, LEGACY_KIND, LEGACY_TYPE, EVENT_TYPES, MARK_PX, MARK_SHAPES, MZ_MAX, UNIT_KINDS } from "./constants.ts";
 import { autoGridN, gridGeom } from "./grid.ts";
 import { gen2Params, gen2Rivers, isGen2, type GenRiver } from "./gen2.ts";
 import { parseStrength } from "./units.ts";
-import { tget } from "./util.ts";
+import { HEX6, tget } from "./util.ts";
 import { DEFAULT_BBOX, type BBox, type CalendarCfg, type Climate, type Edge, type GenStyle, type Meta, type TerrainMode, type World, type WorldModel } from "./types.ts";
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- 入参是任意外部 JSON，宽松索引即语义 */
@@ -81,6 +81,14 @@ export function normalizeWorld(w: unknown): World {
     }
     if (!u.arm) u.arm = (tget(ALL_KINDS, u.kind) || {}).arm || "land";
     if (u.org != null) { const o = typeof u.org === "string" ? u.org.trim() : ""; if (o) u.org = o; else delete u.org; }   // 上级只收非空文本
+    /* 记号三键缺省不落盘：方块是缺省形状、满编只收正数、颜色只收 #rrggbb；认不得的删键＝按缺省画 */
+    if (u.shape != null && u.shape !== "ci" && u.shape !== "tri") delete u.shape;
+    if (u.full != null) { const v = parseStrength(u.full); if (v != null) u.full = v; else delete u.full; }
+    if (u.color != null && !(typeof u.color === "string" && HEX6.test(u.color))) delete u.color;
+    for (const q of u.track) for (const [k, r] of [["arrL", ARR_L], ["arrW", ARR_W]] as const) if (q[k] != null) {
+      const v = +q[k];
+      if (v > 0 && isFinite(v)) q[k] = Math.min(r[1], Math.max(r[0], v)); else delete q[k];
+    }
     /* 兵力归一为「人」数值（2026-07-30）：旧的自由文本多是史料注记（「号称二十万（实数无定论）」
        「中军·大将旗」），换成数值字段不能把它们凭空丢掉——挪进「说明」保住内容再删键。 */
     const sv = parseStrength(u.strength);
@@ -100,18 +108,32 @@ export function normalizeWorld(w: unknown): World {
       return L;
     });
   });
+  /** 作战线折线净化（同 edges.pts；渲染/拾取对 null 成员会崩）：op 无 from/to 可回退，有效点不足 2 剔整条 */
+  const okOp = (op: any): boolean => {
+    if (!isRec(op) || !Array.isArray(op.pts)) return false;
+    op.pts = op.pts.filter((q: any) => Array.isArray(q) && isFinite(+q[0]) && isFinite(+q[1])).map((q: any) => [+q[0], +q[1]]);
+    return op.pts.length >= 2;
+  };
   o.nodes.forEach((n: any) => {
     dropIfNotArray(n, ["owners", "ops", "ranges"]);
     if (Array.isArray(n.ranges)) n.ranges = n.ranges.filter(isRec);   // 含 null 的防御圈会让 drawRanges 读 null.km 抛
     const lt = tget(LEGACY_TYPE, n.type); if (lt) n.type = lt;                  // 旧地点类型自动升级
     if (n.type === "event" && !tget(EVENT_TYPES, n.evtype)) n.evtype = "battle";   // v0.11：旧事件点默认=战役
     if (Array.isArray(n.owners)) n.owners = n.owners.filter(isRec);
-    if (Array.isArray(n.ops)) n.ops = n.ops.filter((op: any) => {   // 作战线折线净化（同 edges.pts；渲染/拾取对 null 成员会崩）
-      if (!isRec(op) || !Array.isArray(op.pts)) return false;
-      op.pts = op.pts.filter((q: any) => Array.isArray(q) && isFinite(+q[0]) && isFinite(+q[1])).map((q: any) => [+q[0], +q[1]]);
-      return op.pts.length >= 2;   // op 无 from/to 可回退，有效点不足 2 剔整条
-    });
+    if (Array.isArray(n.ops)) n.ops = n.ops.filter(okOp);
   });
+  // 独立的线（战术图）同「缺键不落盘」：非数组或剔完为空删键
+  if (o.ops != null) {
+    if (Array.isArray(o.ops)) o.ops = o.ops.filter(okOp);
+    if (!Array.isArray(o.ops) || !o.ops.length) delete o.ops;
+  }
+  // 记号大小只收 MARK_PX 内的整数；形状含义只收三种形状的非空文本——认不得的删，都删光就删键
+  if (o.meta.markPx != null) { const v = Math.round(+o.meta.markPx); if (isFinite(v)) o.meta.markPx = Math.min(MARK_PX[1], Math.max(MARK_PX[0], v)); else delete o.meta.markPx; }
+  if (o.meta.markNames != null) {
+    const src = isRec(o.meta.markNames) ? o.meta.markNames : {}, keep: Record<string, string> = {};
+    for (const k of Object.keys(MARK_SHAPES)) { const v = typeof src[k] === "string" ? src[k].trim() : ""; if (v) keep[k] = v; }
+    if (Object.keys(keep).length) o.meta.markNames = keep; else delete o.meta.markNames;
+  }
   /* 旧档里带 branch 的生成河（河口分汊线）生成器已不再产，载入即丢：只读分享不重抽河，留着会画在海上 */
   o.edges = o.edges.filter((e: any) => !(isRec(e) && e.gen === true && e.branch === true));
   o.edges.forEach((e: any) => {   // 自由画河道折线 pts 净化（同 ops.pts 防御）：剔非法坐标、不足 2 点删键；旧 from/to 边无 pts 零影响

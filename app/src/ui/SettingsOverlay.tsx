@@ -16,8 +16,8 @@ import { GEN2_SEED_MAX, isGen2, LAND_RANGE, landFrac, type Gen2Style } from "../
 
 import { calOf, parseYearForm } from "../core/calendar.ts";
 import { DEFAULT_BBOX } from "../core/types.ts";
-import type { CalendarCfg, Climate, GenStyle, Meta, TerrainMode, TplKind, WorldModel } from "../core/types.ts";
-import { CLIMATE, CLIMATE_ORDER, PERIOD_NAME } from "../core/constants.ts";
+import type { CalendarCfg, Climate, GenStyle, MarkShape, Meta, TerrainMode, TplKind, WorldModel } from "../core/types.ts";
+import { CLIMATE, CLIMATE_ORDER, MARK_PX, MARK_SHAPES, PERIOD_NAME } from "../core/constants.ts";
 import { SNOW_M, exagFor, exagSetOf } from "../render/material.ts";
 import { tget } from "../core/util.ts";
 import { gridGeom, gridStepDeg } from "../core/grid.ts";
@@ -47,6 +47,30 @@ function PeriodRow({ modern }: { modern: boolean }) {
       <label><input type="radio" name="sw_period" value="modern" defaultChecked={modern} /> {PERIOD_NAME.modern}</label>
       <span class="sub" title="现代：部队表单多出雷达（探测半径 / 天线高度 / 目标高度），层面板多「雷达覆盖」；改回古代只收起这些行，已填的数据不丢">现代多出雷达；随时可改</span>
     </div>
+  );
+}
+
+/** 部队记号（既有图可改）：大小自动 / 手动（手动出一个滑杆，定值、不随缩放）与三种形状各代表什么。
+    模块级组件（手动与否要受控，滑杆才跟着出没）；值在 apply 里按 id 读 */
+function MarkRows({ m }: { m: Meta }) {
+  const [hand, setHand] = useState(m.markPx != null);
+  const [px, setPx] = useState(m.markPx ?? 16);
+  const names = m.markNames || {};
+  return (
+    <>
+      <div class="setrow" role="group" aria-labelledby="sw_mark_lab"><label id="sw_mark_lab">记号大小</label>
+        <label><input type="radio" name="sw_mark" value="auto" defaultChecked={!hand} onChange={() => setHand(false)} /> 自动</label>
+        <label><input type="radio" name="sw_mark" value="hand" defaultChecked={hand} onChange={() => setHand(true)} /> 手动</label>
+        {hand && <><input type="range" id="sw_markpx" aria-label="记号大小（像素）" min={MARK_PX[0]} max={MARK_PX[1]} step={1} value={px}
+          onInput={e => setPx(+(e.currentTarget as HTMLInputElement).value)} /><span class="sub">{px} 像素</span></>}
+        <span class="sub" title="自动：放大到底 12 像素，缩远了往小里收、最小 9 像素，只为缩远了还看得见。手动：这张图固定用滑杆的大小，不随缩放变；只读分享与出图也按它">{hand ? "定值，不随缩放" : "放大到底 12 像素，缩远渐小到 9"}</span>
+      </div>
+      <div class="setrow"><label>形状代表什么</label>
+        {(Object.keys(MARK_SHAPES) as MarkShape[]).map(k => <input key={k} type="text" id={"sw_mn_" + k} aria-label={`${MARK_SHAPES[k]}代表什么`} style={{ width: "6em" }}
+          placeholder={MARK_SHAPES[k]} defaultValue={names[k] || ""} title={`${MARK_SHAPES[k]}代表什么（如 步兵）：部队表单的形状下拉跟着写；填了的进出图的图例`} />)}
+        <span class="sub">填了的进出图图例</span>
+      </div>
+    </>
   );
 }
 
@@ -350,6 +374,14 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
       if (cmEl) { const v = parseFloat(cmEl.value); if (v > 0) mm.contourM = v; else delete mm.contourM; }   // 最细等高距（缺键=10；只动观感）
       const perEl = periodEl();
       if (perEl) { if (perEl.value === "modern") mm.period = "modern"; else delete mm.period; }   // 时代（缺键=古代；改回古代只收起表单行，数据不动）
+      const mkEl = box.current!.querySelector<HTMLInputElement>("[name=sw_mark]:checked");
+      if (mkEl) {   // 记号大小（缺键＝自动）与形状含义（空的不落盘）
+        const v = Math.round(+(box.current!.querySelector<HTMLInputElement>("#sw_markpx")?.value ?? NaN));
+        if (mkEl.value === "hand" && isFinite(v)) mm.markPx = Math.min(MARK_PX[1], Math.max(MARK_PX[0], v)); else delete mm.markPx;
+        const mn: Partial<Record<MarkShape, string>> = {};
+        for (const k of Object.keys(MARK_SHAPES) as MarkShape[]) { const t = box.current!.querySelector<HTMLInputElement>("#sw_mn_" + k)?.value.trim(); if (t) mn[k] = t; }
+        if (Object.keys(mn).length) mm.markNames = mn; else delete mm.markNames;
+      }
       const lrEl = box.current!.querySelector<HTMLInputElement>("#sw_lonref");
       if (lrEl && setLonRef(w, lrEl.checked)) lonNote = lrEl.checked ? "；经度改按真实经度读写，已放的对象没有挪" : "；经度不再换算，已放的对象没有挪";
       const erEl = box.current!.querySelector<HTMLInputElement>("[name=sw_erode]:checked");
@@ -665,6 +697,8 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
         <div class="hint">图廓上有 {edgeSeaSig.value} 格水按海算（水面 0 m）。如果它们是被图廓切开的湖，把「图幅外」改成陆地。</div>
       )}
       {!create && <ErodeRow cur={erodeMode(m)} />}
+
+      {!create && <><h4>部队记号</h4><MarkRows m={m} /></>}
 
       <h4>纪年</h4>
       <div class="setrow"><label>纪年历法</label>

@@ -1,19 +1,21 @@
-/* 部队在屏上怎么摆与怎么点（render/unitlayout）、标签怎么放（render/unitlabels）、作战线说明文字的落点（render/edges）、
-   上级这一栏的读写。画法本身走截图目检。 */
+/* 部队在屏上怎么摆与怎么点（render/unitlayout）、记号怎么读（core/units）、标签怎么放（render/unitlabels）、
+   作战线说明文字的落点（render/edges）、上级与记号几栏的读写。画法本身走截图目检。 */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { project, type Camera } from "../src/core/projection.ts";
-import { isCmd, trailWindow, unitLegAt, unitLoss, unitOrg } from "../src/core/units.ts";
-import { STACK_H, layoutUnits, pickUnit, spotBox, unitSelSet } from "../src/render/unitlayout.ts";
-import { placeUnitLabels, type BarGlyph, type UnitLabel } from "../src/render/unitlabels.ts";
+import { minDppFor } from "../src/core/projection.ts";
+import { isCmd, unitArrowAt, unitFacingAt, unitFillAt, unitFull, unitLegAt, unitOrg, unitShape, unitStateAt } from "../src/core/units.ts";
+import { MARK_MIN, MARK_R, layoutUnits, markAt, markRadius, pickUnit, spotBox, unitSelSet } from "../src/render/unitlayout.ts";
+import { placeUnitLabels, type UnitLabel } from "../src/render/unitlabels.ts";
 import { createLabelField } from "../src/render/labels.ts";
 import { opLabelPos } from "../src/render/edges.ts";
-import { applyUnitForm } from "../src/app/editops.ts";
+import { addOp, applyUnitForm, opsOf, removeFaction, removeOp, setUnitFacing, setUnitWaypointArrow } from "../src/app/editops.ts";
 import { normalizeWorld } from "../src/core/world.ts";
 import { validateWorld } from "../src/core/validate.ts";
 import type { Meta, Unit, World } from "../src/core/types.ts";
 
-const META: Meta = { terrain: "plain", gridN: 48, mapKind: "tactical" };
+/* 手动记号 20 px（半径 10）：并摞 30 px、并军级记号 64 px，摆位的几何用例按这两个数写 */
+const META: Meta = { terrain: "plain", gridN: 48, mapKind: "tactical", markPx: 20 };
 /* 0.01°/px：纬度差 0.1° ＝ 屏上 10 px（往北为上） */
 const cam: Camera = { lon0: 100, lat0: 30, degPerPx: 0.01, w: 800, h: 600, flat: false, lonShift: 0 };
 const mk = (units: Unit[]): World => ({ meta: META, factions: [{ id: "a", 名称: "甲", color: "#2255aa" }, { id: "b", 名称: "乙", color: "#aa2222" }], nodes: [], edges: [], decor: [], terrainOverrides: [], units } as unknown as World);
@@ -34,19 +36,77 @@ describe("部队的小工具（core/units）", () => {
     assert.equal(unitLegAt(u, 9), null, "末航点之后");
     assert.equal(unitLegAt(u, -1), null, "未入场");
   });
-  it("兵力剩几成对的是入场时的兵力；没降过 2% 不报", () => {
-    const u: Unit = { id: "u", kind: "linf", track: [{ t: 0, lon: 1, lat: 1, strength: 1000 }, { t: 1, lon: 1, lat: 1, strength: 990 }, { t: 2, lon: 1, lat: 1, strength: 400 }] };
-    assert.equal(unitLoss(u, 0), null);
-    assert.equal(unitLoss(u, 1), null, "降 1% 不报");
-    assert.equal(unitLoss(u, 2), 0.4);
-    assert.equal(unitLoss({ id: "n", kind: "linf", track: [{ t: 0, lon: 1, lat: 1 }] }, 0), null, "没有兵力＝无从可取");
+  it("形状：只认圆与三角，其余（含没设）一律方块", () => {
+    assert.equal(unitShape(U("x", 0)), "sq");
+    assert.equal(unitShape(U("x", 0, { shape: "tri" })), "tri");
+    assert.equal(unitShape(U("x", 0, { shape: "hex" } as unknown as Partial<Unit>)), "sq");
   });
-  it("短尾回看多久：时间跨度的 5%，钳在 1/24～1/3", () => {
-    const at = (a: number, b: number): Unit[] => [{ id: "u", kind: "linf", track: [{ t: a, lon: 1, lat: 1 }, { t: b, lon: 2, lat: 1 }] }];
-    assert.equal(trailWindow(at(0, 4)), 0.2);
-    assert.equal(trailWindow(at(0, 0.25)), 1 / 24, "短战役钳在下限");
-    assert.equal(trailWindow(at(0, 100)), 1 / 3, "长战役钳在上限");
-    assert.equal(trailWindow([]), 0.25);
+  it("满编：自己填的优先，再兵力基线，再入场时的兵力；都没有＝null", () => {
+    assert.equal(unitFull(U("x", 0, { full: 5000 })), 5000);
+    assert.equal(unitFull(U("x", 0)), 1000, "取兵力基线");
+    assert.equal(unitFull({ id: "n", kind: "linf", track: [{ t: 0, lon: 1, lat: 1, strength: 800 }] }), 800, "取入场时航点上的兵力");
+    assert.equal(unitFull({ id: "n", kind: "linf", track: [] }), null);
+  });
+  it("填到几成：当前 ÷ 满编，超过按满；当前或满编无从可取按满", () => {
+    const u: Unit = { id: "u", kind: "linf", full: 1000, track: [{ t: 0, lon: 1, lat: 1, strength: 1000 }, { t: 1, lon: 1, lat: 1, strength: 250 }, { t: 2, lon: 1, lat: 1, strength: 1500 }] };
+    assert.equal(unitFillAt(u, 0), 1);
+    assert.equal(unitFillAt(u, 1.5), 0.25, "存量回溯：没重新声明＝没变");
+    assert.equal(unitFillAt(u, 2), 1, "超编按满");
+    assert.equal(unitFillAt({ id: "n", kind: "linf", track: [{ t: 0, lon: 1, lat: 1 }] }, 0), 1, "没填兵力算满");
+  });
+  it("状态：航点上写的优先，旧档的对峙照读；没写而在走＝行进，驻止＝null", () => {
+    const u: Unit = { id: "u", kind: "linf", track: [{ t: 0, lon: 1, lat: 1 }, { t: 2, lon: 2, lat: 1, st: "hold" }, { t: 4, lon: 2, lat: 1, st: "standoff" }, { t: 6, lon: 3, lat: 1 }, { t: 8, lon: 3, lat: 1 }] };
+    assert.equal(unitStateAt(u, 1), "march");
+    assert.equal(unitStateAt(u, 3), "hold");
+    assert.equal(unitStateAt(u, 5), "standoff", "旧值不改写");
+    assert.equal(unitStateAt(u, 7), null, "两端同点＝驻止");
+    assert.equal(unitStateAt(u, -1), null, "未入场");
+  });
+  it("箭头长短粗细：取所处航段起点上记的，钳进 0.5–3 与 1–3，没记＝1", () => {
+    const u: Unit = { id: "u", kind: "linf", track: [{ t: 0, lon: 1, lat: 1, arrL: 2, arrW: 1.5 }, { t: 2, lon: 2, lat: 1 }, { t: 4, lon: 3, lat: 1, arrL: 9, arrW: 0.2 }] };
+    assert.deepEqual(unitArrowAt(u, 1), { L: 2, W: 1.5 });
+    assert.deepEqual(unitArrowAt(u, 3), { L: 1, W: 1 }, "不回溯：同朝向，只管这一段");
+    assert.deepEqual(unitArrowAt(u, 5), { L: 3, W: 1 }, "档外钳回");
+    assert.deepEqual(unitArrowAt(u, -1), { L: 1, W: 1 });
+  });
+});
+
+describe("记号大小", () => {
+  const auto: Meta = { ...META, markPx: undefined };
+  const floor = minDppFor(auto, NaN);
+  it("手动：直径就是设置里的像素，不随缩放", () => {
+    assert.equal(markRadius(cam, META), 10);
+    assert.equal(markRadius({ ...cam, degPerPx: 1 }, META), 10);
+  });
+  it("自动：放大到这张图的底取 12 px，每缩远一倍收 1 px，到 9 px 为止", () => {
+    const at = (k: number): number => markRadius({ ...cam, degPerPx: floor * k }, auto);
+    assert.equal(at(1), MARK_R);
+    assert.equal(at(2), MARK_R - .5);
+    assert.equal(at(4), MARK_R - 1);
+    assert.equal(at(64), MARK_MIN, "收到底");
+    assert.equal(at(1 / 4), MARK_R, "不往大里放");
+  });
+  it("自动的大小相对这张图放大到底的那一档：同一个每像素度数，图的尺度不同，大小不同", () => {
+    const wide: Meta = { ...auto, bbox: { lonMin: 60, lonMax: 140, latMin: 0, latMax: 60 }, mapKind: undefined };
+    const c = { ...cam, degPerPx: minDppFor(wide, NaN) };
+    assert.equal(markRadius(c, wide), MARK_R, "战略图放大到底也是 12 px");
+  });
+  it("有前沿线的记号贴在线中点的后侧，离线一个半径加 2 px", () => {
+    const near: Camera = { ...cam, degPerPx: 0.0004 };
+    const w = mk([{ id: "p", kind: "linf", faction: "a", frontKm: 4, depthKm: 1, track: [{ t: 0, lon: 100, lat: 30, facing: 0 }] }]);
+    const s = layoutUnits(near, META, w, 0).singles[0];
+    assert.ok(s.foot);
+    const [mx, my] = markAt(s), frontY = (s.foot![0][1] + s.foot![1][1]) / 2;
+    assert.ok(Math.abs(mx - s.x) < 1e-6, "朝北：记号与部队位置同一竖线");
+    assert.ok(Math.abs(my - (frontY + 12)) < 1e-6, "在前缘之南（后侧）12 px");
+  });
+  it("两条前沿线挨着时，压着别的记号的那一个沿自己的线挪开", () => {
+    const near: Camera = { ...cam, degPerPx: 0.0004 };
+    const bar = (id: string, lat: number, strength: number, faction = "a"): Unit => ({ id, kind: "linf", faction, strength, frontKm: 8, depthKm: 0.4, track: [{ t: 0, lon: 100, lat, facing: 0 }] });
+    const lay = layoutUnits(near, META, mk([bar("big", 30, 5000), bar("sml", 30.0005, 100, "b")]), 0);
+    const [a, b] = lay.singles.map(spotBox);
+    assert.ok(a.x1 <= b.x0 || b.x1 <= a.x0 || a.y1 <= b.y0 || b.y1 <= a.y0, "两个记号不相压");
+    assert.equal(lay.singles.find(s => s.u.id === "big")!.sl, undefined, "兵力大的先占中点");
   });
 });
 
@@ -133,7 +193,7 @@ describe("点部队（与摆位同源）", () => {
   });
   it("牌面外不中；落单的框点中即握住", () => {
     assert.equal(pickUnit(cam, META, w, 0, x + 200, y), null);
-    assert.equal(pickUnit(cam, META, w, 0, x, y + STACK_H), null, "牌面下方一个牌高");
+    assert.equal(pickUnit(cam, META, w, 0, x, y + 22), null, "牌面下方一个牌高");
     const lone = mk([U("only", 0)]), hit = pickUnit(cam, META, lone, 0, x + 5, y + 3)!;
     assert.equal(hit.u.id, "only");
     assert.equal(hit.held!.id, "only");
@@ -145,31 +205,19 @@ describe("点部队（与摆位同源）", () => {
 const ctx = new Proxy({}, { get: (_t, k) => k === "measureText" ? (s: string) => ({ width: s.length * 7 }) : () => {}, set: () => true }) as unknown as CanvasRenderingContext2D;
 
 describe("部队标签（克制）", () => {
-  const foot = (w: number, h: number): [number, number][] => [[100, 100], [100 + w, 100], [100 + w, 100 + h], [100, 100 + h]];
   const lab = (over: Partial<UnitLabel>): UnitLabel => ({ text: "第二师", chip: null, col: "#2255aa", pri: 1, box: { x0: 100, y0: 100, x1: 200, y1: 130 }, ...over });
-  it("条里写得下：兵种字与名字连成一行写进条里；写不下：兵种字回条心，名字贴身放", () => {
-    const at: ([number, number] | undefined)[] = [];
-    const wide = foot(200, 30), bar: BarGlyph = { foot: wide, glyph: p => { at.push(p); } };
-    const shown = placeUnitLabels(ctx, createLabelField(), [lab({ foot: wide, box: { x0: 100, y0: 100, x1: 300, y1: 130 } })], [bar]);
-    assert.equal(shown.length, 1);
-    assert.ok(at[0], "兵种字跟着名字走，不在条心");
-    const at2: ([number, number] | undefined)[] = [];
-    const thin = foot(200, 8), shown2 = placeUnitLabels(ctx, createLabelField(), [lab({ foot: thin, box: { x0: 100, y0: 100, x1: 300, y1: 108 } })], [{ foot: thin, glyph: p => { at2.push(p); } }]);
-    assert.equal(shown2.length, 1, "条外有空位，贴身放");
-    assert.deepEqual(at2, [undefined], "兵种字在条心");
-  });
   it("放不下就不画；选中的必出", () => {
     const f = createLabelField();
     f.claim({ x: 0, y: 0, w: 400, h: 400 });
-    assert.equal(placeUnitLabels(ctx, f, [lab({})], []).length, 0);
-    assert.equal(placeUnitLabels(ctx, f, [lab({ force: true })], []).length, 1);
+    assert.equal(placeUnitLabels(ctx, f, [lab({})]).length, 0);
+    assert.equal(placeUnitLabels(ctx, f, [lab({ force: true })]).length, 1);
   });
   it("兵力大的先占位：只够放一个时留下的是它", () => {
     const f = createLabelField();
     /* 只在盒子正下方留一条缝，其余七个方向与外圈都堵上 */
     f.claim({ x: 0, y: 0, w: 400, h: 100 }); f.claim({ x: 0, y: 100, w: 100, h: 300 }); f.claim({ x: 200, y: 100, w: 200, h: 300 }); f.claim({ x: 100, y: 150, w: 100, h: 250 });
     const small = lab({ text: "小", pri: 10 }), big = lab({ text: "大", pri: 99 });
-    assert.deepEqual(placeUnitLabels(ctx, f, [small, big], []).map(r => r.text), ["大"]);
+    assert.deepEqual(placeUnitLabels(ctx, f, [small, big]).map(r => r.text), ["大"]);
   });
 });
 
@@ -189,6 +237,81 @@ describe("作战线说明文字的落点", () => {
     const f = createLabelField();
     f.claim({ x: -50, y: 0, w: 600, h: 200 });
     assert.deepEqual(opLabelPos(line, 60, f), [205, 95]);
+  });
+});
+
+describe("记号几栏与箭头的读写", () => {
+  const base = { 名称: "", faction: "", kind: "linf", strength: "", speed: "", note: "" };
+  it("表单：满编随兵力的单位折人数，空＝删；方块与认不得的形状删键；颜色只收 #rrggbb，空＝跟派系；没传＝不动", () => {
+    const u: Unit = { id: "u", kind: "linf", track: [] };
+    applyUnitForm(u, { ...base, full: "1.2", strengthUnit: "10000", shape: "tri", color: "#336699" });
+    assert.deepEqual([u.full, u.shape, u.color], [12000, "tri", "#336699"]);
+    applyUnitForm(u, base);
+    assert.deepEqual([u.full, u.shape, u.color], [12000, "tri", "#336699"], "没传＝不动");
+    applyUnitForm(u, { ...base, full: "", shape: "sq", color: "" });
+    assert.ok(!("full" in u) && !("shape" in u) && !("color" in u));
+  });
+  it("存档：认不得的形状、非正的满编、不是 #rrggbb 的颜色删键；箭头倍数钳进范围、非正删键；校验各报一声", () => {
+    const raw = { meta: { markPx: 99, markNames: { sq: " 步兵 ", ci: "", hex: "x" } }, nodes: [], units: [
+      { id: "a", kind: "linf", shape: "hex", full: -3, color: "red", track: [{ t: 0, lon: 1, lat: 1, arrL: 7, arrW: -1 }] },
+      { id: "b", kind: "linf", shape: "ci", full: "800", color: "#AABBCC", track: [{ t: 0, lon: 1, lat: 1, arrL: 0.8 }] }] };
+    const ws = validateWorld(raw).warnings.map(x => x.path);
+    for (const k of ["units[0].shape", "units[0].full", "units[0].color"]) assert.ok(ws.includes(k), k);
+    const w = normalizeWorld(raw);
+    const [a, b] = w.units!;
+    assert.deepEqual([a.shape, a.full, a.color, a.track[0].arrL, a.track[0].arrW], [undefined, undefined, undefined, 3, undefined]);
+    assert.deepEqual([b.shape, b.full, b.color, b.track[0].arrL], ["ci", 800, "#AABBCC", 0.8]);
+    assert.equal(w.meta.markPx, 24, "记号大小钳进 8–24");
+    assert.deepEqual(w.meta.markNames, { sq: "步兵" }, "只留三种形状的非空文本");
+    assert.ok(!("markNames" in normalizeWorld({ meta: { markNames: { ci: " " } }, nodes: [] }).meta), "都空就删键");
+  });
+  it("航点上的箭头长短粗细：按行下标写，钳进范围，空＝删键", () => {
+    const w = mk([U("u", 0)]);
+    assert.ok(setUnitWaypointArrow(w, "u", 0, "arrL", "5"));
+    assert.equal(w.units[0].track[0].arrL, 3);
+    setUnitWaypointArrow(w, "u", 0, "arrW", "1.4");
+    assert.equal(w.units[0].track[0].arrW, 1.4);
+    setUnitWaypointArrow(w, "u", 0, "arrL", "");
+    assert.ok(!("arrL" in w.units[0].track[0]));
+    assert.equal(setUnitWaypointArrow(w, "u", 3, "arrL", "2"), false, "没有这一行");
+  });
+  it("拖箭头尖：朝向与长短写在所处航段起点上，1 倍不落键，别的键不掉", () => {
+    const w = mk([{ id: "u", kind: "linf", track: [{ t: 0, lon: 1, lat: 1, st: "hold", strength: 900 }, { t: 2, lon: 2, lat: 1 }] }]);
+    setUnitFacing(w, "u", 1, 45.4, 2.333);
+    assert.deepEqual(w.units[0].track[0], { t: 0, lon: 1, lat: 1, st: "hold", strength: 900, facing: 45, arrL: 2.33 });
+    setUnitFacing(w, "u", 1, 90, 1);
+    assert.ok(!("arrL" in w.units[0].track[0]));
+    setUnitFacing(w, "u", 1, 180);
+    assert.equal((w.units[0].track[0] as { facing?: number }).facing, 180, "只转向不给长短");
+    assert.equal(unitFacingAt(w.meta, w.units[0], 1), 180);
+  });
+});
+
+describe("独立的线（战术图的防线与轨迹）", () => {
+  it("evId＝null 加进 world.ops，删光删键；挂在事件点上的照旧", () => {
+    const w = mk([]);
+    w.nodes.push({ id: "ev", type: "event", lon: 1, lat: 1 } as World["nodes"][number]);
+    assert.equal(addOp(w, null, "trail", [[1, 1], [2, 2]]), 0);
+    assert.equal(w.ops![0].w, 1.5, "轨迹缺省细");
+    assert.equal(addOp(w, "ev", "attack", [[1, 1], [2, 2]]), 0);
+    assert.equal(opsOf(w, null), w.ops);
+    assert.equal(opsOf(w, "ev"), w.nodes[0].ops);
+    assert.equal(addOp(w, "nope", "defense", [[1, 1], [2, 2]]), null);
+    w.ops![0].side = "a";
+    removeFaction(w, "a");
+    assert.equal(w.ops![0].side, null, "删派系也清独立的线上的归属");
+    assert.ok(removeOp(w, null, 0));
+    assert.ok(!("ops" in w), "删光删键");
+    assert.equal(removeOp(w, null, 0), false);
+  });
+  it("存档：独立的线照事件点上的线净化，剔光删键；校验报坏成员", () => {
+    const raw = { meta: {}, nodes: [], ops: [{ kind: "trail", pts: [[1, 1], [2, "x"], [3, 3]] }, null, { kind: "defense", pts: [[1, 1]] }] };
+    assert.ok(validateWorld(raw).fatal.some(x => x.path === "ops[1]"), "成员不是对象＝致命（同别的顶层数组）");
+    const ok = { meta: {}, nodes: [], ops: [{ kind: "trail", pts: [[1, 1], [2, "x"], [3, 3]] }, { kind: "defense", pts: [[1, 1]] }] };
+    assert.ok(validateWorld(ok).warnings.some(x => x.path === "ops[1]"));
+    const w = normalizeWorld(ok);
+    assert.deepEqual(w.ops, [{ kind: "trail", pts: [[1, 1], [3, 3]] }]);
+    assert.ok(!("ops" in normalizeWorld({ meta: {}, nodes: [], ops: [{ pts: [] }] })));
   });
 });
 

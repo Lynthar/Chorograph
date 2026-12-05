@@ -18,6 +18,8 @@ export type Ecotype = "none" | "forest" | "grassland" | "marsh" | "desert" | "sa
 /** 复合地形串（如 "plain" / "hill/forest" / "plain/marsh"）；旧 TerrainId 亦为合法复合串 */
 export type Composite = string;
 export type Arm = "land" | "water" | "air";
+/** 部队记号的三种形状：方块 / 圆 / 三角 */
+export type MarkShape = "sq" | "ci" | "tri";
 
 export interface BBox { lonMin: number; lonMax: number; latMin: number; latMax: number }
 
@@ -81,6 +83,8 @@ export interface Meta {
   elevUnitM?: number;         // 1 抽象高程单位 = 多少米（缺省 2000；等高距/光标高程换算用）
   contourM?: number;          // 最细等高距（米）：缩放自适应 ×2 阶梯的锚/下限；缺省 10m
   exag?: number;              // 晕渲夸张：放大看时坡度按真实值的几倍打光（EXAG_RANGE 内）；缺键＝按格边自动（只动观感）
+  markPx?: number;            // 部队记号大小（直径 px，MARK_PX 内的整数）：有＝手动定值、不随缩放；缺键＝自动（随缩放在 9–12 px 间）
+  markNames?: Partial<Record<MarkShape, string>>;   // 三种记号形状各代表什么（用户约定，填了的才进出图的图例）；缺键＝没约定
   view?: { lon0: number; lat0: number; degPerPx0?: number; degPerPx?: number };   // 世界默认视角（数据惯例用 degPerPx0；会话快照用 degPerPx）
 }
 
@@ -111,12 +115,14 @@ export interface Faction extends Timed {
   [k: string]: unknown;
 }
 
+/** 作战线：攻势线与防线只在战略图上新画（挂在战役事件点上）；防线与轨迹在战术图上是独立的线（world.ops）。
+    旧战术图里挂在事件点上的攻势线照旧显示、能删、不能改 */
 export interface Op extends Timed {
-  kind: "attack" | "defense";
+  kind: "attack" | "defense" | "trail";
   pts: [number, number][];
   side?: string | null; troop?: string; label?: string; w?: number; reverse?: boolean;
   dash?: boolean;   // 虚线（佯动/隐蔽机动/撤退/复原推断）
-  /* since/until（自 Timed）：分相位显隐——缺省=只在事件当年/当日显示（旧语义） */
+  /* since/until（自 Timed）：分相位显隐——挂在事件点上的缺省＝只在事件当年/当日显示（旧语义），独立的线缺省＝一直显示 */
 }
 
 export interface WorldNode extends Timed {
@@ -199,8 +205,10 @@ export interface BaseOverrides { terrain?: TerrainOverride[]; height?: HeightOve
 
 export interface TrackPt {
   t: number; lon: number; lat: number;
-  st?: string;                // 状态（UNIT_STATUS 键：battle/standoff/rout）：自该航点起生效到下一航点；缺省=行军/常态
-  facing?: number;            // 朝向（度，0=正北顺时针）：同 st「自该航点起生效」之规；缺省=行进方向（柱B 足印）
+  st?: string;                // 状态（UNIT_STATUS 键）：自该航点起生效到下一航点；缺省＝在走就算行进，否则常态。standoff 是旧档的「对峙」，只读
+  facing?: number;            // 朝向（度，0=正北顺时针）：同 st「自该航点起生效」之规；缺省=行进方向
+  arrL?: number;              // 朝向箭头的长短（倍数，ARR_L 内）：同 st「自该航点起生效」之规；缺省＝1
+  arrW?: number;              // 朝向箭头的粗细（倍数，ARR_W 内）：同上
   /* 逐航点存量（2026-07-30）：兵力/速度/士气随时间变——伤亡、分兵合流、强行军、士气起落。
      ⚠ 语义与 st 不同：st 缺省＝常态（每航点各自声明），这三样是**存量**，缺省＝「没变」，
      由 unitStrengthAt/unitSpeedAt/unitMoraleAt 向前回溯最近一次声明，都没有才回落部队级基线。 */
@@ -219,6 +227,9 @@ export interface Unit extends Timed {
   morale?: number;            // 士气 0–100（缺省＝未记录，不显示不落盘）
   faction?: string | null;
   org?: string;               // 上级（自由文本，如「第 I 军」）：同阵营同名的部队在图上按一组汇总；读端只经 core/units.unitOrg
+  shape?: MarkShape;          // 记号形状（含义由用户约定，见 Meta.markNames）；缺键＝方块，读端只经 core/units.unitShape
+  full?: number;              // 满编（人）：记号按 当前 ÷ 满编 填色；缺键＝取兵力基线，读端只经 core/units.unitFull
+  color?: string;             // 部队自己的颜色（#rrggbb）；缺键＝所属派系色
   track: TrackPt[];
   ranges?: { 名称?: string; km: number }[];   // 旧多圈火力（v0.14 遗留）：只读回退——渲染取首条，表单保存归一为 range
   range?: number;             // 火力投射半径 km（与 vision 同机制：数字输入+圈上手柄拖动、拖近零清除）
@@ -232,8 +243,7 @@ export interface Unit extends Timed {
   radarM?: number;            // 天线高度 m；缺键＝RADAR_M
   radarTgtM?: number;         // 假定目标高度 m；缺键＝RADAR_TGT_M
   altM?: number;              // 飞行高度基线（海拔 m，飞行部队）：航点与基线都没有＝不判视线
-  /* 阵形足印（柱B）：正面宽与纵深（km），缺省＝无足印＝标准兵棋框逐位不变。
-     放大到足印够宽（render/unitlayout.BAR_MIN_PX）才改画按比例的阵位条——万人步阵与二千轻骑不再同框等大。 */
+  /* 阵形足印：正面宽与纵深（km），缺省＝无足印。放大到正面够宽（render/unitlayout.BAR_MIN_PX）才另画前沿线，记号贴在线后 */
   frontKm?: number;
   depthKm?: number;           // 缺省＝正面 ÷ DEPTH_RATIO
   note?: string;
@@ -274,7 +284,8 @@ export interface World {
   baseOverrides?: BaseOverrides;        // 手动档下侵蚀看到的涂改（可选键；见 BaseOverrides）
   upliftDraft?: UpliftOverride[];       // 造山 / 造盆地涂了还没应用的目标（整份，将替换 upliftOverrides）：只画示意、不进地形；与已应用的相同就不留这个键
   units: Unit[];
-  assets?: Asset[];                     // 自定义印章资产（可选键，缺省不落盘——同 heightOverrides）
+  ops?: Op[];                           // 战术图上独立的线（防线与轨迹，不挂事件点；可选键，缺省不落盘）
+  assets?: Asset[];                  // 自定义印章资产（可选键，缺省不落盘——同 heightOverrides）
   climateZones?: ClimateZone[];         // 气候分区（core/climzone；可选键，缺省不落盘；只进观感）
   terrainSnap?: TerrainSnap;            // 母图快照（见 TerrainSnap；meta.terrain === "snapshot" 的图读它；可选键，缺省不落盘）
   genRiverOff?: number[];               // 删掉或改过的生成河经过的格（升序格号，按这张图的地形网格）：重抽时过半的格落在这里的河不画；生成参数换了就清

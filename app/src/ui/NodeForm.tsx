@@ -38,11 +38,13 @@ function OpList({ n }: { n: WorldNode }) {
           </div>
         );
       })}
-      <div class="seg">
-        {/* 浏览态「随时编辑」里也可点：先入编辑模式（指针链只在 edit 消费画线态，工具轨随之自明），再武装 */}
-        <button type="button" class="tbtn" onClick={() => { if (modeSig.peek() !== "edit") setMode("edit"); startOpDraw(n.id, "attack"); }}>⚔ 画攻势线</button>
-        <button type="button" class="tbtn" onClick={() => { if (modeSig.peek() !== "edit") setMode("edit"); startOpDraw(n.id, "defense"); }}>🛡 画防线</button>
-      </div>
+      {/* 战略的归战略图：攻势线与防线挂在战役事件点上、只在战略图上新画；战术图的防线与轨迹是独立的线，在「军」面板里画 */}
+      {tac ? <div class="hint">战术图上的防线与轨迹在「军」面板里画（不挂事件点）；攻势线只在战略图上画，这里已有的照旧显示、可以删。</div>
+        : <div class="seg">
+          {/* 浏览态「随时编辑」里也可点：先入编辑模式（指针链只在 edit 消费画线态，工具轨随之自明），再武装 */}
+          <button type="button" class="tbtn" onClick={() => { if (modeSig.peek() !== "edit") setMode("edit"); startOpDraw(n.id, "attack"); }}>⚔ 画攻势线</button>
+          <button type="button" class="tbtn" onClick={() => { if (modeSig.peek() !== "edit") setMode("edit"); startOpDraw(n.id, "defense"); }}>🛡 画防线</button>
+        </div>}
       {draw && draw.evId === n.id && (
         <div class="hint">画线中（{draw.kind === "defense" ? <>🛡防线：正面=画线方向<b>左侧</b>，画完可翻转</> : <>⚔攻势线：末端=箭头</>}）——在地图上<b>按住拖一笔</b>，松手成线；Esc/右键取消。</div>
       )}

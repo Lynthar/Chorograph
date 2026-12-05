@@ -48,7 +48,7 @@ export function layerOn(layers: Record<string, boolean> | undefined, meta: Meta 
 export interface OverlayOpts {
   layers?: Record<string, boolean>;   // 图层开关（缺省=开；键同 LAYERS.id）
   selId?: string | null;              // 选中地点 id（金圈高亮；战役任意年显示作战线）
-  opSel?: { evId: string; i: number } | null;   // 选中的作战线（泥金光晕）
+  opSel?: { evId: string | null; i: number } | null;   // 选中的作战线（泥金光晕；evId＝null 是独立的线）
   grid?: Grid;                        // 布景印章尺度源（应恒传；缺则印章尺度回退 1°）
   wsurf?: Float32Array;               // 屏上粗格场所出的水面（与 grid 成对；标高点的水面与等高线注记的陆地门读它）
   multiIds?: string[] | null;         // 框选的地点 id（金圈高亮全部）
@@ -56,7 +56,7 @@ export interface OverlayOpts {
   multiUnitIds?: string[] | null;     // 框选的部队 id（同款光晕；战术图）
   decorSelId?: string | null;         // 选中布景 id（虚线金框）
   decorMultiIds?: string[] | null;    // 框选的布景 id（同款金框）
-  unitLegs?: Map<string, Leg[]>;      // 部队可达性预算（外壳缓存；供尾迹标超速）
+  unitLegs?: Map<string, Leg[]>;      // 部队可达性预算（外壳缓存；选中部队的全程路线据此标超速）
   visMasks?: VisMasks;                // 视线掩膜（外壳编排；有掩膜的圈只填视线可达的格）
   detect?: Map<string, SightRes[]>;   // 飞行部队被他派看见（外壳编排；看见的画探测圈）
   ruleField?: RuleField | null;       // 落定的规则场（等高线注记读；数字与光标读数同源，演算中沿用上一份）
@@ -114,12 +114,12 @@ export function drawOverlay(
       const field = createLabelField();   // 标签避让场（每拷贝一场）：线注记/标注 claim → 当日事件→地名→部队 先占先得
       claimOutside(field, frameRectPx(c2, meta), cam.w, cam.h);   // 图廓外是纸：贴边的地名改到图内一侧
       const lay = on("units") && (world.units || []).length ? layoutUnits(c2, meta, world, yearNow, focus) : null;   // 摆位一帧算一次，垫底与记号两趟共用；拾取用同一个函数、同一个选中集合
-      if (lay) drawUnitUnder(ctx, c2, meta, world, yearNow, lay, { trails: on("trails"), sel: focus });   // 短尾、轮廓与阵位条的条身垫在作战线与地名之下
+      if (lay) drawUnitUnder(ctx, c2, meta, world, yearNow, lay, { sel: focus });   // 轮廓与前沿线垫在作战线与地名之下
       if (on("arrows")) drawOps(ctx, c2, world, yearNow, opts.selId, opts.opSel, field);
       if (on("nodes")) drawNodes(ctx, c2, meta, world, yearNow, opts, multiSet, fcolor, field);   // 地点记号 + 楷体标签（避让）
       if (lay) drawUnits(ctx, c2, meta, world, yearNow, lay,   // 部队【记号】压在地点之上（战场主角）；标签让地名
-        { trails: on("trails"), labels: on("labels"), sel: focus, legs: opts.unitLegs, labelField: field, detect: opts.detect,
-          handleUnit: opts.editing ? (opts.unitSelId || null) : null });   // 阵形朝向手柄（同圈手柄之规：编辑态选中对象才出）
+        { labels: on("labels"), sel: focus, legs: opts.unitLegs, labelField: field, detect: opts.detect,
+          handleUnit: opts.editing ? (opts.unitSelId || null) : null });   // 朝向箭头尖的拖动手柄（同圈手柄之规：编辑态选中对象才出）
       if (on("spots") && opts.grid && opts.wsurf) drawSpotHeights(ctx, c2, meta, opts.spotTable || null, opts.grid, opts.wsurf, field, opts.contourStep || 0, on("terrain") && on("contour"));   // 标高点占位：让地名与部队
       if (on("terrain") && on("contour") && opts.ruleField && opts.grid && opts.wsurf)   // 等高线注记**最后**占位：让地名、部队与标高点（线由地形渲染器画，故并 terrain 门）
         drawContourLabels(ctx, c2, meta, opts.ruleField, opts.grid, opts.wsurf, field, opts.contourStep || 0);

@@ -13,7 +13,7 @@ import { upliftDraftMarks, upliftOn, type UpliftMarks } from "../core/elev.ts";
 import { paintStep } from "../core/territory.ts";
 import { zoneField, zoneStep } from "../core/climzone.ts";
 import { brushRadiusCells } from "../core/brush.ts";
-import { dataLon } from "../app/editops.ts";
+import { OP_W0, dataLon } from "../app/editops.ts";
 import { worldSig, yearSig, selSig, hoverSig, layersSig, selNode, selEdge, selUnit,
   modeSig, editSubSig, linkTypeSig, linkFromSig, opDrawSig, opSelSig,
   paintFactionSig, paintLayerSig, brushSizeSig, brushEraseSig, brushSmoothSig, decorEraseSig, decorEraseRadiusPx, terrainAxisSig, terrainAxisOf, isTacSig, upliftModeSig,
@@ -94,7 +94,7 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
         if (ptr.mxy) { const ll = unproject(cam(), ptr.mxy[0], ptr.mxy[1]); pts.push([dataLon(ctx.meta, ll[0]), ll[1]]); }
         if (pts.length >= 2) {
           octx.save(); octx.globalAlpha = 0.85; octx.scale(ctx.DPR, ctx.DPR);
-          drawOp(octx, cam(), { kind: od.kind, pts, w: 3 }, world, false);
+          drawOp(octx, cam(), { kind: od.kind, pts, w: OP_W0[od.kind] }, world, false);
           octx.restore();
         }
       }

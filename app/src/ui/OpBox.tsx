@@ -1,11 +1,12 @@
 /* 作战线悬浮编辑框（UI 1:1 还原 v0.14 #opBox）：选中一条作战线后浮现于地图右上，
    派系/部队/标注/粗细即时生效（一次选中=一步撤销，经 state.opEdit）；防线可翻转正面；删除。
+   轨迹没有粗细与线型两行（一律细虚线）；旧战术图里挂在事件点上的攻势线只能删（攻势线归战略图）。
    标题栏可拖动改位置；渲染进 #canvasWrap 的 #opMount。
    部队/标注用非受控输入 + key=选中标识：切换选中即重置，实时输入不被重渲打断（IME 友好）。 */
 import { useRef, useState } from "preact/hooks";
 import { calOf, eraPh, eraTy, fmtWhenForm } from "../core/calendar.ts";
 import { clearOpSel, isTacSig, mutateWorld, opEdit, opSelSig, parseWhenInput, worldSig } from "../app/state.ts";
-import { removeOp } from "../app/editops.ts";
+import { opsOf, removeOp } from "../app/editops.ts";
 
 export function OpBox() {
   const sel = opSelSig.value;
@@ -13,10 +14,11 @@ export function OpBox() {
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
   const drag = useRef<{ dx: number; dy: number } | null>(null);
   if (!sel || !world) return null;
-  const ev = world.nodes.find(n => n.id === sel.evId);
-  const op = ev && ev.ops && ev.ops[sel.i];
-  if (!ev || !op) return null;
-  const tac = isTacSig.value;
+  const ev = sel.evId != null ? world.nodes.find(n => n.id === sel.evId) : null;
+  const op = (opsOf(world, sel.evId) || [])[sel.i];
+  if (!op) return null;
+  const tac = isTacSig.value, trail = op.kind === "trail";
+  const locked = tac && op.kind === "attack";   // 旧战术图里的攻势线：照旧显示、能删、不能改
   const cal = calOf((world.meta || {}).calendar);
   /* 存在·起/止（分相位）：日期/「前N」经历法解析；空/非法=删键（对齐各表单空删语义） */
   const setSpan = (key: "since" | "until") => (e: Event) => {
@@ -43,15 +45,23 @@ export function OpBox() {
     try { (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId); } catch { /* cancel 时可能已释放 */ }
   };
   const del = () => { mutateWorld(w => { removeOp(w, sel.evId, sel.i); }); clearOpSel(); };
-  const k = sel.evId + ":" + sel.i;
+  const k = (sel.evId ?? "") + ":" + sel.i;
 
   return (
     <div id="opBox" style={{ display: "block", ...(pos ? { left: pos.x + "px", top: pos.y + "px", right: "auto" } : {}) }}>
       <div class="bb-head" id="obHead" onPointerDown={onHeadDown} onPointerMove={onHeadMove} onPointerUp={onHeadUp} onPointerCancel={onHeadUp}>
-        <span id="obKind">{op.kind === "defense" ? "🛡 防线" : "⚔ 攻势线"}</span>
+        <span id="obKind">{op.kind === "defense" ? "🛡 防线" : trail ? "〰 轨迹" : "⚔ 攻势线"}</span>
         <span class="sp"></span>
         <button type="button" id="obClose" title="关闭 (Esc)" onClick={() => clearOpSel()}>✕</button>
       </div>
+      {locked && <>
+        <div class="bb-row sub">{[op.troop, op.label].filter(Boolean).join(" · ") || "（无说明）"}</div>
+        <div class="bb-row sub" style={{ paddingTop: "0" }}>攻势线只在战略图上画；这张战术图里已有的照旧显示，不能再改，可以删。</div>
+        <div class="bb-row">
+          <button type="button" class="tbtn" id="obDel" style={{ color: "var(--q-zhu)" }} title="删除这条攻势线 (Delete)" onClick={del}>🗑 删此线</button>
+        </div>
+      </>}
+      {!locked && <>
       <div class="bb-row"><label for="obSide">派系</label>
         <select class="fld" id="obSide" style={{ flex: "1" }} title="所属派系（决定线色）" value={op.side || ""}
           onChange={e => opEdit(o => { o.side = (e.currentTarget as HTMLSelectElement).value || null; })}>
@@ -67,18 +77,18 @@ export function OpBox() {
         <input class="fld" id="obLabel" style={{ flex: "1" }} key={k + ":label"} defaultValue={op.label || ""} placeholder="如 南下"
           onInput={e => opEdit(o => { o.label = (e.currentTarget as HTMLInputElement).value.trim(); })} />
       </div>
-      <div class="bb-row"><label for="obW">粗细</label>
+      {!trail && <div class="bb-row"><label for="obW">粗细</label>
         <input type="range" id="obW" min={1} max={8} step={1} value={op.w || 3}
           onInput={e => opEdit(o => { o.w = Math.max(1, Math.min(8, +(e.currentTarget as HTMLInputElement).value || 3)); })} />
         <span class="bb-v" id="obWV">{op.w || 3}</span>
-      </div>
-      <div class="bb-row" role="group" aria-labelledby="obDashLab"><label id="obDashLab">线型</label>
+      </div>}
+      {!trail && <div class="bb-row" role="group" aria-labelledby="obDashLab"><label id="obDashLab">线型</label>
         <label style={{ display: "flex", alignItems: "center", gap: "4px", cursor: "pointer", flex: "1", whiteSpace: "nowrap" }}>
           <input type="checkbox" id="obDash" checked={!!op.dash}
             onChange={e => opEdit(o => { if ((e.currentTarget as HTMLInputElement).checked) o.dash = true; else delete o.dash; })} />
           虚线（佯动/隐蔽/撤退）
         </label>
-      </div>
+      </div>}
       <div class="bb-row"><label>存在</label>
         <input class="fld" id="obSince" aria-label="存在 · 起" type={eraTy(cal, tac)} style={{ flex: "1", minWidth: "0" }} key={k + ":s"}
           placeholder={`起(${eraPh(cal, tac)})`} defaultValue={op.since != null ? fmtWhenForm(cal, tac, op.since) : ""}
@@ -87,12 +97,13 @@ export function OpBox() {
           placeholder={`止(${eraPh(cal, tac)})`} defaultValue={op.until != null ? fmtWhenForm(cal, tac, op.until) : ""}
           onChange={setSpan("until")} />
       </div>
-      <div class="bb-row sub" style={{ paddingTop: "0" }}>留空=只在事件{tac ? "当日" : "当年"}显示；填起/止=按时段显隐（战役分相位）。</div>
+      <div class="bb-row sub" style={{ paddingTop: "0" }}>{ev ? <>留空=只在事件{tac ? "当日" : "当年"}显示</> : "留空＝一直显示"}；填起/止=按时段显隐（战役分相位）。</div>
       <div class="bb-row">
         {op.kind === "defense" && <button type="button" class="tbtn" id="obFlip" title="防线齿=正面(对敌)，翻到另一侧" onClick={() => opEdit(o => { o.reverse = !o.reverse; })}>⇄ 翻转正面</button>}
         <button type="button" class="tbtn" id="obDel" style={{ color: "var(--q-zhu)" }} title="删除这条作战线 (Delete)" onClick={del}>🗑 删此线</button>
       </div>
-      <div class="bb-row sub" id="obEvName" style={{ paddingTop: "0" }}>所属事件：{ev.名称 || ev.id}</div>
+      {ev && <div class="bb-row sub" id="obEvName" style={{ paddingTop: "0" }}>所属事件：{ev.名称 || ev.id}</div>}
+      </>}
     </div>
   );
 }

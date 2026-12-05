@@ -122,6 +122,7 @@ export function strategicExtent(world: World): { lo: number; hi: number } | null
     for (const ow of n.owners || []) span(ow);
     for (const op of n.ops || []) span(op);
   }
+  for (const op of world.ops || []) span(op);
   for (const e of world.edges || []) span(e);
   for (const f of world.factions || []) {
     span(f);

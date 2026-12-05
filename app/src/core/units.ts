@@ -1,12 +1,12 @@
 /* 兵棋部队（v0.14 战术图）：位置插值、航点写入、行军可达性校验。
    自旧实现原样迁移并纯化——unitLegs 不再内建缓存（渲染帧不许触发 A*，
    缓存与失效由调用层管理，同旧版 state._legs 的角色）。 */
-import { ALL_KINDS, ARC_DEG, EYE_M, EYE_M_KIND, EYE_M_NODE, FIRE_DIRECT_KIND, RADAR_M, RADAR_TGT_M, VANTAGE_M } from "./constants.ts";
+import { ALL_KINDS, ARC_DEG, ARR_L, ARR_W, EYE_M, EYE_M_KIND, EYE_M_NODE, FIRE_DIRECT_KIND, RADAR_M, RADAR_TGT_M, VANTAGE_M } from "./constants.ts";
 import { tget } from "./util.ts";
 import { distKm, kmPerDeg, lonCos, toRad } from "./geo.ts";
 import { astar, endToEnd } from "./route.ts";
 import type { Grid } from "./grid.ts";
-import type { Arm, Meta, NodeRange, TrackPt, Unit, WorldNode } from "./types.ts";
+import type { Arm, MarkShape, Meta, NodeRange, TrackPt, Unit, WorldNode } from "./types.ts";
 
 export function unitKind(u: Unit) { return tget(ALL_KINDS, u.kind) || null; }
 export function unitArm(u: Unit): Arm { return (u.arm || (unitKind(u) || {} as { arm?: Arm }).arm || "land") as Arm; }
@@ -83,18 +83,31 @@ export function unitLegAt(u: Unit, T: number): [TrackPt, TrackPt] | null {
   const a = tr[p.i], b = tr[p.i + 1];
   return a.lon === b.lon && a.lat === b.lat ? null : [a, b];
 }
-/** 兵力剩几成（对入场时的兵力）：降了不到 2% 或无从可取＝null */
-export function unitLoss(u: Unit, T: number): number | null {
+/** 记号形状：没设或认不得＝方块 */
+export function unitShape(u: Unit): MarkShape { return u.shape === "ci" || u.shape === "tri" ? u.shape : "sq"; }
+/** 满编（人）：自己填的优先，否则取兵力基线，再否则取入场时的兵力；无从可取＝null */
+export function unitFull(u: Unit): number | null {
   const tr = u.track || [];
-  if (!tr.length) return null;
-  const base = unitStrengthAt(u, tr[0].t) || 0, cur = unitStrengthAt(u, T) || 0;
-  return base > 0 && cur > 0 && cur < base * 0.98 ? cur / base : null;
+  return parseStrength(u.full) ?? parseStrength(u.strength) ?? (tr.length ? unitStrengthAt(u, tr[0].t) : null);
 }
-/** 没选中的部队尾迹回看多久：全部航点时间跨度的 5%，钳在 1/24～1/3（战术图上是 1～8 小时） */
-export function trailWindow(units: Unit[] | undefined): number {
-  let lo = Infinity, hi = -Infinity;
-  for (const u of units || []) for (const q of u.track || []) { if (q.t < lo) lo = q.t; if (q.t > hi) hi = q.t; }
-  return hi > lo ? Math.max(1 / 24, Math.min(1 / 3, (hi - lo) * 0.05)) : 0.25;
+/** 记号填到几成：当前 ÷ 满编，超过按满；当前或满编无从可取＝满 */
+export function unitFillAt(u: Unit, T: number): number {
+  const cur = unitStrengthAt(u, T) || 0, full = unitFull(u) || 0;
+  return cur > 0 && full > 0 ? Math.min(1, cur / full) : 1;
+}
+/** 当刻状态：航点上写的优先（旧档的对峙照读）；没写而正在走的＝行进；都不是＝null */
+export function unitStateAt(u: Unit, T: number): string | null {
+  return unitStatusAt(u, T) || (unitLegAt(u, T) ? "march" : null);
+}
+/** 当刻朝向箭头的长短与粗细（倍数）：取所处航段起点那一航点上记的（同 facing），没记或未入场＝1 */
+export function unitArrowAt(u: Unit, T: number): { L: number; W: number } {
+  const p = unitPos(u, T), q = p ? (u.track || [])[p.i] : null;
+  return { L: arrowMul(q && q.arrL, ARR_L), W: arrowMul(q && q.arrW, ARR_W) };
+}
+/** 箭头倍数的读法（清洗与表单同钳）：正数钳进 [lo, hi]，其余＝1 */
+export function arrowMul(v: unknown, [lo, hi]: readonly [number, number]): number {
+  const x = +(v as number);
+  return x > 0 && isFinite(x) ? Math.min(hi, Math.max(lo, x)) : 1;
 }
 
 /** 兵力落库归一：只认纯数字（或纯数字串），返回「人」数；空/文本/非正数一律 null＝不设此键。
@@ -209,12 +222,12 @@ export function unitStatusAt(u: Unit, T: number): string | null {
 }
 
 /* ── 阵形足印（2026-07 特化柱B）：正面×纵深×朝向——万人步阵与二千轻骑不再同框等大。
-   全部可选：无 frontKm ＝ 无足印 ＝ 标准兵棋框逐位不变（旧档零变化）。 ── */
+   全部可选：无 frontKm ＝ 无足印 ＝ 只画记号、没有前沿线。 ── */
 
 /** 未显式给纵深时的正面:纵深比——战列的常见观感（2km 正面配 0.33km 纵深） */
 export const DEPTH_RATIO = 6;
 
-/** 阵形尺寸（km）：无正面＝null＝走标准框；纵深缺省由正面派生 */
+/** 阵形尺寸（km）：无正面＝null＝只画记号；纵深缺省由正面派生 */
 export function unitFootKm(u: Unit): { front: number; depth: number } | null {
   const f = +(u.frontKm as number) || 0;
   if (!(f > 0)) return null;
@@ -236,18 +249,18 @@ export function bearingDeg(meta: Meta | undefined, lon1: number, lat1: number, l
 }
 
 /** 部队在 T 的朝向（度）：所处航段起点的显式 facing 优先（同 st「自该航点起生效」之规），
-    否则取行进方向——行军纵队本就朝行进向；驻止（末航点后）沿用上一段方向；无从可取＝正北。 */
-export function unitFacingAt(meta: Meta | undefined, u: Unit, T: number): number {
+    否则取行进方向——行军纵队本就朝行进向；驻止（末航点后）沿用上一段方向；未入场或无从可取（没设过、也没走过）＝null。
+    要一个方位画阵位的调用方自己兜正北；朝向箭头见 null 就不画 */
+export function unitFacingAt(meta: Meta | undefined, u: Unit, T: number): number | null {
   const p = unitPos(u, T);
-  if (!p) return 0;
+  if (!p) return null;
   const tr = u.track || [];
   const f = +(tr[p.i] || {}).facing!;
   if (isFinite(f)) return ((f % 360) + 360) % 360;
   const nxt = tr[p.i + 1];
   const fwd = nxt ? bearingDeg(meta, tr[p.i].lon, tr[p.i].lat, nxt.lon, nxt.lat) : null;
   if (fwd != null) return fwd;
-  const prv = p.i > 0 ? bearingDeg(meta, tr[p.i - 1].lon, tr[p.i - 1].lat, tr[p.i].lon, tr[p.i].lat) : null;
-  return prv ?? 0;
+  return p.i > 0 ? bearingDeg(meta, tr[p.i - 1].lon, tr[p.i - 1].lat, tr[p.i].lon, tr[p.i].lat) : null;
 }
 
 /** 阵位条四角的经纬（绘制与拾取同源）：在地面 km 空间按朝向转出再折回度——

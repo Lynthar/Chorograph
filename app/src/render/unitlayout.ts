@@ -1,29 +1,45 @@
-/* 部队在屏上怎么摆：各支的位置（阵位条或标准框）、同处并成的一摞、同一上级并成的军级记号、
-   同一上级挨着的阵位条圈成的一组。绘制与拾取共用这一份——点你看得见的那一个。 */
-import { project, visibleWorldCopies, type Camera } from "../core/projection.ts";
+/* 部队在屏上怎么摆：各支的记号（方块 / 圆 / 三角）与前沿线、同处并成的一摞、同一上级并成的军级记号、
+   同一上级挨着的前沿线圈成的一组。绘制与拾取共用这一份——点你看得见的那一个。 */
+import { minDppFor, project, visibleWorldCopies, type Camera } from "../core/projection.ts";
 import { footCornersLL, isCmd, unitFacingAt, unitFootKm, unitOrg, unitPos, unitStrengthAt, type UnitPos } from "../core/units.ts";
 import { pointInPoly } from "../core/geometry.ts";
 import type { Meta, Unit, World } from "../core/types.ts";
 
-/** 足印够宽才改画阵位条：正面屏宽 ≤ 此值＝标准框 */
+/** 足印够宽才另画前沿线：正面屏宽 ≤ 此值＝只有记号 */
 export const BAR_MIN_PX = 34;
-/** 一摞的牌面（px） */
-export const STACK_W = 36, STACK_H = 22;
-/** 同阵营的标准框相距不到 STACK_R 并成一摞；同一上级的不到 ORG_R 并成军级记号；同一上级的阵位条外接盒间隔不到 GROUP_GAP 圈成一组 */
-const STACK_R = 30, ORG_R = 64, GROUP_GAP = 40;
+/** 自动时记号的半径（px）：放大到这张图的底取 MARK_R（直径 12），每缩远一倍收 MARK_STEP，收到 MARK_MIN（直径 9）为止——
+    只为缩远了还看得见，不往大里放 */
+export const MARK_R = 6, MARK_MIN = 4.5, MARK_STEP = .5;
+/** 这一帧记号的半径。meta.markPx 有＝手动定值；缺键＝自动，按当前缩放相对这张图放大到底的那一档算（不随视口大小变） */
+export function markRadius(cam: Camera, meta: Meta | undefined): number {
+  const px = +((meta || {}).markPx as number);
+  if (px > 0) return px / 2;
+  const floor = minDppFor(meta, NaN), k = cam.degPerPx > 0 && floor > 0 ? Math.log2(cam.degPerPx / floor) : 0;
+  return Math.max(MARK_MIN, Math.min(MARK_R, MARK_R - MARK_STEP * k));
+}
+/** 一摞的牌面比单支的记号大两成 */
+const STACK_K = 1.2;
+/** 以记号半径为单位：同阵营的记号相距不到 STACK_D 并成一摞；同一上级的不到 ORG_D 并成军级记号 */
+const STACK_D = 3, ORG_D = 6.4;
+/** 同一上级的前沿线外接盒间隔不到 GROUP_GAP 圈成一组 */
+const GROUP_GAP = 40;
 /** 军级记号的成员散到离记号这么远、且不少于三支才画轮廓 */
 const HULL_FAR = 34;
 
 export interface UnitSpot {
   u: Unit; p: UnitPos; x: number; y: number;
-  /** 阵位条四角屏幕坐标（前左→前右→后右→后左）；null＝标准框态 */
+  /** 前沿线的四角屏幕坐标（前左→前右→后右→后左）；null＝不画前沿线 */
   foot: [number, number][] | null;
+  /** 记号的半径（px） */
+  r: number;
+  /** 记号沿自己的前沿线挪了多少（前缘向量的倍数，让开别的记号）；没挪＝不带 */
+  sl?: number;
 }
 /** 一摞：members 按兵力从大到小（点选轮换的次序）；org 非空＝军级记号，位置在成员的兵力加权中心 */
-export interface UnitStack { members: UnitSpot[]; x: number; y: number; org: string; hull: [number, number][] | null }
+export interface UnitStack { members: UnitSpot[]; x: number; y: number; org: string; hull: [number, number][] | null; /** 牌面的半径 */ r: number }
 export interface UnitGroup { members: UnitSpot[]; hull: [number, number][]; org: string }
 export interface UnitLayout {
-  /** 各自单画的：阵位条在真实位置，落单的标准框互相与一摞推开之后的位置 */
+  /** 各自单画的：有前沿线的在真实位置，落单的记号互相与一摞推开之后的位置 */
   singles: UnitSpot[];
   stacks: UnitStack[];
   groups: UnitGroup[];
@@ -33,20 +49,20 @@ export interface UnitLayout {
   lifted: UnitSpot[];
 }
 
-/** 各在场部队的屏幕位（真实位置）。足印正面屏宽过 BAR_MIN_PX 的是阵位条，其余是标准框 */
+/** 各在场部队的屏幕位（真实位置）。足印正面屏宽过 BAR_MIN_PX 的另带前沿线（朝向无从可取按正北摆） */
 export function unitSpots(cam: Camera, meta: Meta | undefined, world: World, T: number): UnitSpot[] {
-  const spots: UnitSpot[] = [];
+  const spots: UnitSpot[] = [], r = markRadius(cam, meta);
   for (const u of world.units || []) {
     const p = unitPos(u, T); if (!p) continue;
     const [x, y] = project(cam, p.lon, p.lat);
     const fk = unitFootKm(u);
     let foot: [number, number][] | null = null;
     if (fk) {
-      const pts = footCornersLL(meta, p.lon, p.lat, fk.front, fk.depth, unitFacingAt(meta, u, T))
+      const pts = footCornersLL(meta, p.lon, p.lat, fk.front, fk.depth, unitFacingAt(meta, u, T) ?? 0)
         .map(q => project(cam, q[0], q[1]) as [number, number]);
       if (Math.hypot(pts[1][0] - pts[0][0], pts[1][1] - pts[0][1]) > BAR_MIN_PX) foot = pts;
     }
-    spots.push({ u, p, x, y, foot });
+    spots.push({ u, p, x, y, foot, r });
   }
   return spots;
 }
@@ -64,10 +80,21 @@ export function footBox(foot: number[][]): Box {
   for (const q of foot) { if (q[0] < x0) x0 = q[0]; if (q[0] > x1) x1 = q[0]; if (q[1] < y0) y0 = q[1]; if (q[1] > y1) y1 = q[1]; }
   return { x0, y0, x1, y1 };
 }
-/** 记号的外接盒：阵位条取四角的，标准框 26×17 */
-export const spotBox = (s: UnitSpot): Box => s.foot ? footBox(s.foot) : { x0: s.x - 13, y0: s.y - 8.5, x1: s.x + 13, y1: s.y + 8.5 };
+/** 记号离前沿线留的缝（px） */
+export const MARK_GAP = 2;
+/** 记号画在哪：有前沿线的贴在线中点的后侧（两军接战时前沿线挨着，骑在线上的两个记号会叠在一起），其余在部队位置 */
+export function markAt(s: UnitSpot): [number, number] {
+  if (!s.foot) return [s.x, s.y];
+  const f = s.foot, sl = s.sl || 0, fx = (f[0][0] + f[1][0]) / 2 + (f[1][0] - f[0][0]) * sl, fy = (f[0][1] + f[1][1]) / 2 + (f[1][1] - f[0][1]) * sl;
+  const dx = f[3][0] - f[0][0], dy = f[3][1] - f[0][1], L = Math.hypot(dx, dy) || 1, k = (s.r + MARK_GAP) / L;
+  return [fx + dx * k, fy + dy * k];
+}
+/** 记号的外接盒 */
+export const spotBox = (s: UnitSpot): Box => { const [x, y] = markAt(s), r = s.r + 2; return { x0: x - r, y0: y - r, x1: x + r, y1: y + r }; };
+/** 一摞右上露出的两层各错开多少 */
+export const stackStep = (k: UnitStack): number => k.r / 4;
 /** 一摞的外接盒（牌面加右上露出的两层） */
-export const stackBox = (k: UnitStack): Box => ({ x0: k.x - STACK_W / 2, y0: k.y - STACK_H / 2 - 6, x1: k.x + STACK_W / 2 + 6, y1: k.y + STACK_H / 2 });
+export const stackBox = (k: UnitStack): Box => { const r = k.r + 1, o = 2 * stackStep(k); return { x0: k.x - r, y0: k.y - r - o, x1: k.x + r + o, y1: k.y + r }; };
 
 function convexHull(pts: [number, number][]): [number, number][] {
   const p = pts.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
@@ -96,7 +123,7 @@ const sideKey = (u: Unit): string => u.faction || "";
 /** 摆位。sel＝选中的部队 id：它们若在一摞里，另在真实位置单画（lifted），摞本身不变——选中不让牌面与标签跳动。
     指挥部不起摞，一摞至少两支不是指挥部的。 */
 export function layoutUnits(cam: Camera, meta: Meta | undefined, world: World, T: number, sel?: ReadonlySet<string> | null): UnitLayout {
-  const spots = unitSpots(cam, meta, world, T);
+  const spots = unitSpots(cam, meta, world, T), R = markRadius(cam, meta);
   const out: UnitLayout = { singles: [], stacks: [], groups: [], grouped: new Set(), lifted: [] };
   const n = new Map<UnitSpot, number>();
   for (const s of spots) n.set(s, +(unitStrengthAt(s.u, T) as number) || 0);
@@ -111,26 +138,26 @@ export function layoutUnits(cam: Camera, meta: Meta | undefined, world: World, T
     const k = sideKey(s.u) + "|" + org, a = byOrg.get(k);
     if (a) a.push(s); else byOrg.set(k, [s]);
   }
-  for (const ms of byOrg.values()) for (const idx of clusters(ms.length, (i, j) => dist(ms[i], ms[j]) < ORG_R)) {
+  for (const ms of byOrg.values()) for (const idx of clusters(ms.length, (i, j) => dist(ms[i], ms[j]) < ORG_D * R)) {
     const mem = idx.map(i => ms[i]);
     if (!enough(mem)) continue;
     let sw = 0, sx = 0, sy = 0;
     for (const s of mem) { const w = Math.max(n.get(s)!, 1); sw += w; sx += s.x * w; sy += s.y * w; used.add(s); }
     const x = sx / sw, y = sy / sw, far = Math.max(...mem.map(s => Math.hypot(s.x - x, s.y - y)));
-    out.stacks.push({ members: mem, x, y, org: unitOrg(mem[0].u),
+    out.stacks.push({ members: mem, x, y, org: unitOrg(mem[0].u), r: R * STACK_K,
       hull: far > HULL_FAR && mem.length >= 3 ? inflate(convexHull(mem.map(s => [s.x, s.y] as [number, number])), 13) : null });
   }
   /* 剩下的按距离并：兵力大的先当种子 */
   for (const seed of boxes) {
     if (used.has(seed) || isCmd(seed.u)) continue;
-    const mem = boxes.filter(s => !used.has(s) && sideKey(s.u) === sideKey(seed.u) && dist(s, seed) < STACK_R);
+    const mem = boxes.filter(s => !used.has(s) && sideKey(s.u) === sideKey(seed.u) && dist(s, seed) < STACK_D * R);
     if (!enough(mem)) continue;
     mem.forEach(s => used.add(s));
-    out.stacks.push({ members: mem, x: seed.x, y: seed.y, org: "", hull: null });
+    out.stacks.push({ members: mem, x: seed.x, y: seed.y, org: "", hull: null, r: R * STACK_K });
   }
-  /* 落单的标准框与一摞压在一起就沿较浅的一轴推开 */
+  /* 落单的记号与一摞压在一起就沿较浅的一轴推开 */
   const lone = boxes.filter(s => !used.has(s)).map(s => ({ ...s }));
-  const mv: { o: { x: number; y: number }; w: number; h: number }[] = [...out.stacks.map(o => ({ o, w: STACK_W + 6, h: STACK_H + 8 })), ...lone.map(o => ({ o, w: 28, h: 19 }))];
+  const mv: { o: { x: number; y: number }; w: number; h: number }[] = [...out.stacks.map(o => ({ o, w: 2.5 * o.r + 2, h: 2.5 * o.r + 4 })), ...lone.map(o => ({ o, w: 2 * o.r + 4, h: 2 * o.r + 4 }))];
   for (let it = 0; it < 8; it++) for (let i = 0; i < mv.length; i++) for (let j = i + 1; j < mv.length; j++) {
     const a = mv[i], b = mv[j];
     const ox = (a.w + b.w) / 2 + 2 - Math.abs(a.o.x - b.o.x), oy = (a.h + b.h) / 2 + 2 - Math.abs(a.o.y - b.o.y);
@@ -140,8 +167,17 @@ export function layoutUnits(cam: Camera, meta: Meta | undefined, world: World, T
   }
   const bars = spots.filter(s => s.foot);
   out.singles = [...bars, ...lone];
+  /* 有前沿线的：记号压着别的记号时沿自己的线往两头挪（兵力大的先占），不出线头；挪不开就留在中点 */
+  const taken: Box[] = [...out.stacks.map(stackBox), ...lone.map(spotBox)];
+  const hit = (b: Box): boolean => taken.some(q => b.x0 < q.x1 && b.x1 > q.x0 && b.y0 < q.y1 && b.y1 > q.y0);
+  for (const s of bars.slice().sort((a, b) => n.get(b)! - n.get(a)!)) {
+    const f = s.foot!, L = Math.hypot(f[1][0] - f[0][0], f[1][1] - f[0][1]) || 1, room = Math.max(0, L / 2 - s.r - 2) / L;
+    const k = [0, -.5, .5, -1, 1].map(t => t * room).find(q => { s.sl = q; return !hit(spotBox(s)); });
+    s.sl = k || undefined;
+    taken.push(spotBox(s));
+  }
   if (sel && sel.size) for (const s of used) if (sel.has(s.u.id)) out.lifted.push(s);
-  /* 同一上级、挨着的阵位条圈成一组 */
+  /* 同一上级、挨着的前沿线圈成一组 */
   const barOrg = new Map<string, UnitSpot[]>();
   for (const s of bars) {
     const org = unitOrg(s.u); if (!org) continue;
@@ -164,27 +200,25 @@ export function layoutUnits(cam: Camera, meta: Meta | undefined, world: World, T
 export interface UnitHit { u: Unit; held: Unit | null; stack: UnitSpot[] | null }
 
 /** 拾取部队（x/y 为 CSS 像素，自带世界拷贝循环；摆位与绘制同一份）。
-    阵位条＝落在四角围出的条内，距离折成与标准框同一量纲（条心 0 → 条边 12），点在条心胜过旁边框的边缘。
-    一摞＝点牌面：选中的若在这一摞里，轮到它的下一支，否则取兵力最大的那支。 */
+    记号＝落在记号外扩 2 px 的方盒里（太小的记号按 8 px 判），距离 0–7；有前沿线的另认四角围出的阵位，距离 7–12——
+    点在记号上胜过旁边阵位的边缘。一摞＝点牌面：选中的若在这一摞里，轮到它的下一支，否则取兵力最大的那支。 */
 export function pickUnit(cam: Camera, meta: Meta | undefined, world: World, T: number, x: number, y: number, sel?: ReadonlySet<string> | null): UnitHit | null {
   let held: Unit | null = null, hd = Infinity, stack: UnitSpot[] | null = null, sd = Infinity;
   for (const shift of visibleWorldCopies(cam, meta)) {
     const lay = layoutUnits({ ...cam, lonShift: shift }, meta, world, T, sel);
     for (const sp of [...lay.singles, ...lay.lifted]) {
       let d: number;
-      if (sp.foot) {
-        if (!pointInPoly(x, y, sp.foot)) continue;
+      const [mx, my] = markAt(sp), md = Math.max(Math.abs(x - mx), Math.abs(y - my)), reach = Math.max(8, sp.r + 2);
+      if (md < reach) d = md / reach * 7;
+      else if (sp.foot && pointInPoly(x, y, sp.foot)) {
         const cx = (sp.foot[0][0] + sp.foot[2][0]) / 2, cy = (sp.foot[0][1] + sp.foot[2][1]) / 2;
         const half = Math.hypot(sp.foot[0][0] - cx, sp.foot[0][1] - cy) || 1;
-        d = Math.min(12, Math.hypot(x - cx, y - cy) / half * 12);
-      } else {
-        d = Math.max(Math.abs(x - sp.x) / 1.5, Math.abs(y - sp.y));
-        if (d >= 12) continue;
-      }
+        d = Math.min(12, 7 + Math.hypot(x - cx, y - cy) / half * 5);
+      } else continue;
       if (d < hd) { hd = d; held = sp.u; }
     }
     for (const k of lay.stacks) {
-      const d = Math.max(Math.abs(x - k.x) / (STACK_W / 2 + 2), Math.abs(y - k.y) / (STACK_H / 2 + 2)) * 12;
+      const d = Math.max(Math.abs(x - k.x), Math.abs(y - k.y)) / (k.r + 3) * 12;
       if (d < 12 && d < sd) { sd = d; stack = k.members; }
     }
   }

@@ -275,20 +275,20 @@ describe("阵形足印与朝向（柱B）", () => {
     assert.ok(d > 39 && d < 42, `等经纬差东北向≈${d}°（cos 折算后偏北）`);
   });
 
-  it("unitFacingAt：显式优先 → 行进方向 → 驻止沿用上一段 → 无从可取＝正北", () => {
+  it("unitFacingAt：显式优先 → 行进方向 → 驻止沿用上一段 → 无从可取或未入场＝null", () => {
     const u: Unit = { id: "a", kind: "inf", track: [
       { t: 0, lon: 100, lat: 30 },                  // →正东行进
       { t: 1, lon: 101, lat: 30, facing: 200 },     // 显式朝向（自此生效）
       { t: 2, lon: 101, lat: 31 }                   // 驻止：沿用上一段（正北）
     ] };
-    near(unitFacingAt(META, u, 0), 90, 1e-9);
-    near(unitFacingAt(META, u, 0.5), 90, 1e-9, );
-    near(unitFacingAt(META, u, 1), 200, 1e-9);
-    near(unitFacingAt(META, u, 1.5), 200, 1e-9, );
-    near(unitFacingAt(META, u, 9), 0, 1e-9);        // 末航点后驻止＝上一段方位（正北）
-    assert.strictEqual(unitFacingAt(META, { id: "b", kind: "inf", track: [{ t: 0, lon: 100, lat: 30 }] }, 0), 0, "单点无从可取＝正北");
-    assert.strictEqual(unitFacingAt(META, u, -5), 0, "未入场＝0");
-    near(unitFacingAt(META, { id: "c", kind: "inf", track: [{ t: 0, lon: 100, lat: 30, facing: -90 }] }, 0), 270, 1e-9);
+    near(unitFacingAt(META, u, 0)!, 90, 1e-9);
+    near(unitFacingAt(META, u, 0.5)!, 90, 1e-9, );
+    near(unitFacingAt(META, u, 1)!, 200, 1e-9);
+    near(unitFacingAt(META, u, 1.5)!, 200, 1e-9, );
+    near(unitFacingAt(META, u, 9)!, 0, 1e-9);        // 末航点后驻止＝上一段方位（正北）
+    assert.strictEqual(unitFacingAt(META, { id: "b", kind: "inf", track: [{ t: 0, lon: 100, lat: 30 }] }, 0), null, "单点无从可取＝null（朝向箭头不画）");
+    assert.strictEqual(unitFacingAt(META, u, -5), null, "未入场＝null");
+    near(unitFacingAt(META, { id: "c", kind: "inf", track: [{ t: 0, lon: 100, lat: 30, facing: -90 }] }, 0)!, 270, 1e-9);
   });
 
   it("footCornersLL：朝北时前缘在北、正面沿东西；正面/纵深为真实 km", () => {

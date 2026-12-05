@@ -9,7 +9,7 @@ import { nodeVisibleAt, noteHit, noteMeasure, type NodeGateOpts, type NoteMeasur
 import { riverDrawn, riverNear, riverShape, riverWpx } from "./edges.ts";
 import { riverWidest } from "./rivers.ts";
 import { kmPerDeg } from "../core/geo.ts";
-import type { Edge, Meta, World, WorldNode } from "../core/types.ts";
+import type { Edge, Meta, Op, World, WorldNode } from "../core/types.ts";
 
 /** 点到线段距离（拾取共用） */
 function segDist(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
@@ -62,26 +62,30 @@ export function pickEdge(
   return best;
 }
 
-/** 作战线拾取（可见规则与 drawOps 一致：事件当年或事件被选中）；命中容差随线宽。
-    对齐旧 pickOpD——arrows 图层关闭则不拾取。返回 {evId,i}。 */
+/** 作战线拾取（可见规则与 drawOps 一致：独立的线按时段，事件点上的按事件当年或事件被选中）；命中容差随线宽。
+    对齐旧 pickOpD——arrows 图层关闭则不拾取。返回 {evId,i}，独立的线 evId＝null。 */
 export function pickOp(
   cam: Camera, meta: Meta | undefined, world: World, yearNow: number,
   x: number, y: number, layers?: Record<string, boolean>, selId?: string | null
-): { evId: string; i: number } | null {
+): { evId: string | null; i: number } | null {
   if (layers && layers.arrows === false) return null;
-  let best: { evId: string; i: number } | null = null, bd = Infinity;
+  let best: { evId: string | null; i: number } | null = null, bd = Infinity;
   for (const shift of visibleWorldCopies(cam, meta)) {
     const c2: Camera = { ...cam, lonShift: shift };
+    const near = (op: Op, evId: string | null, i: number): void => {
+      const pp = projectSeq(c2, op.pts);
+      const tol = Math.max(7, (op.w || 3) / 2 + 5);
+      for (let k = 1; k < pp.length; k++) {
+        const d = segDist(x, y, pp[k - 1][0], pp[k - 1][1], pp[k][0], pp[k][1]);
+        if (d < tol && d < bd) { bd = d; best = { evId, i }; }
+      }
+    };
+    (world.ops || []).forEach((op, i) => { if (activeAt(op, yearNow)) near(op, null, i); });
     for (const ev of world.nodes) {
       if (ev.type !== "event" || !ev.ops) continue;
       ev.ops.forEach((op, i) => {
         if (!opVisibleAt(ev, op, yearNow) && ev.id !== selId) return;   // 与 drawOps 同规则（分相位）
-        const pp = projectSeq(c2, op.pts);
-        const tol = Math.max(7, (op.w || 3) / 2 + 5);
-        for (let k = 1; k < pp.length; k++) {
-          const d = segDist(x, y, pp[k - 1][0], pp[k - 1][1], pp[k][0], pp[k][1]);
-          if (d < tol && d < bd) { bd = d; best = { evId: ev.id, i }; }
-        }
+        near(op, ev.id, i);
       });
     }
   }

@@ -36,6 +36,8 @@ export function fmtKm(km: number): string {
 }
 
 /** #rgb/#rrggbb → [r,g,b]；非法色值 null */
+/** 部队颜色的合法写法（#rrggbb，颜色输入框只出这一种）：校验与清洗同读 */
+export const HEX6 = /^#[0-9a-fA-F]{6}$/;
 export function hexRGB(hex: string | undefined): [number, number, number] | null {
   if (!/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(hex || "")) return null;
   const h = (hex as string).replace("#", "");

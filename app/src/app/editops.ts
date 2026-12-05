@@ -7,11 +7,11 @@ import { clampToFrame, inFrame, mapFrame } from "../core/frame.ts";
 import { DH_MAX_M, elevUnitM } from "../core/elev.ts";
 import { erodeMode, erodePending, type ErodeMode } from "../core/erode.ts";
 import { brushZones, encodeZones, paintedZones, zoneGeom } from "../core/climzone.ts";
-import { newId, parseKV, tget } from "../core/util.ts";
+import { HEX6, newId, parseKV, tget } from "../core/util.ts";
 import { activeAt } from "../core/time.ts";
 import { genRiverEdges, riverCells } from "../core/world.ts";
-import { TRACK_OK, isModern, setUnitPoint, unitKind, unitPos, type TrackKey } from "../core/units.ts";
-import { ALL_KINDS, armOptional, canonComposite, CERTAINTY, MZ_MAX, parseComposite, UNIT_KINDS } from "../core/constants.ts";
+import { TRACK_OK, arrowMul, isModern, setUnitPoint, unitKind, unitPos, type TrackKey } from "../core/units.ts";
+import { ALL_KINDS, ARR_L, ARR_W, armOptional, canonComposite, CERTAINTY, MZ_MAX, parseComposite, UNIT_KINDS } from "../core/constants.ts";
 import type { Grid } from "../core/grid.ts";
 import type { Arm, Asset, BaseOverrides, BBox, Certainty, Decor, Edge, Faction, HeightOverride, Meta, NodeRange, Op, Owner, Phase, TerrainId, TerrainOverride, TrackPt, Unit, UpliftOverride, World, WorldNode } from "../core/types.ts";
 
@@ -307,22 +307,36 @@ export function changeNodeType(n: WorldNode, type: string, yearNow: number, vali
   }
 }
 
-/* —— 作战线（事件点 ops[]；对齐旧 opDraw 落库 / opDel）—— */
-/** 新增一条作战线到事件点：side/troop/label 空、w=3（同旧 push 默认）。返回新下标；非事件/缺失=null */
-export function addOp(w: World, evId: string, kind: Op["kind"], pts: [number, number][]): number | null {
+/* —— 作战线：事件点的 ops[]（战略图画攻势线与防线）与 world.ops（战术图上独立的防线与轨迹）。evId＝null 指后者 —— */
+/** 一条作战线所在的数组（不建）；事件点缺失或不是事件点＝null */
+export function opsOf(w: World, evId: string | null): Op[] | null {
+  if (evId == null) return w.ops || null;
   const ev = w.nodes.find(n => n.id === evId);
-  if (!ev || ev.type !== "event") return null;
-  const ops = ev.ops || (ev.ops = []);
-  ops.push({ kind, pts, side: null, troop: "", label: "", w: 3 });
+  return ev && ev.type === "event" ? ev.ops || null : null;
+}
+/** 新画的线多粗：轨迹细（它是细虚线），其余 3（同旧 push 默认） */
+export const OP_W0: Record<Op["kind"], number> = { attack: 3, defense: 3, trail: 1.5 };
+/** 新增一条作战线：side/troop/label 空。evId＝null 加进 world.ops。返回新下标；事件点缺失或不是事件点＝null */
+export function addOp(w: World, evId: string | null, kind: Op["kind"], pts: [number, number][]): number | null {
+  let ops: Op[];
+  if (evId == null) ops = w.ops || (w.ops = []);
+  else {
+    const ev = w.nodes.find(n => n.id === evId);
+    if (!ev || ev.type !== "event") return null;
+    ops = ev.ops || (ev.ops = []);
+  }
+  ops.push({ kind, pts, side: null, troop: "", label: "", w: OP_W0[kind] });
   return ops.length - 1;
 }
 
-/** 删一条作战线（空了删 ops 整键，同旧 opDel） */
-export function removeOp(w: World, evId: string, i: number): boolean {
-  const ev = w.nodes.find(n => n.id === evId);
-  if (!ev || !ev.ops || !(i >= 0 && i < ev.ops.length)) return false;
-  ev.ops.splice(i, 1);
-  if (!ev.ops.length) delete ev.ops;
+/** 删一条作战线（空了删整键，同旧 opDel） */
+export function removeOp(w: World, evId: string | null, i: number): boolean {
+  const ops = opsOf(w, evId);
+  if (!ops || !(i >= 0 && i < ops.length)) return false;
+  ops.splice(i, 1);
+  if (ops.length) return true;
+  if (evId == null) delete w.ops;
+  else delete w.nodes.find(n => n.id === evId)!.ops;
   return true;
 }
 
@@ -665,6 +679,7 @@ export function removeFaction(w: World, id: string): boolean {
     if (n.owners) { n.owners = n.owners.filter(o => o.faction !== id); if (!n.owners.length) delete n.owners; }
   });
   w.nodes.forEach(n => { (n.ops || []).forEach(op => { if (op.side === id) op.side = null; }); });
+  (w.ops || []).forEach(op => { if (op.side === id) op.side = null; });
   (w.units || []).forEach(u => { if (u.faction === id) u.faction = null; });   // 部队悬空归属（旧版同漏，一并修）
   return true;
 }
@@ -775,6 +790,15 @@ export function setUnitWaypointFacing(w: World, id: string, i: number, deg: stri
   return true;
 }
 
+/** 设/清第 i 行航点上朝向箭头的长短或粗细（倍数，钳进 ARR_L / ARR_W；空或非正＝删键回 1 倍）——自该航点起生效，同 facing 之规 */
+export function setUnitWaypointArrow(w: World, id: string, i: number, key: "arrL" | "arrW", raw: string): boolean {
+  const p = trackRow(w, id, i);
+  if (!p) return false;
+  const v = parseFloat(raw);
+  if (v > 0 && isFinite(v)) p[key] = arrowMul(v, key === "arrL" ? ARR_L : ARR_W); else delete p[key];
+  return true;
+}
+
 /** 设/清第 i 行航点的存量（兵力/速度/士气/飞行高度；空或非法=删键回落到上一次声明或部队级基线）。
     ⚠ 与 st/facing 不同，存量缺省＝「没变」而非「回默认」——回溯语义在 core 的 unitStrengthAt 一族里，
     这里只管落键：兵力/速度须 >0，士气收 0–100、飞行高度 ≥0（0 都是有意义的值，不能当空处理）。 */
@@ -802,15 +826,16 @@ export function setUnitRing(w: World, id: string, key: "vision" | "range", km: n
   return true;
 }
 
-/** 设阵形/防区朝向（度，0＝正北顺时针）：写**所处航段起点**那一航点——`unitFacingAt` 读的正是它，
-    于是拖一次只改当前这一段的朝向，后面几段各自保留。⚠ 整点展开（`{...旧点, facing}`）＝别的键不掉。 */
-export function setUnitFacing(w: World, id: string, T: number, deg: number): boolean {
+/** 设朝向（度，0＝正北顺时针），给了 L 就连箭头长短（倍数）一起设：写**所处航段起点**那一航点——`unitFacingAt` 与
+    `unitArrowAt` 读的正是它，于是拖一次只改当前这一段，后面几段各自保留。⚠ 整点展开（`{...旧点, facing}`）＝别的键不掉。 */
+export function setUnitFacing(w: World, id: string, T: number, deg: number, L?: number): boolean {
   const u = (w.units || []).find(x => x.id === id);
   if (!u || !isFinite(deg)) return false;
   const p = unitPos(u, T);
   if (!p) return false;
-  const tr = u.track || [];
-  tr[p.i] = { ...tr[p.i], facing: ((Math.round(deg) % 360) + 360) % 360 };
+  const tr = u.track || [], q: TrackPt = { ...tr[p.i], facing: ((Math.round(deg) % 360) + 360) % 360 };
+  if (L != null && isFinite(L)) { const k = +arrowMul(L, ARR_L).toFixed(2); if (k === 1) delete q.arrL; else q.arrL = k; }
+  tr[p.i] = q;
   return true;
 }
 
@@ -861,7 +886,7 @@ function putNonNeg<K extends string>(o: { [P in K]?: number }, key: K, s: string
 
 /** 部队表单一次提交（旧 uf_save 语义：名称空则保留、速度>0 才设否则删；火力/视野同机制：>0 才设否则删。
     提交火力时一并清掉旧多圈 ranges（归一为单值 range；旧档只读回退在渲染层）。 */
-export interface UnitFormValues { 名称: string; faction: string; kind: string; arm?: string; strength: string; strengthUnit?: string; speed: string; morale?: string; note: string; range?: string; fire?: string; arcDeg?: string; vision?: string; eyeM?: string; radar?: string; radarM?: string; radarTgtM?: string; altM?: string; frontKm?: string; depthKm?: string; org?: string }
+export interface UnitFormValues { 名称: string; faction: string; kind: string; arm?: string; strength: string; strengthUnit?: string; full?: string; shape?: string; color?: string; speed: string; morale?: string; note: string; range?: string; fire?: string; arcDeg?: string; vision?: string; eyeM?: string; radar?: string; radarM?: string; radarTgtM?: string; altM?: string; frontKm?: string; depthKm?: string; org?: string }
 export function applyUnitForm(u: Unit, v: UnitFormValues): void {
   if (v.名称) u.名称 = v.名称;
   u.faction = v.faction || null;
@@ -876,6 +901,13 @@ export function applyUnitForm(u: Unit, v: UnitFormValues): void {
   /* 兵力＝「人」数值单值：输入 × 单位倍率（人/千/万）后取整（人数无小数），>0 才存否则删键（同速度/火力之规） */
   const sv = parseFloat(v.strength) * Math.max(1, parseFloat(v.strengthUnit || "1") || 1);
   if (isFinite(sv) && sv > 0) u.strength = Math.round(sv); else delete u.strength;
+  /* 记号三栏（缺席＝不动）：满编同兵力的单位与取整、空删；方块与认不得的形状删键；颜色空＝跟派系 */
+  if (v.full !== undefined) {
+    const fv = parseFloat(v.full) * Math.max(1, parseFloat(v.strengthUnit || "1") || 1);
+    if (isFinite(fv) && fv > 0) u.full = Math.round(fv); else delete u.full;
+  }
+  if (v.shape !== undefined) { if (v.shape === "ci" || v.shape === "tri") u.shape = v.shape; else delete u.shape; }
+  if (v.color !== undefined) { if (HEX6.test(v.color)) u.color = v.color; else delete u.color; }
   const spv = parseFloat(v.speed);
   if (spv > 0) u.speed = spv; else delete u.speed;
   /* 士气 0–100：0＝崩溃是有意义的值，故判据是 isFinite 而非 >0；空/非法＝删键（未记录） */
@@ -897,7 +929,7 @@ export function applyUnitForm(u: Unit, v: UnitFormValues): void {
   putPos(u, "vision", v.vision); putNonNeg(u, "eyeM", v.eyeM);
   putPos(u, "radar", v.radar); putNonNeg(u, "radarM", v.radarM); putNonNeg(u, "radarTgtM", v.radarTgtM);
   putNonNeg(u, "altM", v.altM);   // 飞行高度基线（海拔 0 合法）
-  /* 阵形足印（柱B）：>0 才存否则删键——无正面＝无足印＝标准框逐位不变 */
+  /* 阵形足印：>0 才存否则删键——无正面＝无足印＝只画记号 */
   if (v.frontKm !== undefined) { const fk = parseFloat(v.frontKm); if (fk > 0) u.frontKm = fk; else delete u.frontKm; }
   if (v.depthKm !== undefined) { const dk = parseFloat(v.depthKm); if (dk > 0) u.depthKm = dk; else delete u.depthKm; }
   u.note = v.note;

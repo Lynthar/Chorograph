@@ -5,7 +5,7 @@
    注意分级红线：凡旧版能打开的档，这里绝不能报 fatal（"旧档无损打开"是 验收）。 */
 import { ALL_KINDS, CERTAINTY, CLIMATE, DECOR, EDGE_STYLE, EVENT_TYPES, EXAG_RANGE, LEGACY_KIND, LEGACY_TYPE, MZ_MAX, NODE_STYLE, UNIT_KINDS, isValidTerrain } from "./constants.ts";
 import { parseStrength } from "./units.ts";
-import { tget } from "./util.ts";
+import { HEX6, tget } from "./util.ts";
 import { ERODE_MODES } from "./erode.ts";
 import { MAX_RUN_DIM, runsDims } from "./territory.ts";
 import { DH_MAX_M, elevUnitM, upliftOn } from "./elev.ts";
@@ -45,7 +45,7 @@ export function validateWorld(w: unknown): ValidateResult {
   else if (!Array.isArray(o.nodes)) F("nodes", "nodes 不是数组");
 
   /* —— 数组字段成员必须是对象（否则打开即崩=fatal）；字段本身非数组则会被清空补齐=warning —— */
-  const listFields = ["factions", "nodes", "edges", "decor", "terrainOverrides", "heightOverrides", "upliftOverrides", "upliftDraft", "units", "events", "assets"];
+  const listFields = ["factions", "nodes", "edges", "decor", "terrainOverrides", "heightOverrides", "upliftOverrides", "upliftDraft", "units", "events", "assets", "ops"];
   /* 涂改上限 400 万（2026-08 审查修正，原 30 万）：闸的前提是「正常世界远够不到」，而编辑器
      自身已够得到——140km 战术图 196 万格、20km 笔刷一 dab ≈3.1 万条，重涂几分钟即破 30 万，
      导出的图再导入反被自己的闸拒掉（能保存出的档必须能再导入）。400 万＝格数上限 260 万 ×
@@ -154,6 +154,14 @@ export function validateWorld(w: unknown): ValidateResult {
     if (id != null && id !== "" && !factionIds.has(String(id))) W(path, `引用了不存在的派系「${String(id)}」`);
   };
 
+  /** 作战线：normalize 会剔坏成员/坏折线，这里仅提示（红线：不 fatal） */
+  const checkOp = (p: string, op: unknown): void => {
+    if (!isObj(op)) { W(p, "作战线成员不是对象，打开时将被剔除"); return; }
+    if (Array.isArray(op.pts) && (op.pts as unknown[]).length > 100000) { F(`${p}.pts`, "折线点数过多（疑损坏或恶意档）"); return; }
+    const usable = Array.isArray(op.pts)
+      && (op.pts as unknown[]).filter(q => Array.isArray(q) && isFinite(Number(q[0])) && isFinite(Number(q[1]))).length >= 2;
+    if (!usable) W(p, "作战线需要至少 2 个有效 [经,纬] 坐标点，打开时将被剔除");
+  };
   /* —— 地点 —— */
   const nodeIds = new Set<string>();
   const nodes = Array.isArray(o.nodes) ? (o.nodes as Record<string, unknown>[]) : [];
@@ -181,13 +189,7 @@ export function validateWorld(w: unknown): ValidateResult {
       if (isObj(ow)) { refFaction(`${p}.owners[${j}].faction`, ow.faction); checkTimed(`${p}.owners[${j}]`, ow); }
       else W(`${p}.owners[${j}]`, "归属沿革成员不是对象");
     });
-    if (Array.isArray(n.ops)) n.ops.forEach((op, j) => {   // 作战线：normalize 会剔坏成员/坏折线，这里仅提示（红线：不 fatal）
-      if (!isObj(op)) { W(`${p}.ops[${j}]`, "作战线成员不是对象，打开时将被剔除"); return; }
-      if (Array.isArray(op.pts) && (op.pts as unknown[]).length > 100000) { F(`${p}.ops[${j}].pts`, "折线点数过多（疑损坏或恶意档）"); return; }
-      const usable = Array.isArray(op.pts)
-        && (op.pts as unknown[]).filter(q => Array.isArray(q) && isFinite(Number(q[0])) && isFinite(Number(q[1]))).length >= 2;
-      if (!usable) W(`${p}.ops[${j}]`, "作战线需要至少 2 个有效 [经,纬] 坐标点，打开时将被剔除");
-    });
+    if (Array.isArray(n.ops)) n.ops.forEach((op, j) => checkOp(`${p}.ops[${j}]`, op));
     checkTimed(p, n);
   });
 
@@ -315,6 +317,9 @@ export function validateWorld(w: unknown): ValidateResult {
       W(`${p}.range`, `「${nk.名}」无远程投射能力，火力圈不会绘制`);
     refFaction(`${p}.faction`, u.faction);
     if (u.org != null && typeof u.org !== "string") W(`${p}.org`, "上级不是文本，将被忽略");
+    if (u.shape != null && u.shape !== "ci" && u.shape !== "tri" && u.shape !== "sq") W(`${p}.shape`, `未知记号形状「${String(u.shape)}」，按方块画`);
+    if (u.full != null && parseStrength(u.full) == null) W(`${p}.full`, "满编不是正数，将被忽略");
+    if (u.color != null && !(typeof u.color === "string" && HEX6.test(u.color))) W(`${p}.color`, "部队颜色不是 #rrggbb，按派系色画");
     if (u.track != null && !Array.isArray(u.track)) W(`${p}.track`, "航点不是数组，将被清空");
     if (Array.isArray(u.track) && u.track.length > 100000) F(`${p}.track`, "航点数过多（疑损坏或恶意档）");   // 位置插值逐帧遍历航点
     else if (Array.isArray(u.track)) {
@@ -327,6 +332,8 @@ export function validateWorld(w: unknown): ValidateResult {
       });
     }
   });
+
+  if (Array.isArray(o.ops)) (o.ops as unknown[]).forEach((op, j) => checkOp(`ops[${j}]`, op));
 
   if (fOver) fatal.push({ path: "", msg: `……另有 ${fOver} 条致命问题从略` });
   if (wOver) warnings.push({ path: "", msg: `……另有 ${wOver} 条提示从略` });
