@@ -684,7 +684,7 @@ export function setMode(m: ShellMode): void {
    选中一条线时同时把其事件设为选中（selSig），线在非当年也随之可见（overlay 的 selId）；
    一次选中期间的多次改动合并为一步撤销（opDirty），与拖动同为 pushHistoryOnce + mutateWorldLive。 */
 let opDirty = false;
-/** 进入画线态（事件点表单「画攻势线 / 画防线」与「军」面板「画防线 / 画轨迹」触发）：清掉当前选中 */
+/** 进入画线态（事件点表单「画攻势线 / 画防线」与「军」面板「画防线 / 画轨迹 / 画补给线」触发）：清掉当前选中 */
 export function startOpDraw(evId: string | null, kind: Op["kind"]): void {
   clearOpSel();
   opDrawSig.value = { evId, kind };

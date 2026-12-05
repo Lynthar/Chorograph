@@ -115,10 +115,10 @@ export interface Faction extends Timed {
   [k: string]: unknown;
 }
 
-/** 作战线：攻势线与防线只在战略图上新画（挂在战役事件点上）；防线与轨迹在战术图上是独立的线（world.ops）。
+/** 作战线：攻势线与防线只在战略图上新画（挂在战役事件点上）；防线、轨迹与补给线在战术图上是独立的线（world.ops）。
     旧战术图里挂在事件点上的攻势线照旧显示、能删、不能改 */
 export interface Op extends Timed {
-  kind: "attack" | "defense" | "trail";
+  kind: "attack" | "defense" | "trail" | "supply";   // supply＝补给线：只是标注，画线方向＝补给流向（reverse 掉头），不判通断
   pts: [number, number][];
   side?: string | null; troop?: string; label?: string; w?: number; reverse?: boolean;
   dash?: boolean;   // 虚线（佯动/隐蔽机动/撤退/复原推断）
@@ -284,7 +284,7 @@ export interface World {
   baseOverrides?: BaseOverrides;        // 手动档下侵蚀看到的涂改（可选键；见 BaseOverrides）
   upliftDraft?: UpliftOverride[];       // 造山 / 造盆地涂了还没应用的目标（整份，将替换 upliftOverrides）：只画示意、不进地形；与已应用的相同就不留这个键
   units: Unit[];
-  ops?: Op[];                           // 战术图上独立的线（防线与轨迹，不挂事件点；可选键，缺省不落盘）
+  ops?: Op[];                           // 战术图上独立的线（防线、轨迹与补给线，不挂事件点；可选键，缺省不落盘）
   assets?: Asset[];                  // 自定义印章资产（可选键，缺省不落盘——同 heightOverrides）
   climateZones?: ClimateZone[];         // 气候分区（core/climzone；可选键，缺省不落盘；只进观感）
   terrainSnap?: TerrainSnap;            // 母图快照（见 TerrainSnap；meta.terrain === "snapshot" 的图读它；可选键，缺省不落盘）

@@ -307,15 +307,15 @@ export function changeNodeType(n: WorldNode, type: string, yearNow: number, vali
   }
 }
 
-/* —— 作战线：事件点的 ops[]（战略图画攻势线与防线）与 world.ops（战术图上独立的防线与轨迹）。evId＝null 指后者 —— */
+/* —— 作战线：事件点的 ops[]（战略图画攻势线与防线）与 world.ops（战术图上独立的防线、轨迹与补给线）。evId＝null 指后者 —— */
 /** 一条作战线所在的数组（不建）；事件点缺失或不是事件点＝null */
 export function opsOf(w: World, evId: string | null): Op[] | null {
   if (evId == null) return w.ops || null;
   const ev = w.nodes.find(n => n.id === evId);
   return ev && ev.type === "event" ? ev.ops || null : null;
 }
-/** 新画的线多粗：轨迹细（它是细虚线），其余 3（同旧 push 默认） */
-export const OP_W0: Record<Op["kind"], number> = { attack: 3, defense: 3, trail: 1.5 };
+/** 新画的线多粗：轨迹与补给线细（同 render/edges 的 TRAIL_W、SUPPLY_W），其余 3（同旧 push 默认） */
+export const OP_W0: Record<Op["kind"], number> = { attack: 3, defense: 3, trail: 1.5, supply: 2 };
 /** 新增一条作战线：side/troop/label 空。evId＝null 加进 world.ops。返回新下标；事件点缺失或不是事件点＝null */
 export function addOp(w: World, evId: string | null, kind: Op["kind"], pts: [number, number][]): number | null {
   let ops: Op[];

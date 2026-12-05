@@ -3,15 +3,15 @@
    在检查器改名设属性，再按住列表项拖到地图放置（HTML5 DnD→画布 drop 落首航点）；画布点击恒为选择。
    战略图（2026-07-31 起可摆基础部队）走同一套流程，只是时刻粒度为年/月、属性只到基础五项。
    ⚠超速标记只给选中的部队（图上的全程路线与检查器卡）（可达性预算只算选中部队且只在战术图算，见 orchestrate 的编排 effect）。
-   战术图另有「线」一节：防线与轨迹是独立的线（world.ops），在这里直接画；战略图的作战线挂在战役事件点上、在事件点表单里画。 */
+   战术图另有「线」一节：防线、轨迹与补给线是独立的线（world.ops），在这里直接画；战略图的作战线挂在战役事件点上、在事件点表单里画。 */
 import { fmtStrength, unitKind, unitMoraleAt, unitPos, unitSpeedAt, unitStrengthAt } from "../core/units.ts";
 import { addUnitUnplaced } from "../app/editops.ts";
 import { flyReqSig, isTacSig, modeSig, mutateWorld, opDrawSig, opSelSig, selSig, selectOp, setMode, showToast, startOpDraw, worldSig, yearSig } from "../app/state.ts";
 import { activeAt } from "../core/time.ts";
 import type { Op } from "../core/types.ts";
 
-/** 独立的线的名字与记号（列表与画线提示同读） */
-const LINE_NAME: Record<"defense" | "trail", string> = { defense: "🛡 防线", trail: "〰 轨迹" };
+/** 线的记号与名字（列表、画线提示与按钮同读；攻势线只出现在旧战术图里） */
+const LINE: Record<Op["kind"], { icon: string; name: string }> = { attack: { icon: "⚔", name: "攻势线" }, defense: { icon: "🛡", name: "防线" }, trail: { icon: "〰", name: "轨迹" }, supply: { icon: "📦", name: "补给线" } };
 
 /** 战术图的线：画线按钮 + 已有的线（点一下选中，编辑在地图上的悬浮框） */
 function FreeLines() {
@@ -19,17 +19,18 @@ function FreeLines() {
   const T = yearSig.value;
   const draw = opDrawSig.value, sel = opSelSig.value;
   const ops = world.ops || [];
-  const arm = (kind: "defense" | "trail") => { if (modeSig.peek() !== "edit") setMode("edit"); startOpDraw(null, kind); };
-  const nameOf = (op: Op, i: number): string => op.troop || op.label || `${op.kind === "trail" ? "轨迹" : op.kind === "defense" ? "防线" : "攻势线"} ${i + 1}`;
+  const arm = (kind: Op["kind"]) => { if (modeSig.peek() !== "edit") setMode("edit"); startOpDraw(null, kind); };
+  const nameOf = (op: Op, i: number): string => op.troop || op.label || `${LINE[op.kind].name} ${i + 1}`;
   return (
     <>
       <div class="sec">线<span class="cnt">{ops.length}</span></div>
       <div class="seg">
-        <button type="button" class="tbtn" title="画一道防线：按住拖一笔，齿在画线方向左侧（画完可翻转）" onClick={() => arm("defense")}>{LINE_NAME.defense}</button>
-        <button type="button" class="tbtn" title="画一条轨迹（细虚线）：部队走过或要走的路，按住拖一笔" onClick={() => arm("trail")}>{LINE_NAME.trail}</button>
+        <button type="button" class="tbtn" title="画一道防线：按住拖一笔，齿在画线方向左侧（画完可翻转）" onClick={() => arm("defense")}>{LINE.defense.icon} {LINE.defense.name}</button>
+        <button type="button" class="tbtn" title="画一条轨迹（细虚线）：部队走过或要走的路，按住拖一笔" onClick={() => arm("trail")}>{LINE.trail.icon} {LINE.trail.name}</button>
+        <button type="button" class="tbtn" title="画一条补给线（细点划线，沿线小箭头＝补给流向）：从后方往部队按住拖一笔；只是标注，不判通断" onClick={() => arm("supply")}>{LINE.supply.icon} {LINE.supply.name}</button>
       </div>
       {draw && draw.evId == null && (
-        <div class="hint">画{draw.kind === "trail" ? "轨迹" : "防线"}中——在地图上<b>按住拖一笔</b>，松手成线；Esc / 右键取消。</div>
+        <div class="hint">画{LINE[draw.kind].name}中——在地图上<b>按住拖一笔</b>{draw.kind === "supply" ? "（从后方画向部队）" : ""}，松手成线；Esc / 右键取消。</div>
       )}
       {ops.length > 0 && (
         <div class="rows">
@@ -37,7 +38,7 @@ function FreeLines() {
             <button key={i} type="button" class={"unit tr" + (sel && sel.evId == null && sel.i === i ? " sel" : "")} style={activeAt(op, T) ? undefined : { opacity: .55 }}
               title={activeAt(op, T) ? "点一下选中，在地图上的悬浮框里编辑" : "这一刻不在显示时段里（选中后照样能改）"}
               onClick={() => selectOp(null, i)}>
-              <span class="un"><b>{op.kind === "trail" ? "〰" : op.kind === "defense" ? "🛡" : "⚔"} {nameOf(op, i)}</b></span>
+              <span class="un"><b>{LINE[op.kind].icon} {nameOf(op, i)}</b></span>
             </button>
           ))}
         </div>

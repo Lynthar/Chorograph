@@ -33,8 +33,8 @@ function Legend() {
       <div class="lgrow"><span class="lgs" style={{ borderTop: "4px double #7a5a30", height: 0 }} />道路(双线)
         <span class="lgs" style={{ borderTop: "3px solid #3f7fc4", height: 0 }} />河流</div>
       <div class="lgrow"><span class="lgs" style={{ borderTop: "3px dotted #a03aa0", height: 0 }} />商路(紫点线)</div>
-      <div class="lgrow"><span class="lgs" style={{ color: "#b0202a" }}>➤</span>攻势线　<span class="lgs" style={{ color: "#b0202a" }}>⊥</span>防线(齿=正面)　<span class="lgs" style={{ color: "#b0202a" }}>┄</span>轨迹</div>
-      <div class="sub">战略图的作战线在事件当年或选中该事件点时显示（事件点未发生=淡显）；战术图的防线与轨迹按自己的时段显示。</div>
+      <div class="lgrow"><span class="lgs" style={{ color: "#b0202a" }}>➤</span>攻势线　<span class="lgs" style={{ color: "#b0202a" }}>⊥</span>防线(齿=正面)　<span class="lgs" style={{ color: "#b0202a" }}>┄</span>轨迹　<span class="lgs" style={{ color: "#b0202a" }}>-·›</span>补给线</div>
+      <div class="sub">战略图的作战线在事件当年或选中该事件点时显示（事件点未发生=淡显）；战术图的防线、轨迹与补给线按自己的时段显示。</div>
       <div class="lgrow"><span class="lgs">■●▲</span>部队记号（形状的含义在设置里约定）</div>
       <div class="sub">颜色填到几成＝当前兵力 ÷ 满编，越淡＝士气越低；角上小图标＝行进 / 防御 / 交战 / 溃退；箭头＝朝向。</div>
       <div class="lgrow"><span class="lgs" style={{ color: "#5c4022" }}>◌</span>等高线(示意高程)　<span class="lgs" style={{ color: "#667" }}>◯</span>地点范围(虚线圈)</div>

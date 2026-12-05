@@ -380,7 +380,8 @@ function opChevrons(ctx: CanvasRenderingContext2D, pts: [number, number][], w: n
 const OP_EDGE = "rgba(251,247,234,.92)";
 
 /* 作战线（战役事件点的 ops[] 与战术图上独立的 world.ops）：攻势=纸色衬边、沿线方向标、末端实心箭头，防线=行进方向左侧齿线
-   （reverse 翻面），轨迹=细虚线（不带箭头、齿与方向标）；线色=所属派系（缺省红）。折线经 projectSeq 投影（跨 ±180° 不横穿全屏）。 */
+   （reverse 翻面），轨迹=细虚线（不带箭头、齿与方向标），补给线=细点划线加沿线小箭头（画线方向＝补给流向）；
+   线色=所属派系（缺省红）。折线经 projectSeq 投影（跨 ±180° 不横穿全屏）。 */
 /** 画一条作战线（叠加层与画线预览共用；ctx 已按 dpr 缩放、CSS 像素坐标系）。
     selected=true 在主描边下垫一圈泥金光晕表示选中。
     field：troop·label 注记经它互相避让并占位（落点见 opLabelPos）；预览调用不传。 */
@@ -388,14 +389,15 @@ export function drawOp(ctx: CanvasRenderingContext2D, cam: Camera, op: Op, world
   const pts = projectSeq(cam, op.pts);
   if (pts.length < 2) return;
   const col = (op.side && world.factions.find(f => f.id === op.side)?.color) || "#b0202a";
-  const trail = op.kind === "trail";
-  const w = trail ? Math.min(op.w || TRAIL_W, TRAIL_W_MAX) : op.w || 3;
-  ctx.lineJoin = "round"; ctx.lineCap = trail ? "butt" : "round";
+  const trail = op.kind === "trail", supply = op.kind === "supply";
+  const w = trail ? Math.min(op.w || TRAIL_W, TRAIL_W_MAX) : supply ? Math.min(op.w || SUPPLY_W, SUPPLY_W_MAX) : op.w || 3;
+  ctx.lineJoin = "round"; ctx.lineCap = trail || supply ? "butt" : "round";
   const trace = () => { ctx.beginPath(); pts.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.stroke(); };
-  if (trail) {   // 轨迹：一律细虚线，垫一道纸色边
+  if (trail || supply) {   // 轨迹＝细虚线、补给线＝细点划线，都垫一道纸色边
     if (selected) { ctx.strokeStyle = "rgba(202,164,90,.5)"; ctx.lineWidth = w + 9; trace(); }
     ctx.strokeStyle = "rgba(251,247,234,.8)"; ctx.lineWidth = w + 2; trace();
-    ctx.setLineDash([5, 3.5]); ctx.strokeStyle = col; ctx.lineWidth = w; trace(); ctx.setLineDash([]);
+    ctx.setLineDash(supply ? SUPPLY_DASH : [5, 3.5]); ctx.strokeStyle = col; ctx.lineWidth = w; trace(); ctx.setLineDash([]);
+    if (supply) supplyArrows(ctx, op.reverse ? pts.slice().reverse() : pts, w, col);   // reverse＝掉头（同防线的翻面）
   } else drawOpBody(ctx, pts, op, col, w, selected, trace);
   const txt = [op.troop, op.label].filter(Boolean).join("·");
   if (txt) {
@@ -406,6 +408,42 @@ export function drawOp(ctx: CanvasRenderingContext2D, cam: Camera, op: Op, world
 }
 /** 轨迹的缺省粗细与上限（px）：它是细虚线，粗了就成了路 */
 export const TRAIL_W = 1.5, TRAIL_W_MAX = 2.2;
+/** 补给线的缺省粗细与上限（px）与点划（px）：比轨迹略粗，点划与轨迹的等长虚线一眼分得开 */
+export const SUPPLY_W = 2, SUPPLY_W_MAX = 2.6;
+const SUPPLY_DASH = [10, 3, 2.5, 3];
+/** 补给线小箭头的间距与离两头的最小距离（px） */
+const SUPPLY_GAP = 70, SUPPLY_END = 24;
+/** 补给线沿线小箭头的落点（屏幕 px）与朝向（单位向量，＝画线方向）：两头各让 SUPPLY_END、其间均匀，
+    短得放不下两头的也在正中给一个——方向就是这条线要说的事，不能因为短就不画 */
+export function supplyTicks(pts: [number, number][]): { x: number; y: number; ux: number; uy: number }[] {
+  const seg: number[] = [];
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) { const L = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]); seg.push(L); total += L; }
+  if (!(total > 1e-6)) return [];
+  const span = total - 2 * SUPPLY_END, n = span > 0 ? Math.floor(span / SUPPLY_GAP) + 1 : 1;
+  const out: { x: number; y: number; ux: number; uy: number }[] = [];
+  for (let k = 0, i = 0, run = 0; k < n; k++) {
+    const d = span > 0 ? SUPPLY_END + span * (k + 0.5) / n : total / 2;
+    while (i < seg.length - 1 && (run + seg[i] < d || seg[i] < 1e-6)) run += seg[i++];
+    const a = pts[i], b = pts[i + 1], L = seg[i] || 1, t = Math.min(1, Math.max(0, (d - run) / L));
+    out.push({ x: a[0] + (b[0] - a[0]) * t, y: a[1] + (b[1] - a[1]) * t, ux: (b[0] - a[0]) / L, uy: (b[1] - a[1]) / L });
+  }
+  return out;
+}
+/** 补给线的沿线小箭头：开口「›」，尖朝画线方向，垫纸色 */
+function supplyArrows(ctx: CanvasRenderingContext2D, pts: [number, number][], w: number, col: string): void {
+  const s = 3.5 + w * 1.2;
+  ctx.save(); ctx.lineCap = "round"; ctx.lineJoin = "round";
+  for (const t of supplyTicks(pts)) {
+    const chev = () => {
+      ctx.beginPath(); ctx.moveTo(t.x - t.ux * s - t.uy * s * 0.8, t.y - t.uy * s + t.ux * s * 0.8);
+      ctx.lineTo(t.x, t.y); ctx.lineTo(t.x - t.ux * s + t.uy * s * 0.8, t.y - t.uy * s - t.ux * s * 0.8); ctx.stroke();
+    };
+    ctx.strokeStyle = OP_EDGE; ctx.lineWidth = 3.6; chev();
+    ctx.strokeStyle = col; ctx.lineWidth = 1.6; chev();
+  }
+  ctx.restore();
+}
 /** 攻势线与防线的线身（衬边、主线、箭头或齿） */
 function drawOpBody(ctx: CanvasRenderingContext2D, pts: [number, number][], op: Op, col: string, w: number, selected: boolean, trace: () => void): void {
   if (op.dash) ctx.setLineDash([Math.max(7, w * 2.2), Math.max(5, w * 1.8)]);   // 虚线（佯动/隐蔽/撤退）；箭头与防线齿保持实画

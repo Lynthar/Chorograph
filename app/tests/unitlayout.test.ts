@@ -8,11 +8,11 @@ import { isCmd, unitArrowAt, unitFacingAt, unitFillAt, unitFull, unitLegAt, unit
 import { MARK_MIN, MARK_R, layoutUnits, markAt, markPoly, markRadius, markTurn, pickUnit, spotBox, unitSelSet } from "../src/render/unitlayout.ts";
 import { placeUnitLabels, type UnitLabel } from "../src/render/unitlabels.ts";
 import { createLabelField } from "../src/render/labels.ts";
-import { opLabelPos } from "../src/render/edges.ts";
+import { drawOp, opLabelPos, supplyTicks } from "../src/render/edges.ts";
 import { addOp, applyUnitForm, opsOf, removeFaction, removeOp, setUnitFacing, setUnitWaypointArrow } from "../src/app/editops.ts";
 import { normalizeWorld } from "../src/core/world.ts";
 import { validateWorld } from "../src/core/validate.ts";
-import type { Meta, Unit, World } from "../src/core/types.ts";
+import type { Meta, Op, Unit, World } from "../src/core/types.ts";
 
 /* 手动记号 20 px（半径 10）：并摞 30 px、并军级记号 64 px，摆位的几何用例按这两个数写 */
 const META: Meta = { terrain: "plain", gridN: 48, mapKind: "tactical", markPx: 20 };
@@ -308,7 +308,7 @@ describe("记号几栏与箭头的读写", () => {
   });
 });
 
-describe("独立的线（战术图的防线与轨迹）", () => {
+describe("独立的线（战术图的防线、轨迹与补给线）", () => {
   it("evId＝null 加进 world.ops，删光删键；挂在事件点上的照旧", () => {
     const w = mk([]);
     w.nodes.push({ id: "ev", type: "event", lon: 1, lat: 1 } as World["nodes"][number]);
@@ -333,6 +333,52 @@ describe("独立的线（战术图的防线与轨迹）", () => {
     const w = normalizeWorld(ok);
     assert.deepEqual(w.ops, [{ kind: "trail", pts: [[1, 1], [3, 3]] }]);
     assert.ok(!("ops" in normalizeWorld({ meta: {}, nodes: [], ops: [{ pts: [] }] })));
+  });
+  it("补给线：缺省细，存档照存，掉头只改记号", () => {
+    const w = mk([]);
+    assert.equal(addOp(w, null, "supply", [[1, 1], [2, 2]]), 0);
+    assert.equal(w.ops![0].w, 2);
+    w.ops![0].reverse = true;
+    const back = normalizeWorld(JSON.parse(JSON.stringify(w)));
+    assert.deepEqual(back.ops, w.ops, "kind 与 reverse 原样读回");
+  });
+});
+
+describe("补给线的沿线小箭头", () => {
+  const span = (t: { x: number }[]) => t.map(q => q.x);
+  it("两头各让一段、其间均匀，尖朝画线方向", () => {
+    const t = supplyTicks([[0, 0], [100, 0], [300, 0]]);
+    assert.ok(t.length >= 3);
+    assert.ok(t[0].x >= 24 && t[t.length - 1].x <= 276, "不贴两头");
+    const gaps = span(t).slice(1).map((x, i) => x - span(t)[i]);
+    assert.ok(Math.max(...gaps) - Math.min(...gaps) < 1e-9, "间距相等");
+    assert.ok(t.every(q => q.ux === 1 && q.uy === 0));
+    const r = supplyTicks([[300, 0], [100, 0], [0, 0]]);
+    assert.ok(r.every(q => q.ux === -1), "倒着画＝箭头倒过来");
+  });
+  it("短得放不下两头的也在正中给一个；退化的线不给", () => {
+    assert.deepEqual(supplyTicks([[0, 0], [20, 0]]), [{ x: 10, y: 0, ux: 1, uy: 0 }]);
+    assert.deepEqual(supplyTicks([[5, 5], [5, 5]]), []);
+  });
+  it("画出来的箭头尖朝画线方向，reverse 掉头", () => {
+    /* 记下每个「起笔—尖—收笔」三点：箭头是开口折线，尖在中间那一点 */
+    const tips = (op: Op): number[] => {
+      const seq: [string, number, number][] = [];
+      const ctx = new Proxy({} as Record<string | symbol, unknown>, {
+        get: (t, k) => k in t ? t[k] : (...a: number[]) => { if (k === "moveTo" || k === "lineTo") seq.push([k, a[0], a[1]]); },
+        set: (t, k, v) => { t[k] = v; return true; }
+      }) as unknown as CanvasRenderingContext2D;
+      const cam: Camera = { lon0: 0.15, lat0: 0, degPerPx: 0.001, w: 400, h: 200, flat: true };
+      drawOp(ctx, cam, op, { meta: {}, nodes: [], edges: [], factions: [], units: [] } as unknown as World);
+      const out: number[] = [];
+      for (let i = 0; i + 2 < seq.length; i++) if (seq[i][0] === "moveTo" && seq[i + 1][0] === "lineTo" && seq[i + 2][0] === "lineTo" && seq[i + 3]?.[0] !== "lineTo")
+        out.push(seq[i + 1][1] - (seq[i][1] + seq[i + 2][1]) / 2);
+      return out;
+    };
+    const op: Op = { kind: "supply", pts: [[0, 0], [0.3, 0]] };
+    const fwd = tips(op), rev = tips({ ...op, reverse: true });
+    assert.ok(fwd.length > 0 && fwd.every(d => d > 0), "自西往东画：尖在东");
+    assert.ok(rev.length === fwd.length && rev.every(d => d < 0), "掉头：尖在西");
   });
 });
 
