@@ -97,7 +97,7 @@ export function visibleWorldCopies(cam: Camera, meta: Meta | undefined): number[
   return out.length ? out : [0];
 }
 
-/* 缩放下限随世界尺度自适应：放大到底≈5 m/像素；星球半径改了自动跟着变 */
+/* 旧版的放大下限≈5 m/像素（随每度公里变），黄金基准逐位钉着；放大上限另由 minDppFor 定 */
 export function minDegPerPx(meta: Meta | undefined): number {
   const k = kmPerDeg(meta);
   return (isFinite(k) && k > 0) ? Math.max(1e-6, 0.005 / k) : 0.004;
@@ -105,7 +105,7 @@ export function minDegPerPx(meta: Meta | undefined): number {
 
 /* 放大到底：比例尺停在本图种的 scaleFloorKm 那一档（core/scale；读数＝degPerPx × 每度公里，投影里两处 cos 抵消，与视中心纬度无关）。
    开了 zoomDataCap 的图种另按数据封顶：块层最细一档的格（类型格 ÷ TILE_MAX_X）占到 ZOOM_CELL_PX 个 CSS 像素为止，再放大只是把同一份数据拉成面片；两者取粗的一头。
-   之后过小图护栏：任何图至少 MIN_ZOOM_RANGE 倍可放大，否则小图的放大极限落在缩小极限之外、相机钉死在一个尺度上。 */
+   之后过小图护栏（任何图至少 MIN_ZOOM_RANGE 倍可放大，否则小图的相机钉死在一个尺度上），护栏不细过本图种的物理地板 pxFloorM。 */
 export const SCALE_BAR_PX = 110;                              // 比例尺条的目标宽度：drawScaleBar 与本规则的单一真源
 export const MIN_ZOOM_RANGE = 10;
 /** 数据封顶的像素数。格只按图自身的网格算，不取本机实际算出的块倍率：那个随内存档与计算进度变，上限跟着变＝同一张图时大时小 */
@@ -116,9 +116,10 @@ export const ZOOM_CELL_PX = 2.5;
  *   手编一个大的会连带放松放大这一头；非正或非有限＝当没有图幅，只按档位与物理地板定。
  */
 export function minDppFor(meta: Meta | undefined, fitDpp: number): number {
-  const phys = minDegPerPx(meta), k = kmPerDeg(meta);
-  if (!(isFinite(k) && k > 0)) return phys;
+  const k = kmPerDeg(meta);
+  if (!(isFinite(k) && k > 0)) return minDegPerPx(meta);
   const P = scaleProfile(meta);
+  const phys = Math.max(1e-6, P.pxFloorM / 1000 / k);
   const byScale = P.scaleFloorKm / (SCALE_BAR_PX * k);
   // 数据上限不粗过地点显隐最严一档：粗过它，大星球的整球图上最小一级地点放大到底也不显示
   const byData = P.zoomDataCap ? Math.min(gridStepDeg(meta) / TILE_MAX_X / ZOOM_CELL_PX, Math.min(...RANK_KM_PX) / k) : 0;

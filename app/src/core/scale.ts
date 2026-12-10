@@ -26,6 +26,8 @@ export interface ScaleProfile {
   readonly tiles: boolean;
   /** 放大到底时比例尺条（SCALE_BAR_PX 像素）对应的地面距离（公里） */
   readonly scaleFloorKm: number;
+  /** 放大的物理地板（米 / CSS 像素）：小图护栏放得再深也不细过它 */
+  readonly pxFloorM: number;
   /** 放大上限是否另按数据封顶：块层最细一档的格占到 ZOOM_CELL_PX 个 CSS 像素为止 */
   readonly zoomDataCap: boolean;
   /** 笔刷低端的定值档（名义直径，公里，自第 1 档起，至少一项）；其后各档自末项线性递增到 brushTopKm */
@@ -45,7 +47,8 @@ export const SCALE_PROFILES: Readonly<Record<MapKind, ScaleProfile>> = {
     cellCap: 2_600_000,       // 约主机精修预算高档的 1/4：域内战术图 4K 精修恒 ≥ 2×
     fineCap: 1_500_000,
     ultraCapK: 1, tiles: false,
-    scaleFloorKm: 0.5, zoomDataCap: false,
+    scaleFloorKm: 0.55,       // ＝5 m/px、比例尺停在 500 m 档；20 km 的小图靠护栏放到整图一屏的 1/10
+    pxFloorM: 1, zoomDataCap: false,
     brushLowKm: [0.1, 0.3, 0.5, 0.7, 1, 1.5, 2],   // 纯线性时第 2 档就到 742 m，100 m 格上 3、5 格宽的笔够不着
     brushTopKm: 20,
     heightStepsM: [1, 5, 10, 25, 50], heightAutoM: 10,
@@ -57,7 +60,9 @@ export const SCALE_PROFILES: Readonly<Record<MapKind, ScaleProfile>> = {
     cellCap: 1_500_000,       // 出厂星球全球图 1500×708＝106 万格在内
     fineCap: 2_400_000,
     ultraCapK: 0.5, tiles: true,
-    scaleFloorKm: 50, zoomDataCap: true,
+    scaleFloorKm: 50,
+    pxFloorM: 5,              // ＝minDegPerPx 的 5 m/px（黄金基准钉着那一份）
+    zoomDataCap: true,
     brushLowKm: [20],         // 线性低端本就逐档互异：相邻档差 15.48 km，半径约差一格
     brushTopKm: 500,
     heightStepsM: [10, 25, 50, 100, 250], heightAutoM: 50,

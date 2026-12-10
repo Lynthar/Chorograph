@@ -3011,9 +3011,9 @@ describe("架空历法扩充 core/calendar（月名/不等长月/一日的时与
   });
 });
 
-/* 缩放两头（2026-08-20 用户点单「战术图最小到 500m、战略图最小到 50km 比例尺」）：
-   放大到底＝比例尺档位，配「任何图至少 10× 可放大」的小图护栏，最内层是物理地板 minDegPerPx。
-   ⚠ 夹具自己算 fit（与 pointer.fitDpp 同式），免得拿实现自证。 */
+/* 缩放两头：放大到底＝比例尺档位（战术 500 m、战略 50 km），配「任何图至少 10× 可放大」的小图护栏，
+   最内层是按图种的物理地板 pxFloorM（战术 1 m/px，战略 5 m/px）。
+   ⚠ 夹具自己算 fit（与 host.dppRange 同式），免得拿实现自证。 */
 describe("缩放极限 minDppFor（比例尺档位 + 小图护栏 + 物理地板）", () => {
   const W = 1440, H = 900;
   const fitOf = (m: Meta): number => {
@@ -3029,10 +3029,26 @@ describe("缩放极限 minDppFor（比例尺档位 + 小图护栏 + 物理地板
   const SMALL: Meta = { worldModel: "sphere", planetRadiusKm: 6371,
     bbox: { lonMin: 100, lonMax: 103, latMin: 30, latMax: 33 } };                // 3°×3°≈330km
 
-  it("战术图：物理地板 5m/px 更严，档位轮不到说话＝现状逐位不变", () => {
+  const TAC20: Meta = { mapKind: "tactical", worldModel: "flat", kmPerDeg: 111.19,
+    bbox: { lonMin: 116, lonMax: 116 + 20 / 111.19, latMin: 29, latMax: 29 + 20 / 111.19 } };   // 20km 战场（最小一档）
+
+  it("战术大图：停在「500 m」档＝5 m/px，与旧的物理地板同值", () => {
     const v = minDppFor(TAC, fitOf(TAC));
-    assert.strictEqual(v, minDegPerPx(TAC));
-    assert.ok(Math.abs(kmPx(TAC, v) - 0.005) < 1e-9, "5 m/px ⇒ 比例尺目标 0.55km ⇒ 恰停在「500 m」档");
+    assert.ok(fitOf(TAC) / 10 > v, "前提：140km 的图护栏比档位粗，轮不到它");
+    assert.ok(Math.abs(kmPx(TAC, v) - 0.005) < 1e-12, "5 m/px ⇒ 比例尺目标 0.55km ⇒ 恰停在「500 m」档");
+    assert.ok(Math.abs(v / minDegPerPx(TAC) - 1) < 1e-15);
+  });
+  it("战术小图：护栏放到整图一屏的 1/10，不再被 5 m/px 挡住", () => {
+    const fit = fitOf(TAC20), v = minDppFor(TAC20, fit);
+    assert.ok(Math.abs(v - fit / 10) < 1e-15);
+    assert.ok(kmPx(TAC20, v) < 0.003, `20km 的图应放到 3 m/px 以内，实得 ${kmPx(TAC20, v) * 1000} m/px`);
+  });
+  it("战术图的物理地板 1 m/px：可见区再大，护栏也放不过它", () => {
+    const fit = 0.003 / kmPerDeg(TAC20);                                          // 整屏 3 m/px ⇒ 护栏要到 0.3 m/px
+    assert.ok(Math.abs(kmPx(TAC20, minDppFor(TAC20, fit)) - 0.001) < 1e-12);
+  });
+  it("无图幅（记号大小的锚）：战术图仍是 5 m/px，不随护栏变", () => {
+    for (const m of [TAC, TAC20]) assert.ok(Math.abs(kmPx(m, minDppFor(m, NaN)) - 0.005) < 1e-12);
   });
   it("战略大图：恰停在 50km 档（≈455 m/px）", () => {
     const v = minDppFor(STRAT, fitOf(STRAT));
