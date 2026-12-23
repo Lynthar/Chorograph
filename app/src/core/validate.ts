@@ -59,7 +59,9 @@ function objectChecks(F: Report, W: Report, hasFaction: (id: string) => boolean,
     if (Array.isArray(op.pts) && (op.pts as unknown[]).length > 100000) { F(`${p}.pts`, "折线点数过多（疑损坏或恶意档）"); return; }
     const usable = Array.isArray(op.pts)
       && (op.pts as unknown[]).filter(q => Array.isArray(q) && isFinite(Number(q[0])) && isFinite(Number(q[1]))).length >= 2;
-    if (!usable) W(p, "作战线需要至少 2 个有效 [经,纬] 坐标点，打开时将被剔除");
+    if (!usable) { W(p, "作战线需要至少 2 个有效 [经,纬] 坐标点，打开时将被剔除"); return; }
+    refFaction(`${p}.side`, op.side);
+    checkTimed(p, op);
   };
   const checkFaction = (p: string, f: Rec): void => {
     if (f.color != null && !/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(String(f.color)))
@@ -89,6 +91,7 @@ function objectChecks(F: Report, W: Report, hasFaction: (id: string) => boolean,
       if (cells != null && !Array.isArray(cells)) W(`${p}.paint[${k}].cells`, "涂域格坐标不是数组，打开时将被丢弃");
       else if (Array.isArray(cells) && cells.length > 4000000)
         F(`${p}.paint[${k}].cells`, "涂域格坐标过多（疑损坏或恶意档）");
+      checkTimed(`${p}.paint[${k}]`, L);
     });
   };
   const checkNode = (p: string, n: Rec): void => {
@@ -346,6 +349,7 @@ export function validateWorld(w: unknown): ValidateResult {
     if (u.shape != null && u.shape !== "ci" && u.shape !== "tri" && u.shape !== "sq") W(`${p}.shape`, `未知记号形状「${String(u.shape)}」，按方块画`);
     if (u.full != null && parseStrength(u.full) == null) W(`${p}.full`, "满编不是正数，将被忽略");
     if (u.color != null && !(typeof u.color === "string" && HEX6.test(u.color))) W(`${p}.color`, "部队颜色不是 #rrggbb，按派系色画");
+    if (u.ranges != null && !Array.isArray(u.ranges)) W(`${p}.ranges`, "火力圈不是数组，打开时将被丢弃");
     if (u.track != null && !Array.isArray(u.track)) W(`${p}.track`, "航点不是数组，将被清空");
     if (Array.isArray(u.track) && u.track.length > 100000) F(`${p}.track`, "航点数过多（疑损坏或恶意档）");   // 位置插值逐帧遍历航点
     else if (Array.isArray(u.track)) {

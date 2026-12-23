@@ -3402,7 +3402,10 @@ describe("导入不变量提示（一律 warning，不拒开）", () => {
     assert.ok(V({ units: [{ id: "u", kind: "inf", track: [{ t: 5, lon: 1, lat: 1 }, { t: 5, lon: 9, lat: 9 }] }] }).some(m => m.includes("只有最后一个生效")));
   });
   it("合法档零噪音（防守卫把正常数据也报一遍）", () => {
-    assert.deepStrictEqual(V({ nodes: [{ id: "n", type: "city", lon: 1, lat: 1, since: 100, until: 200 }],
+    assert.deepStrictEqual(V({ nodes: [{ id: "n", type: "city", lon: 1, lat: 1, since: 100, until: 200 },
+        { id: "e", type: "event", lon: 1, lat: 1, ops: [{ kind: "attack", pts: [[1, 1], [2, 2]], side: "f", since: 100, until: 200 }] }],
+      factions: [{ id: "f", paint: [{ cells: [[1, 1]], since: 100, until: 200 }, { runs: { pd: 0.5, d: [0, 0, 1] }, since: 200 }] }],
+      ops: [{ kind: "trail", pts: [[1, 1], [2, 2]], side: null }],
       units: [{ id: "u", kind: "inf", speed: 30, track: [{ t: 1, lon: 1, lat: 1 }, { t: 2, lon: 2, lat: 2 }] }] }), []);
   });
 });

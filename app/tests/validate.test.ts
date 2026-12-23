@@ -3,6 +3,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { validateWorld } from "../src/core/validate.ts";
+import { normalizeWorld } from "../src/core/world.ts";
 
 const long = (v: unknown) => new Array(100001).fill(v);
 const CASES: Record<string, { w: unknown; fatal?: string[]; warnings?: string[] }> = {
@@ -209,5 +210,30 @@ describe("存档校验逐条钉死：路径、文案、次序", () => {
     assert.strictEqual(lines(w)[50], "|……另有 10 条提示从略");
     const f = validateWorld({ meta: {}, nodes: new Array(60).fill(null) }).fatal;
     assert.strictEqual(lines(f)[50], "|……另有 10 条致命问题从略");
+  });
+});
+
+describe("涂域层与作战线的时段、作战线的派系、部队火力圈的形状", () => {
+  const V = (o: object) => { const v = validateWorld({ meta: {}, nodes: [], ...o }); assert.strictEqual(v.ok, true, "一律只提示、不拒开"); return v.warnings.map(i => `${i.path}|${i.msg}`); };
+  const pts = [[1, 1], [2, 2]];
+  const span = (a: number, b: number) => `起讫倒置（起 ${a} ≥ 讫 ${b}），该项在任何时刻都不会出现`;
+  it("涂域层：起讫倒置、相同、不是数字各报一条；正常与留空不出声", () => {
+    const paint = (L: object[]) => V({ factions: [{ id: "f", paint: L }] });
+    assert.deepStrictEqual(paint([{ cells: [], since: 5, until: 3 }, { cells: [], since: 5, until: 5 }, { runs: { pd: 0.5, d: [0, 0, 1] }, since: "x" }]),
+      ["factions[0].paint[0]|" + span(5, 3), "factions[0].paint[1]|" + span(5, 5), "factions[0].paint[2].since|不是数字，时段过滤将失准"]);
+    assert.deepStrictEqual(paint([{ cells: [], since: 3, until: 5 }, { cells: [], until: 5 }, { cells: [], since: null }]), []);
+  });
+  it("作战线：事件点上的与独立的都查起讫与派系；将被剔除的线只报那一条", () => {
+    const at = (op: object) => V({ factions: [{ id: "f" }], nodes: [{ id: "e", type: "event", lon: 1, lat: 1, ops: [op] }], ops: [op] });
+    assert.deepStrictEqual(at({ kind: "defense", pts, side: "没有", since: 8, until: 2 }), ["nodes[0].ops[0].side|引用了不存在的派系「没有」", "nodes[0].ops[0]|" + span(8, 2),
+      "ops[0].side|引用了不存在的派系「没有」", "ops[0]|" + span(8, 2)]);
+    for (const ok of [{ side: "f", since: 2, until: 8 }, { side: null }, { side: "" }, {}]) assert.deepStrictEqual(at({ kind: "defense", pts, ...ok }), [], JSON.stringify(ok));
+    assert.strictEqual(at({ kind: "defense", pts: [[1, 1]], side: "没有", since: 8, until: 2 }).length, 2);
+  });
+  it("部队火力圈不是数组：说一声会被丢弃；是数组就不出声", () => {
+    const about = (ranges: unknown) => V({ units: [{ id: "u", kind: "ballista", ranges }] }).filter(m => m.startsWith("units[0].ranges|"));
+    assert.deepStrictEqual(about("x"), ["units[0].ranges|火力圈不是数组，打开时将被丢弃"]);
+    assert.strictEqual((normalizeWorld({ meta: {}, nodes: [], units: [{ id: "u", ranges: "x" }] }).units[0] as { ranges?: unknown }).ranges, undefined, "校验说的「丢弃」要与打开时一致");
+    assert.deepStrictEqual(about([{ km: 3 }]), []);
   });
 });
