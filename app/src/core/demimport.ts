@@ -131,12 +131,12 @@ export interface DemAcc {
   /** 子格的「湿」票（低于 0 或无数据 +1、不低于 0 −1，饱和在 Int16）：判海在子格上连通，窄海峡才连得上大洋；子格超上限＝null，退回按格 */
   wet: Int16Array | null;
   n: Int32Array; nd: Int32Array;
-  sP: Float64Array; cP: Int32Array; sN: Float64Array; cN: Int32Array; sL: Float64Array; cL: Int32Array;
+  sP: Float64Array; cP: Int32Array; sN: Float64Array; cN: Int32Array; cZ: Int32Array; sL: Float64Array; cL: Int32Array;
   loA: Float32Array; hiA: Float32Array; loP: Float32Array; hiP: Float32Array;
 }
 export function demAcc(d: DemGrid, lake: Uint8Array | null): DemAcc {
   const N = d.sc * d.sr, f = (v: number) => new Float32Array(N).fill(v);
-  return { d, lake, wet: lakeMaskOk(d) ? new Int16Array(N * DEM_SUB * DEM_SUB) : null, n: new Int32Array(N), nd: new Int32Array(N), sP: new Float64Array(N), cP: new Int32Array(N), sN: new Float64Array(N), cN: new Int32Array(N),
+  return { d, lake, wet: lakeMaskOk(d) ? new Int16Array(N * DEM_SUB * DEM_SUB) : null, n: new Int32Array(N), nd: new Int32Array(N), sP: new Float64Array(N), cP: new Int32Array(N), sN: new Float64Array(N), cN: new Int32Array(N), cZ: new Int32Array(N),
     sL: new Float64Array(N), cL: new Int32Array(N), loA: f(Infinity), hiA: f(-Infinity), loP: f(Infinity), hiP: f(-Infinity) };
 }
 /** 累加一块：vals 行主序 bw×bh，块左上像素在这一层的 (x0, y0) */
@@ -156,8 +156,9 @@ export function demAdd(a: DemAcc, vals: Float64Array, bw: number, bh: number, x0
         a.sL[i] += v; a.cL[i]++;
         continue;
       }
-      if (v >= 0) { a.sP[i] += v; a.cP[i]++; if (v < a.loP[i]) a.loP[i] = v; if (v > a.hiP[i]) a.hiP[i] = v; if (wet && wet[li] > -32767) wet[li]--; }
-      else { a.sN[i] += v; a.cN[i]++; if (wet && wet[li] < 32767) wet[li]++; }
+      /* 恰为 0 的不算陆：不少高程产品把海面写成 0，算成陆样点整片海就成了 0 m 的平原。cZ 记其中恰为 0 的个数（它们不给床面） */
+      if (v > 0) { a.sP[i] += v; a.cP[i]++; if (v < a.loP[i]) a.loP[i] = v; if (v > a.hiP[i]) a.hiP[i] = v; if (wet && wet[li] > -32767) wet[li]--; }
+      else { a.sN[i] += v; a.cN[i]++; if (v === 0) a.cZ[i]++; if (wet && wet[li] < 32767) wet[li]++; }
       if (v < a.loA[i]) a.loA[i] = v;
       if (v > a.hiA[i]) a.hiA[i] = v;
     }
@@ -219,7 +220,7 @@ export function demLandform(mean: number, rel: number): Landform {
 export interface DemStats { cells: number; sea: number; lake: number; lakesSurface: number; lakesBed: number; filled: number; noBedSea: number }
 
 /**
- * 收尾：判海（多半样点低于 0 或无数据、且在子格上连到图幅边的格）、湖（水体掩膜过半的格，与不连大洋又深过 DEM_DRY_MIN_M 的低洼，四邻连通成片）、陆的高程与地貌地类，
+ * 收尾：判海（多半样点不高于 0 或无数据、且在子格上连到图幅边的格）、湖（水体掩膜过半的格，与不连大洋又深过 DEM_DRY_MIN_M 的低洼，四邻连通成片）、陆的高程与地貌地类，
  * 没有数据的格从最近的有数据格补；湖上量的是水面的湖把湖面钉上（湖岸八邻比它低的抬到它、最低那格恰为它），湖样点存 NaN。
  * @returns 打包好的世界（在 w 上挂 terrainSnap，原地改 w）与统计
  */
@@ -289,7 +290,7 @@ export function demFinish(w: World, a: DemAcc, cover: Uint32Array | null): DemSt
   const hm = new Float32Array(N).fill(NaN), lf: Landform[] = new Array(N), eco: Ecotype[] = new Array(N);
   let noBedSea = 0;
   for (let i = 0; i < N; i++) {
-    if (kind[i] === SEA) { if (a.cN[i]) hm[i] = a.sN[i] / a.cN[i]; else noBedSea++; continue; }
+    if (kind[i] === SEA) { const neg = a.cN[i] - a.cZ[i]; if (neg) hm[i] = a.sN[i] / neg; else noBedSea++; continue; }
     if (kind[i] === LAKE) continue;
     kind[i] = LAND;
     let coast = false;

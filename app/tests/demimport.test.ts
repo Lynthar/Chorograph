@@ -68,6 +68,18 @@ describe("core/demimport：导入高程栅格", () => {
     assert.ok(terrainProps(dip.t).lf !== "water" && Math.abs(dip.e + 30) < 0.5, JSON.stringify(dip));
     assert.ok(Math.abs(land.e - (120 + 0.4 * 50)) < 2, JSON.stringify(land));
   });
+  it("海面写成 0 的栅格：连到图幅边、成片恰为 0 的是海（没有床面数据），不连边的 0 m 平地仍是陆", () => {
+    const z0 = (lon: number, lat: number): number => lon < 10.4 ? 0 : Math.hypot(lon - 11.5, lat - 41.5) < 0.2 ? 0 : 120 + (lon - 10.4) * 50;
+    const w = demBlankWorld(EXT, "strategic", "零海", "2026-12-23"), d = demGrid(w, 0.001), { lg, vals } = raster(d, EXT, z0), acc = demAcc(d, null);
+    demAdd(acc, vals, lg.W, lg.H, 0, 0, lg, null);
+    const st = demFinish(w, acc, null), s = screen(w);
+    assert.ok(validateWorld(w).ok);
+    assert.ok(st.sea > 0 && st.noBedSea === st.sea, `海 ${st.sea} 格都没有床面数据（实得 ${st.noBedSea}）`);
+    const sea = s.at(10.1, 41), flat = s.at(11.5, 41.5), land = s.at(10.8, 41.5);
+    assert.ok(terrainProps(sea.t).lf === "water" && sea.ws === 0 && sea.e < 0, JSON.stringify(sea));
+    assert.ok(terrainProps(flat.t).lf !== "water" && Math.abs(flat.e) < 0.5, JSON.stringify(flat));
+    assert.ok(Math.abs(land.e - (120 + 0.4 * 50)) < 2, JSON.stringify(land));
+  });
   it("湖上样点平（栅格量的是水面）：湖面钉在样点上，湖岸不低于它，湖深按类型", () => {
     const { w, st } = build(() => 380), s = screen(w), lk = s.at(11.5, 41.5);
     assert.ok(st.lakesSurface === 1 && st.lakesBed === 0, JSON.stringify(st));
