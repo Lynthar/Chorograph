@@ -38,6 +38,7 @@ import { worldSig, yearSig, selSig, hoverSig, layersSig, setWorldState, libViewS
   gridVerSig, editVerSig, showToast, loadStageSig, saveConflictSig, readOnlySig, geoImportSig, ruleFieldSig, settingsSig, type LibActions }
   from "../app/state.ts";
 import type { ShellCtx, FolderHandle } from "./ctx.ts";
+import { exclusive } from "./singleflight.ts";
 import type { DeepLink } from "./deeplink.ts";
 import type { Host } from "./host.ts";
 import type { BBox, Meta, World, WorldNode } from "../core/types.ts";
@@ -563,10 +564,21 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
 
   /* ================= 战术图：生成 / 打开 / 父子导航================= */
   /* 从战役事件点烘焙一张战术图，入库、在父图事件写双向链接、打开它。dia=战场直径 km */
+  /** 生成要先等母图那一块的嵌套解（大图十几秒）：加载页先盖上，其间再点一次直接作罢，否则建出第二张同名的图 */
+  const genOnce = exclusive(async (lib: NonNullable<ShellCtx["lib"]>, ev: WorldNode, dia?: number | null, erode?: ErodeMode): Promise<boolean> => {
+    loadStageSig.value = { name: ev.名称 || "战术图", step: 0, first: "生成地形" };
+    try {
+      await paintFrame();
+      return await bakeTactical(lib, ev, dia, erode);
+    } finally { loadStageSig.value = null; }
+  }, false);
   async function genTactical(ev: WorldNode, dia?: number | null, erode?: ErodeMode): Promise<boolean> {
     if (!ctx.lib) { alert("图库不可用，无法生成战术图。"); return false; }
     /* 只读闸放在库级创建之前：子图先 create 再回写父图，只挡后一步＝#ro=1&gentac= 的链接一点开就往读者图库塞图 */
     if (readOnlySig.peek()) { showToast("这是只读分享的地图，不能从它生成战术图　可先「↓ 存入我的图库」"); return false; }
+    return genOnce(ctx.lib, ev, dia, erode);
+  }
+  async function bakeTactical(lib: NonNullable<ShellCtx["lib"]>, ev: WorldNode, dia?: number | null, erode?: ErodeMode): Promise<boolean> {
     /* v2 母图：先向 host 要战场那一块的嵌套解，出母图快照；给不出（侵蚀关着、中尺度不可用）就照旧物化地貌章 */
     const snap = await host.snapSource(ev, dia || 60);
     if (snap === "busy") { showToast("这张图的侵蚀计算还没完成，等它算完再生成战术图"); return false; }
@@ -575,7 +587,7 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
     let newId: string | null = null, link: NonNullable<WorldNode["tacmap"]> | null = null;
     if (ctx.source === "folder" && ctx.folderDir) {
       const fn = await folderCreate(ctx.folderDir, world, (f, p) => { fcachePatch(ctx.fcache, ctx.folderDir!.name, f, p); });
-      ctx.lib.kvSet("foldercache", ctx.fcache).catch(() => {});
+      lib.kvSet("foldercache", ctx.fcache).catch(() => {});
       if (!fn) { alert("写入文件夹失败（权限或磁盘问题）。"); return false; }
       newId = fn; link = { file: fn, name: world.meta.名称 };
     } else {
@@ -583,8 +595,8 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
          点「⚔ 生成战术图」界面纹丝不动、零反馈。而同一函数的文件夹分支上面就有 alert，
          同一个动作在两个来源下响与不响不该不对称。全局 unhandledrejection 网虽兜得住，
          但它只报得出原始 DOMException 措辞，给不出「删几张图或改用文件夹」这种可操作的出路。 */
-      let e: Awaited<ReturnType<typeof ctx.lib.create>>;
-      try { e = await ctx.lib.create(world); }
+      let e: Awaited<ReturnType<typeof lib.create>>;
+      try { e = await lib.create(world); }
       catch (err) {
         alert(`战术图入库失败：${errText(err)}\n（浏览器存储可能已满——可先删掉几张地图，或改用「📁 链接文件夹」）`);
         return false;

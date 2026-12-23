@@ -2,7 +2,7 @@
    这几条正是腿账 / 视域 / 侵蚀 / 精修四份闸各自注释里写的规则，收成一份之前一条都没有测试。 */
 import { describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
-import { singleFlight } from "../src/shell/singleflight.ts";
+import { exclusive, singleFlight } from "../src/shell/singleflight.ts";
 
 /** 手动决议的单：调用方决定何时落地 */
 function deferred() {
@@ -53,5 +53,24 @@ describe("单飞行闸 singleFlight", () => {
       assert.equal(err.mock.callCount(), 1);
       g.fire(); assert.equal(runs, 2, "同步抛之后闸已放");
     } finally { err.mock.restore(); }
+  });
+});
+
+describe("在途即拒的闸 exclusive", () => {
+  it("飞行中再叫直接得 busy、不进 run、落地后也不补发；落地即放闸，结果原样交回", async () => {
+    const d = deferred(); const tags: string[] = [];
+    const g = exclusive((tag: string) => { tags.push(tag); return d.p.then(() => tag + "!"); }, "忙");
+    const first = g("a");
+    assert.equal(await g("b"), "忙"); assert.equal(await g("c"), "忙");
+    assert.deepEqual(tags, ["a"], "在途时不进 run");
+    d.resolve(); assert.equal(await first, "a!"); await flush();
+    assert.deepEqual(tags, ["a"], "不补发");
+    const d2 = g("d"); assert.deepEqual(tags, ["a", "d"], "落地即放闸"); await d2;
+  });
+  it("run 拒绝或同步抛也放闸，错误照旧交给调用方", async () => {
+    let n = 0;
+    const g = exclusive(async (): Promise<number> => { if (++n === 1) throw new Error("坏"); return n; }, -1);
+    await assert.rejects(g(), /坏/);
+    assert.equal(await g(), 2, "上一单抛了，闸没卡死");
   });
 });

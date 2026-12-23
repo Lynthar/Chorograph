@@ -9,7 +9,7 @@
    卡片以 token 为 key 整体重挂=每次打开重灌表单。 */
 import { useEffect, useRef, useState } from "preact/hooks";
 import { blankWorld, clampWorldBBox, genRiverKey, genTerrKey, WORLD_KM_PER_DEG, WORLD_RADIUS_KM, type BlankWorldSpec } from "../core/world.ts";
-import { blankTacticalWorld, lonRefLock, TAC_DIA_KM, TAC_KM_PER_DEG, type BlankTacSpec } from "../core/tactical.ts";
+import { blankTacticalWorld, lonRefLock, TAC_DIA_KM, TAC_KM_PER_DEG, TPL_DIA_MAX_KM, type BlankTacSpec } from "../core/tactical.ts";
 import { TPL_NAME, TPL_ORDER, tplOf } from "../core/battlefield.ts";
 import { GEN_SEED_MAX } from "../core/terrain.ts";
 import { GEN2_SEED_MAX, isGen2, LAND_RANGE, landFrac, type Gen2Style } from "../core/gen2.ts";
@@ -476,10 +476,13 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
     const v = el ? parseFloat(el.value) : NaN;
     return isFinite(v) ? v : dflt;
   };
+  /** 新建战术战场的边长（直径框现值，钳进范围） */
+  const tacDia = (): number => Math.max(TAC_DIA_KM[0], Math.min(TAC_DIA_KM[1], gv("sw_dia", tacPre.dia)));
   const readoutText = (): string => {
     if (tacNew) {
-      const dia = Math.max(TAC_DIA_KM[0], Math.min(TAC_DIA_KM[1], gv("sw_dia", tacPre.dia)));
-      return `平面战场 · 边长 ${dia} km ⇒ 网格 ${Math.round(dia * 10)}×${Math.round(dia * 10)} · 格边恒 100 m · 笔刷 32 档全兑现（100 m → 20 km）· 直径上限 ${TAC_DIA_KM[1]} km`;
+      const tm = blankTacticalWorld({ lon: gv("sw_clon", tacPre.clon), lat: gv("sw_clat", tacPre.clat), diaKm: tacDia(), battleYear: 0 }, "").meta, ro = brushReadout(tm);
+      return `平面战场 · 边长 ${tacDia()} km ⇒ 网格 ${tm.gridN}×${tm.gridN} · 格边 ${fmtBrushKm(ro.cellKm)} · 最小笔刷实得 ${fmtBrushKm(ro.minKm)} · ${ro.distinct}/32 档`
+        + (ro.distinct < BRUSH_NOTCHES ? "——边长过约 160 km 格数封顶，格被放粗、相邻档并档" : "") + ` · 边长上限 ${TAC_DIA_KM[1]} km`;
     }
     const ro = brushReadout(formMeta());
     return `格边 ${fmtBrushKm(ro.cellKm)} · 最小笔刷实得 ${fmtBrushKm(ro.minKm)} · ${ro.distinct}/32 档` +
@@ -587,8 +590,11 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
             <span class="sub" title={centerTip}>图幅正中的经纬度；与真实地理无关就随手填</span></div>
           <div class="setrow"><label for="sw_dia">战场直径 km</label>
             <input type="number" id="sw_dia" min={TAC_DIA_KM[0]} max={TAC_DIA_KM[1]} step={1} defaultValue={String(tacPre.dia)}
-              onChange={snapNum(TAC_DIA_KM[0], TAC_DIA_KM[1], 60, "战场直径", " km")} />
-            <span class="sub" title={`图幅边长（钳 ${TAC_DIA_KM[0]}~${TAC_DIA_KM[1]}，对角线红线 200km）`}>野战 15~40、会战 40~120</span></div>
+              onChange={e => {
+                snapNum(TAC_DIA_KM[0], TAC_DIA_KM[1], 60, "战场直径", " km")(e);
+                if (terr === "tpl" && +(e.currentTarget as HTMLInputElement).value > TPL_DIA_MAX_KM) { setTerr("plain"); setNumWarn(w => (w ? w + "；" : "") + `战场模板只到 ${TPL_DIA_MAX_KM} km，地形初稿改成了空白平原`); }
+              }} />
+            <span class="sub" title={`图幅边长（${TAC_DIA_KM[0]}~${TAC_DIA_KM[1]} km）。约 160 km 以内格边恒 100 m；再大总格数封顶，格边随边长放粗（1000 km 约 0.6 km 一格）。照真实经纬度放地点的图，图幅越大南北两端的东西向距离偏得越多`}>野战 15~40、会战 40~120、战役数百</span></div>
           <LonRefRow create on={base && base.mapKind === "tactical" ? !!lonRefOf(base) : true} lock={false}
             kmLon={(d.kmdeg ? Math.max(1, parseFloat(d.kmdeg) || 111) : TAC_KM_PER_DEG) * frameLonRef({ lonMin: 0, lonMax: 0, latMin: gv("sw_clat", tacPre.clat), latMax: gv("sw_clat", tacPre.clat) }).k} />
         </>
@@ -607,7 +613,7 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
       <h4>地形</h4>
       <div class="setrow" role="group" aria-labelledby="sw_terr_lab"><label id="sw_terr_lab">地形初稿</label>
         {/* 新建战术战场不给「自动生成」（按图幅取形，任何战场都是一座环海的岛），给战场模板；「以此参数新建」自旧的自动生成战术图进来时照列 */}
-        {create && tacNew && <label title="按战场的类型生成地形：选一种模板、给一颗种子"><input type="radio" name="sw_terr" value="tpl" checked={terr === "tpl"} onChange={() => setTerr("tpl")} /> 战场模板</label>}
+        {create && tacNew && <label title={tacDia() > TPL_DIA_MAX_KM ? `战场模板只到 ${TPL_DIA_MAX_KM} km；更大的图从空白平原开始，或在图库页导入高程` : "按战场的类型生成地形：选一种模板、给一颗种子"}><input type="radio" name="sw_terr" value="tpl" checked={terr === "tpl"} disabled={tacDia() > TPL_DIA_MAX_KM} onChange={() => setTerr("tpl")} /> 战场模板</label>}
         {(!(create && tacNew) || terr === "auto") && <label><input type="radio" name="sw_terr" value="auto" checked={terr === "auto"} onChange={() => setTerr("auto")} /> 自动生成</label>}
         <label><input type="radio" name="sw_terr" value="plain" checked={terr === "plain"} onChange={() => setTerr("plain")} /> 空白平原</label>
         {terr === "sample" && <label><input type="radio" name="sw_terr" value="sample" checked onChange={() => setTerr("sample")} /> 示例大陆</label>}
@@ -627,7 +633,7 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
         </select>
         <input type="number" id="sw_tplseed" aria-label="模板 · 种子" min={1} step={1} style={{ width: "6.5em" }} title="随机种子——同一个模板、同一颗种子、同一个边长，生成的是同一片地形" defaultValue={String(tplSeedPre)} />
         <button type="button" class="tbtn" title="随机换一颗种子，生成另一片地形" onClick={() => { q<HTMLInputElement>("#sw_tplseed").value = String(randSeed(false)); }}>⟳ 换一换</button>
-        <span class="sub" title="山有多高、河往哪流由模板和种子定，河画成普通的河流；建好之后照常涂改。创建时要算一会儿：边长 60 km 一两秒，140 km 十秒上下">山与河由模板和种子定；建好之后照常涂改</span>
+        <span class="sub" title={`山有多高、河往哪流由模板和种子定，河画成普通的河流；建好之后照常涂改。创建时要算一会儿：边长 60 km 一两秒，140 km 十秒上下。模板只到 ${TPL_DIA_MAX_KM} km`}>山与河由模板和种子定；建好之后照常涂改</span>
       </div>}
       <div class="setrow" id="swGenRow" style={{ display: terr === "auto" ? "flex" : "none" }}><label>生成参数</label>
         {gen2On

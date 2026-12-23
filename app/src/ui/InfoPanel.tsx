@@ -4,6 +4,7 @@
    数据语义与 v0.14 卡一致（对齐旧 renderInfo 系列），航点动向沿旧行内编辑（战役复原工作流）。 */
 import { useRef } from "preact/hooks";
 import { ARM_NAME, ARR_L, ARR_W, CERTAINTY, DECOR, EDGE_STYLE, EVENT_TYPES, NODE_STYLE, UNIT_STATUS } from "../core/constants.ts";
+import { TAC_DIA_KM, TAC_DIA_TIP } from "../core/tactical.ts";
 import { edgeLenKm, polylineKm } from "../core/geometry.ts";
 import { calOf, fmtT, fmtWhen, fmtWhenRange } from "../core/calendar.ts";
 import { fmtStrength, isModern, arcDegOf, nodeEyeM, nodeVisionKm, rangeDirect, unitAltAt, unitArm, unitEyeM, type TrackKey, unitFacingAt, unitFireDirect, unitFireKm, unitFootKm, unitInheritedAt, unitKind, unitMoraleAt, unitPos, radarKmOf, radarMOf, radarTgtMOf, unitSpeedAt, unitStateAt, unitStrengthAt, unitOrg } from "../core/units.ts";
@@ -186,7 +187,7 @@ function NodeCard({ n, world }: { n: WorldNode; world: World }) {
             <button class="bt tr" title="以此事件为中心生成小范围战场图（地形/地点/派系按当年快照继承）" onClick={() => {
               tacReqSig.value = { type: "gen", evId: n.id, dia: Math.max(1, +(diaRef.current?.value ?? "") || 60), erode: readTacErode(erodeRef.current) };
             }}>⚔ 生成战术图</button>
-            <input ref={diaRef} class="fld" type="number" min={20} max={140} step={10} defaultValue="60" style={{ width: "5em" }} title="战场直径 km（钳 20~140；对角线红线 200km）" aria-label="战场直径 km" />
+            <input ref={diaRef} class="fld" type="number" min={TAC_DIA_KM[0]} max={TAC_DIA_KM[1]} step={10} defaultValue="60" style={{ width: "6em" }} title={TAC_DIA_TIP} aria-label="战场直径 km" />
             <span class="sub">km</span>
             <TacErodeSelect meta={world.meta} sref={erodeRef} />
           </span>

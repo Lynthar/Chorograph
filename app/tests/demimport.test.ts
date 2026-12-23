@@ -40,9 +40,10 @@ function build(lake: (lon: number, lat: number) => number, withLake = true): { w
 }
 
 describe("core/demimport：导入高程栅格", () => {
-  it("图种按范围：较长边在 140 km 以内建战术图、边长取较短边；建出来的图地形初稿是快照、侵蚀关闭、没有起伏", () => {
+  it("图种按范围：较长边在战术图边长上限以内建战术图、边长取较短边；建出来的图地形初稿是快照、侵蚀关闭、没有起伏", () => {
     assert.strictEqual(demAutoKind({ lonMin: 8, lonMax: 9, latMin: 47, latMax: 48 }), "tactical");
-    assert.strictEqual(demAutoKind(EXT), "strategic");
+    assert.strictEqual(demAutoKind(EXT), "tactical", "两度见方（约 170 × 220 km）在上限以内");
+    assert.strictEqual(demAutoKind({ lonMin: 0, lonMax: 12, latMin: 40, latMax: 50 }), "strategic", "较长边过了上限");
     const t = demBlankWorld({ lonMin: 8, lonMax: 9, latMin: 47, latMax: 48 }, "tactical", "t", "2026-11-29").meta;
     assert.ok(t.mapKind === "tactical" && t.terrain === "snapshot" && t.erode === "none" && t.relief === undefined);
     const side = (t.bbox!.latMax - t.bbox!.latMin) * t.kmPerDeg!;
@@ -50,7 +51,6 @@ describe("core/demimport：导入高程栅格", () => {
     const s = demBlankWorld(EXT, "strategic", "s", "2026-11-29").meta;
     assert.ok(s.worldModel === "sphere" && s.terrain === "snapshot" && s.erode === "none" && s.bbox!.lonMin === 10 && s.bbox!.latMax === 42);
   });
-  it("连到图幅边的低处是海、海底落在样点上；不连边的洼地是低于海面的干地；挨海的格只算陆上的样点", () => {
   it("战术图的边长：较短边不到下限时图幅放大到下限并报出来；够长就是较短边本身；与建出来的图同一个数", () => {
     const tiny: BBox = { lonMin: 8, lonMax: 8.1, latMin: 47, latMax: 47.2 }, a = demTacSide(tiny);   // 约 7.6 × 22 km
     assert.ok(a.grown && a.side === TAC_DIA_KM[0] && Math.abs(a.short - 7.6) < 0.2, JSON.stringify(a));
@@ -59,6 +59,7 @@ describe("core/demimport：导入高程栅格", () => {
     const b = demTacSide({ lonMin: 8, lonMax: 9, latMin: 47, latMax: 48 });
     assert.ok(!b.grown && b.side === b.short);
   });
+  it("连到图幅边的低处是海、海底落在样点上；不连边的洼地是低于海面的干地；挨海的格只算陆上的样点", () => {
     const { w, st } = build(() => 380), v = validateWorld(w), s = screen(w);
     assert.ok(v.ok, JSON.stringify(v.fatal));
     assert.ok(st.sea > 0 && st.noBedSea === 0);

@@ -22,3 +22,13 @@ export function singleFlight<A extends unknown[]>(run: (...args: A) => Promise<u
     clearDirty() { dirty = false; }
   };
 }
+
+/** 在途即拒的闸（用户点的命令用）：同一时刻至多一单在飞，飞行中再来的直接得 busy，不记、不补发；无论成败都放闸 */
+export function exclusive<A extends unknown[], R>(run: (...args: A) => Promise<R>, busy: R): (...args: A) => Promise<R> {
+  let flying = false;
+  return async (...args) => {
+    if (flying) return busy;
+    flying = true;
+    try { return await run(...args); } finally { flying = false; }
+  };
+}

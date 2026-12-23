@@ -9,8 +9,7 @@
    ⚠ **战术图恒为平面世界**（2026-08-13 尺度定形批，用户拍板「战术图取消球形星球设置」）：
    战场尺度上曲率毫无意义，平面把三处别扭一次抹平——格子成真正的 100m 正方（球面版东西向
    ×cosφ）、直径上限与纬度无关、距离账走直角。既有球面战术档照旧能开（运行时兼容路径不删），
-   只是出生点不再产出球面。尺寸红线「直径或对角线 ≤200km」按两者都不得超读＝方图边长 ≤140km
-   （对角线 198km），140 同时是工程甜点：1400×1400=196 万格恰保住全域 4K 精修 ≥2×。 */
+   只是出生点不再产出球面。边长范围见 TAC_DIA_KM。 */
 import { frameLonRef, kmPerDeg, lonCos, lonRefOf } from "./geo.ts";
 import { segIntersectsRect } from "./geometry.ts";
 import { climateAt } from "./climzone.ts";
@@ -31,10 +30,14 @@ import type { BaseOverrides, BBox, CalendarCfg, Edge, GenStyle, HeightOverride, 
 
 const clone = <T>(o: T): T => JSON.parse(JSON.stringify(o));
 
-/** 战场直径钳 [20,140]km（血线「直径或对角线 ≤200km」：方图对角线=边长×√2 ⇒ 边长 ≤141.4，
-    取整 140＝对角线 198km，两种读法都满足）；blank 与烘焙共用此一处。 */
-export const TAC_DIA_KM: readonly [number, number] = [20, 140];
+/** 战场边长（km）的范围；空白、导入与从母图生成共用此一处。边长过约 160 km 列数封顶（SCALE_PROFILES.tactical），
+    格边随边长放粗；真实经纬的图幅越大，平面图南北两端的东西向距离偏得越多，上限是这两样的折中。 */
+export const TAC_DIA_KM: readonly [number, number] = [20, 1000];
 export const tacDiaClamp = (d: number): number => Math.max(TAC_DIA_KM[0], Math.min(TAC_DIA_KM[1], d || 60));
+/** 生成战术图的直径框上的说明（检查器与事件表单两处同文） */
+export const TAC_DIA_TIP = `战场直径 km——生成范围（默认 60，${TAC_DIA_KM[0]}~${TAC_DIA_KM[1]}）。约 160 km 以内格边 100 m，再大格边随边长放粗`;
+/** 战场模板只给到这个边长（km）：模板按会战尺度定形，生成耗时与河的条数随边长涨得快（140 km 十秒上下、300 km 二十多秒七百条河） */
+export const TPL_DIA_MAX_KM = 140;
 /** 战术平面世界的缺省每度里程（地球级密度＝真史战役坐标读感与文档一致） */
 export const TAC_KM_PER_DEG = 111.19;
 /** 快照物化的章数上限：战略母图（格边 ≥3.7km）远够不到；细格母图 k×k 粗采后 ≤2 万条（~1MB 档内） */
@@ -51,7 +54,7 @@ export interface BlankTacSpec {
   名称?: string;
   kmPerDeg?: number | null;      // 缺省 111.19（创建面板不再问星球参数;手编存档可覆写）
   lon: number; lat: number;      // 战场中心（文档锚,照战役考据抄;平面世界坐标自此起算）
-  diaKm: number;                 // 战场直径 km＝方图边长（钳 [20,140]）
+  diaKm: number;                 // 战场直径 km＝方图边长（钳进 TAC_DIA_KM）
   battleYear: number;            // 战役年份（时间轴锚在这一年的日戳区间）
   calendar?: CalendarCfg;        // 缺省不落盘（=custom SE 12×30）；真史战役用 {kind:"earth"}
   terrain?: TerrainMode;
@@ -61,7 +64,7 @@ export interface BlankTacSpec {
   vault?: string;
   period?: "modern";             // 时代：现代解锁雷达等近现代账目；缺省不落盘＝古代
   lonRef?: boolean;              // 经度换算：按图幅中心纬度记经度压缩（meta.lonRef），读数与键入走真实经度；缺省不记
-  tpl?: TplKind; tplSeed?: number;   // 战场模板与种子：给了就是模板图（terrain＝snapshot），底稿由 core/battlefield 另行生成后挂上
+  tpl?: TplKind; tplSeed?: number;   // 战场模板与种子：给了就是模板图（terrain＝snapshot），底稿由 core/battlefield 另行生成后挂上；边长过 TPL_DIA_MAX_KM 时不认，按 terrain 建
 }
 
 /** 新建一张空白战术战场（恒平面）。today=YYYY-MM-DD（外部传入以保持纯函数，同 blankWorld） */
@@ -85,7 +88,7 @@ export function blankTacticalWorld(s: BlankTacSpec, today: string): World {
     bbox, 版本: "0.6", 更新: today
   };
   if (s.calendar) meta.calendar = s.calendar;             // 历法创建时定死（改 kind 会重释一切已存日戳）
-  if (s.tpl) { meta.terrain = "snapshot"; meta.tpl = s.tpl; meta.tplSeed = meta.reliefSeed = Math.max(1, Math.floor(+(s.tplSeed as number)) || 1); }
+  if (s.tpl && d <= TPL_DIA_MAX_KM) { meta.terrain = "snapshot"; meta.tpl = s.tpl; meta.tplSeed = meta.reliefSeed = Math.max(1, Math.floor(+(s.tplSeed as number)) || 1); }
   else if (s.terrain === "auto") { meta.genSeed = s.genSeed; meta.genStyle = s.genStyle; }
   else if (s.genSeed) meta.reliefSeed = s.genSeed;   // 同 blankWorld
   /* 起伏缺省 0.6：新战场没有起伏＝类型与手雕高程都渲成光滑圆包（2026-08-08 实证——侵蚀与
@@ -307,7 +310,7 @@ export function snapInput(m: Meta, inp: ErodeInput, nest: NestSrc, ev: { lon: nu
   return nestWindow(inp, nest, c0, r0, Math.max(c0 + 1, c1), Math.max(r0 + 1, r1), SNAP_SX, tileAcrit(inp, sxW, SNAP_SX), sxW);
 }
 
-/** 从战役事件点烘焙一张战术世界（子图恒平面）。dia 内部钳 [20,140]；units:[] 空。
+/** 从战役事件点烘焙一张战术世界（子图恒平面）。dia 内部钳进 TAC_DIA_KM；units:[] 空。
     ⚠ **切平面投影**（2026-08-13）：母图多为球面而子图是平面——带入内容的经度按战场中心纬度
     折算 lon′=心+(lon−心)×cosφ、kmPerDeg 取母图每纬度里程,内容才落在**真实的公里位置**上
     （照抄经纬会把东西向整体拉宽 1/cosφ,38° 处 +27%）。两处如实注记：继承的 1° 粗块涂改经向

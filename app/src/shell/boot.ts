@@ -208,7 +208,7 @@ export async function startApp(ctx: ShellCtx, dl: DeepLink, host: Host, libio: L
   /* #gentac=<事件名/id>&dia=<km>：从战役事件烘焙战术图并打开（无头，绕过 prompt） */
   if (dl.wantGenTac && worldSig.value) {
     const ev = worldSig.value.nodes.find(n => n.type === "event" && (n.名称 === dl.wantGenTac || n.id === dl.wantGenTac));
-    if (ev) await genTactical(ev, dl.wantDia || 60);   // 缺省 60＝典型会战（2026-08-13 与另三处入口同改；直径钳 [20,140] 在 core/tactical 一处）
+    if (ev) await genTactical(ev, dl.wantDia || 60);   // 缺省 60＝典型会战；直径钳在 core/tactical.tacDiaClamp 一处
     else console.warn("#gentac 找不到战役事件：", dl.wantGenTac);
   }
 

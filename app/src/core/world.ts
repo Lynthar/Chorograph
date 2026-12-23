@@ -212,7 +212,7 @@ export interface BlankWorldSpec {
    照样建得出来，而建出来的图过不了自己的导入闸（validate 的跨度红线 3600/1700）＝「能建、存得出、
    再也导不回来」。故按图种给两套边界，且平面那套**与 validate 同一条线**——建得出来的一定导得回去。
    ⚠ 这条钳不管网格规模（那是 autoGridN 三道闸的职责，见「尺度定形」节），它管的是尺寸本身荒谬；
-   ⚠ 战术战场另有自己的红线 core/tactical.tacDiaClamp（直径 20~140km），两处各管一个图种。 */
+   ⚠ 战术战场另有自己的红线 core/tactical.tacDiaClamp（边长范围 TAC_DIA_KM），两处各管一个图种。 */
 export const WORLD_RADIUS_KM: readonly [number, number] = [100, 500_000];
 export const WORLD_KM_PER_DEG: readonly [number, number] = [1, 100_000];
 /** 平面世界的度是自由标尺，只收到 validate 的致命线上（同 core/validate 的 3600/1700 与 |坐标|≤1e6） */

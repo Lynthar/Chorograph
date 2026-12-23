@@ -7,6 +7,7 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Ref } from "preact";
 import { ARC_DEG, EVENT_TMPL, EVENT_TYPES, NODE_CATS, NODE_CAT_ORDER, NODE_STYLE, NODE_TMPL, NODE_TYPES, RADAR_M, RADAR_TGT_M, nodeCatOf } from "../core/constants.ts";
+import { TAC_DIA_KM, TAC_DIA_TIP } from "../core/tactical.ts";
 import { calOf, eraPh, eraTy, fmtWhenForm, fmtWhenRange } from "../core/calendar.ts";
 import { isModern, nodeEyeM } from "../core/units.ts";
 import { deleteNodeAt, inspEditSig, isTacSig, modeSig, mutateWorld, noteFormWarn, opDrawSig, parseWhenInput, selectOp, selSig, setMode, showToast, startOpDraw, tacReqSig, warnNumInput, worldSig, yearSig } from "../app/state.ts";
@@ -263,7 +264,7 @@ export function NodeForm({ n }: { n: WorldNode }) {
       {isEv && (n.tacmap || !tac) && (
         <div class="seg" style={{ alignItems: "center" }}>
           <button type="button" class="tbtn" title={n.tacmap ? "重新生成一张战术图并改链到它（旧图保留在图库）" : "以此事件为中心生成小范围战场图（地形/地点/派系按当年快照继承）"} onClick={genTac}>{n.tacmap ? "⟳ 重新生成战术图" : "⚔ 生成战术图"}</button>
-          <input class="fld" id="ef_tacdia" type="number" min={20} max={140} step={10} defaultValue="60" style={{ width: "5em" }} title="战场直径 km——生成范围（默认 60,钳 20~140）" aria-label="战场直径 km" />
+          <input class="fld" id="ef_tacdia" type="number" min={TAC_DIA_KM[0]} max={TAC_DIA_KM[1]} step={10} defaultValue="60" style={{ width: "6em" }} title={TAC_DIA_TIP} aria-label="战场直径 km" />
           <span class="sub">km 直径</span>
           <TacErodeSelect id="ef_tacerode" meta={worldSig.value?.meta} />
         </div>

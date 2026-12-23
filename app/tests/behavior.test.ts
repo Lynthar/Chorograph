@@ -28,7 +28,7 @@ import { layoutUnits, unitSpots } from "../src/render/unitlayout.ts";
 import { changedBox, coastInk, planTile, sameGeom, shoreAt, tileCovers, unionBB, wrapCopies } from "../src/render/terrainCPU.ts";
 import { drawFactions, type LoopBudget } from "../src/render/factions.ts";
 import { blankWorld, clampWorldBBox, countsOf, normalizeWorld, sampleWorld, SAMPLE_WORLDS, WORLD_KM_PER_DEG, WORLD_RADIUS_KM } from "../src/core/world.ts";
-import { BAKE_CAP, blankTacticalWorld, createTacticalWorld } from "../src/core/tactical.ts";
+import { BAKE_CAP, blankTacticalWorld, createTacticalWorld, TAC_DIA_KM, TPL_DIA_MAX_KM } from "../src/core/tactical.ts";
 import { reliefSeedOf } from "../src/core/relief.ts";
 import { MAX_RUN_DIM, eachPaintCenter, paintCellSet, paintDims, paintStep, resamplePaintRuns, runsDims, territoryLoops } from "../src/core/territory.ts";
 import { layerOn, nodesInBox, pickEdge, pickNode, pinnedStackH } from "../src/render/overlay.ts";
@@ -1432,9 +1432,13 @@ describe("新建战术战场 blankTacticalWorld（柱B）", () => {
     assert.strictEqual(w.meta.mapKind, "tactical");
     assert.deepStrictEqual(w.meta.tacSpan, yearSpanT(calOf(), 3000));
   });
-  it("直径钳 [20,140]（对角线红线 200km,⚠ 期望有意翻转:原 [20,2000]）；纬度钳 ±85；缺省键不落盘；起伏缺省 0.6", () => {
+  it("直径钳进 TAC_DIA_KM（20～1000 km）；纬度钳 ±85；缺省键不落盘；起伏缺省 0.6", () => {
     assert.deepStrictEqual(blankTacticalWorld({ ...S, diaKm: 1 }, "d").meta.bbox, blankTacticalWorld({ ...S, diaKm: 20 }, "d").meta.bbox, "过小直径钳到 20km");
-    assert.deepStrictEqual(blankTacticalWorld({ ...S, diaKm: 9e9 }, "d").meta.bbox, blankTacticalWorld({ ...S, diaKm: 140 }, "d").meta.bbox, "过大直径钳到 140km（边长 140＝对角线 198≤200）");
+    assert.deepStrictEqual(blankTacticalWorld({ ...S, diaKm: 9e9 }, "d").meta.bbox, blankTacticalWorld({ ...S, diaKm: 1000 }, "d").meta.bbox, "过大直径钳到 1000 km");
+    assert.strictEqual(TAC_DIA_KM[1], 1000);
+    const tplAt = (d: number) => blankTacticalWorld({ ...S, terrain: "plain", diaKm: d, tpl: "valley", tplSeed: 3 }, "d").meta, t0 = tplAt(TPL_DIA_MAX_KM), t1 = tplAt(TPL_DIA_MAX_KM + 1);
+    assert.ok(t0.terrain === "snapshot" && t0.tpl === "valley" && t0.tplSeed === 3, "战场模板到它的边长上限为止照给");
+    assert.ok(t1.terrain === "plain" && t1.tpl === undefined && t1.tplSeed === undefined, "过了模板的边长上限不认模板、按空白平原建（带模板键而没有底稿的图不许出生）");
     const polar = blankTacticalWorld({ ...S, lat: 89 }, "d");
     assert.ok(polar.meta.bbox!.latMax <= 85 && polar.meta.view!.lat0 === 85);
     const m = blankTacticalWorld(S, "d").meta;
@@ -1461,8 +1465,11 @@ describe("新建战术战场 blankTacticalWorld（柱B）", () => {
     assert.ok(m.gridN! >= 195 && m.gridN! <= 205, `20km 战场 ≈200 列（实得 ${m.gridN}）`);
     const cellM = gridStepDeg(m) * kmPerDeg(m) * 1000;
     assert.ok(Math.abs(cellM - 100) < 1.5, `格边恰 100m（实得 ${cellM.toFixed(1)}m）`);
-    const max = blankTacticalWorld({ ...S, diaKm: 140 }, "d").meta;
-    assert.ok(max.gridN! >= 1395 && max.gridN! <= 1405, `140km 上限图 ≈1400 列（实得 ${max.gridN}）＝196 万格,4K 精修仍 ≥2×`);
+    const big = blankTacticalWorld({ ...S, diaKm: 140 }, "d").meta;
+    assert.ok(big.gridN! >= 1395 && big.gridN! <= 1405, `140 km 的图 ≈1400 列（实得 ${big.gridN}）＝196 万格,4K 精修仍 ≥2×`);
+    const max = blankTacticalWorld({ ...S, diaKm: 1000 }, "d").meta, maxCellM = gridStepDeg(max) * kmPerDeg(max) * 1000;
+    assert.strictEqual(max.gridN, 1600, "上限图撞列数封顶");
+    assert.ok(Math.abs(maxCellM - 625) < 2, `1000 km 的图格边 625 m（实得 ${maxCellM.toFixed(0)} m）`);
   });
   it("笔刷兑现定理（战术）：任何可创建尺寸下 32 档互异、最小档恰 1 格＝100m", () => {
     for (const dia of [20, 60, 140]) {
@@ -1493,15 +1500,14 @@ describe("战术网格密度 meta.gridN（2026-08-10 精度批）", () => {
     assert.ok(Math.abs(buildGridCells(tacMeta(3), [], 3100).step - span / 60) < 1e-12, "下钳 60");
     assert.ok(Math.abs(buildGridCells(tacMeta(NaN), [], 3100).step - span / auto) < 1e-12, "NaN 回落自动");
   });
-  it("战术自动档盯着 100m/格：可创建域（≤140km）全域 100m,超域导入档撞闸自动放粗", () => {
+  it("战术自动档盯着 100m/格：边长 160 km 以内全是 100 m,再大撞闸自动放粗", () => {
     /* 最小笔刷＝一格，故「笔刷最小 100m」这条约定是由**格边**兑现的，不是笔刷自己能决定的。
-       2026-08-13 起可创建域钳 ≤140km、闸值抬到 1600 列/260 万格＝域内永不撞闸;
-       闸只咬导入/手编的超域档（如 500km），格自动放粗+读数如实。 */
+       闸值 1600 列 / 260 万格：方图到 160 km 为止不撞闸，再大格自动放粗、读数如实。 */
     const tac = (km: number) => ({ mapKind: "tactical" as const, planetRadiusKm: 6371,
       bbox: { lonMin: 0, lonMax: km / 111.19, latMin: 0, latMax: km / 111.19 * 0.7 } });
     const cellM = (km: number) => gridStepDeg(tac(km)) * kmPerDeg(tac(km)) * 1000;
     for (const km of [20, 27, 50, 93, 140]) assert.ok(Math.abs(cellM(km) - 100) < 2, `${km}km 战场须得 100m/格，实得 ${cellM(km).toFixed(0)}m`);
-    assert.strictEqual(autoGridN(tac(500)), 1600, "500km 超域档撞列数封顶");
+    assert.strictEqual(autoGridN(tac(500)), 1600, "500 km 的图撞列数封顶");
     assert.ok(cellM(500) > 300, `撞顶后格自动放粗（实得 ${cellM(500).toFixed(0)}m）＝大图密度低之约`);
     let prev = 0;   // 格边随图幅单调不减
     for (const km of [20, 50, 100, 200, 500]) { assert.ok(cellM(km) >= prev - 1e-9, `${km}km`); prev = cellM(km); }
@@ -2184,11 +2190,11 @@ describe("战术图生成（快照烘焙）", () => {
     assert.strictEqual(w.meta.view!.lat0, 34.5);
     assert.ok(w.meta.view!.degPerPx0! > 0);
     assert.deepStrictEqual(w.units, []);
-    /* 直径钳 [20,140]（红线）+ 盖章：200 请求钳成 140＝1400 列上下、格边恰 100m */
+    /* 直径钳进 TAC_DIA_KM + 盖章：200 km 照给，撞列数封顶、格边 125 m */
     const span = (w.meta.bbox!.latMax - w.meta.bbox!.latMin) * w.meta.kmPerDeg!;
-    assert.ok(Math.abs(span - 140) < 0.5, `dia=200 钳成 140km（实得 ${span.toFixed(1)}）`);
+    assert.ok(Math.abs(span - 200) < 0.5, `dia=200 照给（实得 ${span.toFixed(1)}）`);
     assert.strictEqual(w.meta.gridN, autoGridN(w.meta), "烘焙同规盖章");
-    assert.ok(w.meta.gridN! >= 1395 && w.meta.gridN! <= 1405, `≈1400 列（实得 ${w.meta.gridN}）`);
+    assert.strictEqual(w.meta.gridN, 1600, "过 160 km 撞列数封顶");
   });
   it("切平面投影：带入内容的经度按中心纬度折算（lon′=心+(lon−心)×cosφ）＝落真实公里位", () => {
     const w = createTacticalWorld(srcWorld(), ev, 60, {});
@@ -3254,12 +3260,6 @@ describe("嵌套集合非数组＝删键（normalizeWorld 统一守卫）", () =
   });
 });
 
-describe("更深一层的坏形状：涂域 cells 是对象、旧事件的箭头成员是 null", () => {
-  const BAD = (nullEvent = true) => ({
-    meta: {}, nodes: [{ id: "a", type: "city", lon: 1, lat: 1 }, { id: "b", type: "city", lon: 2, lat: 2 }],
-    factions: [{ id: "f", paint: [{ cells: {} }] }],
-    events: [...(nullEvent ? [null] : []), { id: "e", at: "a", arrows: [null, { from: "a", to: "b" }] }]
-  });
 describe("派系的范围地点表：写错了要出声", () => {
   const world = (territory: unknown) => ({
     meta: {}, nodes: [{ id: "a", type: "city", lon: 1, lat: 1 }],
@@ -3285,6 +3285,12 @@ describe("派系的范围地点表：写错了要出声", () => {
   });
 });
 
+describe("更深一层的坏形状：涂域 cells 是对象、旧事件的箭头成员是 null", () => {
+  const BAD = (nullEvent = true) => ({
+    meta: {}, nodes: [{ id: "a", type: "city", lon: 1, lat: 1 }, { id: "b", type: "city", lon: 2, lat: 2 }],
+    factions: [{ id: "f", paint: [{ cells: {} }] }],
+    events: [...(nullEvent ? [null] : []), { id: "e", at: "a", arrows: [null, { from: "a", to: "b" }] }]
+  });
   it("normalize 后涂域解码与旧事件迁移都不抛，好的箭头照迁", () => {
     const w = normalizeWorld(BAD());
     assert.strictEqual((w.factions[0].paint![0] as Record<string, unknown>).cells, undefined, "非数组 cells 删键");
