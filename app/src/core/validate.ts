@@ -30,19 +30,21 @@ export const worldCap = (k: string): number => WORLD_CAPS[k] ?? 200000;
 /** 像不像一份舆图存档：有 meta、nodes 是数组（validateWorld 的门槛同此）。不看里面的内容 */
 export const worldish = (w: unknown): w is Pick<World, "meta" | "nodes"> => isObj(w) && !!w.meta && Array.isArray(w.nodes);
 
+/** 时刻写成文字：存档校验照存的数写，界面照表单里的写法写 */
+type WhenText = (t: number) => string;
 /** 起讫倒置或相同：[since, until) 半开，起 ≥ 讫 ⇒ 任何时刻都不存在。没有这个问题＝null */
-export const spanIssue = (o: { since?: unknown; until?: unknown }): string | null => isNum(o.since) && isNum(o.until) && o.since >= o.until
-  ? `起讫倒置（起 ${o.since} ≥ 讫 ${o.until}），该项在任何时刻都不会出现` : null;
+export const spanIssue = (o: { since?: unknown; until?: unknown }, when: WhenText): string | null => isNum(o.since) && isNum(o.until) && o.since >= o.until
+  ? `起讫倒置（起 ${when(o.since)} ≥ 讫 ${when(o.until)}），该项在任何时刻都不会出现` : null;
 
 const label = (m: Rec) => (typeof m.名称 === "string" && m.名称 ? `「${m.名称}」` : "");
 const idsIn = (territory: unknown[]) => territory.filter((t): t is string => typeof t === "string" && !!t);
 
 /** 按对象查问题的一组检查。F 报致命、W 报提示；hasFaction / hasNode 查引用在不在；bbox 定涂域行程编码的解码网格。
     要看整张表的（id 重复、范围地点表的悬空引用）不在这里，由 validateWorld 自己查 */
-function objectChecks(F: Report, W: Report, hasFaction: (id: string) => boolean, hasNode: (id: string) => boolean, bbox: BBox) {
+function objectChecks(F: Report, W: Report, hasFaction: (id: string) => boolean, hasNode: (id: string) => boolean, bbox: BBox, when: WhenText) {
   const checkTimed = (path: string, m: Rec) => {
     for (const k of ["since", "until"]) if (m[k] != null && !isNum(m[k])) W(`${path}.${k}`, "不是数字，时段过滤将失准");
-    const span = spanIssue(m);
+    const span = spanIssue(m, when);
     if (span) W(path, span);
   };
   /* 可靠性档位：未知值按「确证」渲染——只提示，不改数据（同未知地形/兵种之规） */
@@ -140,6 +142,16 @@ function objectChecks(F: Report, W: Report, hasFaction: (id: string) => boolean,
   return { checkTimed, refFaction, checkOp, checkFaction, checkNode, checkEdge };
 }
 
+/** 界面逐个提交的几类对象 */
+export type ObjKind = "faction" | "node" | "edge" | "op";
+/** 一个对象自己的问题：与 validateWorld 同一组检查，只要文案、不带路径；引用按 w 里现有的查 */
+export function objectIssues(w: World, kind: ObjKind, o: object, when: WhenText): string[] {
+  const out: string[] = [], put: Report = (_path, msg) => { out.push(msg); };
+  const c = objectChecks(put, put, id => w.factions.some(f => f.id === id), id => w.nodes.some(n => n.id === id), w.meta.bbox || DEFAULT_BBOX, when);
+  ({ faction: c.checkFaction, node: c.checkNode, edge: c.checkEdge, op: c.checkOp })[kind]("", o as Rec);
+  return out;
+}
+
 /** 校验一份外部 JSON 是否能作为世界打开；不修改入参。 */
 export function validateWorld(w: unknown): ValidateResult {
   const fatal: Issue[] = [], warnings: Issue[] = [];
@@ -221,7 +233,7 @@ export function validateWorld(w: unknown): ValidateResult {
     W("terrainSnap", "母图快照的数据对不上（按没有处理：地形初稿是「母图快照」的图会变成整幅平原）");
 
   const factionIds = new Set<string>(), nodeIds = new Set<string>();
-  const { checkTimed, refFaction, checkOp, checkFaction, checkNode, checkEdge } = objectChecks(F, W, id => factionIds.has(id), id => nodeIds.has(id), bbox);
+  const { checkTimed, refFaction, checkOp, checkFaction, checkNode, checkEdge } = objectChecks(F, W, id => factionIds.has(id), id => nodeIds.has(id), bbox, String);
 
   /* —— 派系 —— */
   const terrRefs: [string, string[]][] = [];

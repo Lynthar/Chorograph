@@ -4,7 +4,7 @@
 import { useRef } from "preact/hooks";
 import { applyFactionForm } from "../app/editops.ts";
 import { calOf, eraPh, eraTy, fmtWhenForm } from "../core/calendar.ts";
-import { deleteFactionAt, inspEditSig, isTacSig, modeSig, mutateWorld, parseWhenInput, showToast, worldSig } from "../app/state.ts";
+import { deleteFactionAt, editObject, inspEditSig, isTacSig, modeSig, mutateWorld, parseWhenInput, showToast, worldSig } from "../app/state.ts";
 import type { Faction } from "../core/types.ts";
 
 export function FactionForm({ f }: { f: Faction }) {
@@ -18,8 +18,8 @@ export function FactionForm({ f }: { f: Faction }) {
     mutateWorld(w => {
       const target = w.factions.find(x => x.id === f.id);
       if (!target) return;
-      applyFactionForm(target, { 名称: val("ff_name"), color: val("ff_color"), 阵营: val("ff_camp"),
-        since: timeVal("ff_since"), until: timeVal("ff_until"), note: val("ff_note"), link: val("ff_link") });
+      editObject(w, "faction", target, t => applyFactionForm(t, { 名称: val("ff_name"), color: val("ff_color"), 阵营: val("ff_camp"),
+        since: timeVal("ff_since"), until: timeVal("ff_until"), note: val("ff_note"), link: val("ff_link") }));
     });
     inspEditSig.value = false;
     showToast("已保存修改", { undo: true });

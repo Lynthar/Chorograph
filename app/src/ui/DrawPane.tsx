@@ -9,12 +9,13 @@ import { calOf, eraPh, eraTy, fmtWhen, fmtWhenForm, parseWhenForm } from "../cor
 import { DH_MAX_M, UPLIFT_FLOORS_M, UPLIFT_PEAKS_M, heightStepM, upliftOn } from "../core/elev.ts";
 import { erodeMode, erodePending, type ErodeMode } from "../core/erode.ts";
 import { scaleProfile } from "../core/scale.ts";
+import { spanIssue } from "../core/validate.ts";
 import { useLayoutEffect } from "preact/hooks";
-import { addFaction, applyUplift, discardUplift, foldIntoErosion, removePaintLayer, setPaintLayerSpan } from "../app/editops.ts";
+import { addFaction, applyUplift, discardUplift, foldIntoErosion, putSpan, removePaintLayer } from "../app/editops.ts";
 import { stampPoolSig, poolAdd, poolRemove, fileToAsset } from "../app/stamps.ts";
 import type { Edge, Ecotype, Landform, Meta } from "../core/types.ts";
-import { addTypeSig, brushEraseSig, canRedoSig, canUndoSig, climPaintSig, decorKindSig, editSubSig, eraNewSig, erodePhaseSig, heightStepMSig, upliftPeakMSig, upliftModeSig, basinFloorMSig, isTacSig, linkFromSig, linkTypeSig,
-  mutateWorld, paintFactionSig, paintLayerSig, paintTerrainSig, parseWhenInput, pickEditSub, pickLinkType, redoWorld, selSig, showToast, terrainAxisOf, terrainAxisSig, undoWorld, worldSig,
+import { addTypeSig, brushEraseSig, canRedoSig, canUndoSig, climPaintSig, decorKindSig, editObject, editSubSig, eraNewSig, erodePhaseSig, heightStepMSig, upliftPeakMSig, upliftModeSig, basinFloorMSig, isTacSig, linkFromSig, linkTypeSig,
+  mutateWorld, noteFormWarn, paintFactionSig, paintLayerSig, paintTerrainSig, parseWhenInput, pickEditSub, pickLinkType, redoWorld, selSig, showToast, terrainAxisOf, terrainAxisSig, undoWorld, worldSig,
   type EditSub } from "../app/state.ts";
 
 const SUBS: { s: EditSub; g: string; n: string }[] = [
@@ -100,7 +101,7 @@ function PaintCtx() {
                 const box = (e.currentTarget as HTMLElement).parentElement!;
                 const sv = parseWhenInput(cal, tac, (box.querySelector("#pl_since") as HTMLInputElement).value);
                 const uv = parseWhenInput(cal, tac, (box.querySelector("#pl_until") as HTMLInputElement).value);
-                mutateWorld(w => { const wf = w.factions.find(x => x.id === f.id); const wl = wf?.paint?.[li]; if (wl) setPaintLayerSpan(wl, sv == null ? "" : String(sv), uv == null ? "" : String(uv)); });
+                mutateWorld(w => { const wf = w.factions.find(x => x.id === f.id); const wl = wf?.paint?.[li]; if (wf && wl) editObject(w, "faction", wf, () => putSpan(wl, { since: sv == null ? "" : String(sv), until: uv == null ? "" : String(uv) })); });
                 showToast("已保存时段层年代", { undo: true });   // 与同量级表单保存同回执（此前静默）
               }}>保存年代</button>
             </div>
@@ -360,13 +361,15 @@ function EraCtx({ sub }: { sub: EditSub }) {
   const tac = isTacSig.value;
   const cal = calOf((world.meta || {}).calendar);
   const era = eraNewSig.value;
+  /* 逐键写信号时不出声，敲完一格或勾上时才报：倒置的时段会让之后新画的东西一件也不出现 */
+  const noteSpan = () => { const e = eraNewSig.peek(), bad = e.on && spanIssue(e, t => fmtWhenForm(cal, tac, t)); if (bad) noteFormWarn(`⏳ 新对象时间段　${bad}`); };
   return (
     <>
       <div class="sec" style={{ marginTop: "4px" }}>⏳ 该对象存在时间段
         <span class="mini"><input type="checkbox" checked={era.on}
-          onChange={e => { eraNewSig.value = { ...eraNewSig.peek(), on: (e.currentTarget as HTMLInputElement).checked }; }} /></span>
+          onChange={e => { eraNewSig.value = { ...eraNewSig.peek(), on: (e.currentTarget as HTMLInputElement).checked }; noteSpan(); }} /></span>
       </div>
-      <div style={{ display: "flex", gap: "5px" }}>
+      <div style={{ display: "flex", gap: "5px" }} onChange={noteSpan}>
         <input class="fld" type={eraTy(cal, tac)} style={{ flex: 1 }} placeholder={`起(${eraPh(cal, tac)})`}
           defaultValue={era.since != null ? fmtWhenForm(cal, tac, era.since) : ""} disabled={!era.on} key={"eraS:" + sub}
           onInput={e => { const v = parseWhenForm(cal, tac, (e.currentTarget as HTMLInputElement).value); eraNewSig.value = { ...eraNewSig.peek(), since: v }; }} />

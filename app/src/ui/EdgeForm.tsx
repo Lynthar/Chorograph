@@ -3,7 +3,7 @@
 import { useRef } from "preact/hooks";
 import { EDGE_STYLE, RIVER_TMPL, WALL_TMPL } from "../core/constants.ts";
 import { calOf, eraPh, eraTy, fmtWhenForm } from "../core/calendar.ts";
-import { deleteEdgeIdx, inspEditSig, isTacSig, modeSig, mutateWorld, parseWhenInput, showToast, worldSig } from "../app/state.ts";
+import { deleteEdgeIdx, editObject, inspEditSig, isTacSig, modeSig, mutateWorld, parseWhenInput, showToast, warnNumInput, worldSig } from "../app/state.ts";
 import { MEANDER_LEVELS, meanderLevelOf, saveEdgeForm } from "../app/editops.ts";
 import { CertaintyChips, readCertainty } from "./CertaintyChips.tsx";
 import type { Edge } from "../core/types.ts";
@@ -23,14 +23,16 @@ export function EdgeForm({ e, idx }: { e: Edge; idx: number }) {
   const timeVal = (id: string) => { const v = parseWhenInput(cal, tac, val(id)); return v == null ? "" : String(v); };
 
   const save = () => {
+    warnNumInput(box.current?.querySelector<HTMLInputElement>("#ee_width"), "水面宽", "已清空，按示意细线画");
     mutateWorld(w => {
-      saveEdgeForm(w, idx, { 名称: val("ee_name"), note: val("ee_note"), kv: val("ee_kv"), since: timeVal("ee_since"), until: timeVal("ee_until"),
+      const target = w.edges[idx];
+      if (target) editObject(w, "edge", target, () => saveEdgeForm(w, idx, { 名称: val("ee_name"), note: val("ee_note"), kv: val("ee_kv"), since: timeVal("ee_since"), until: timeVal("ee_until"),
         widthM: e.type === "river" ? val("ee_width") : undefined,
         meander: mzRow ? val("ee_mz") : undefined,
         reverse: e.type === "wall"
           ? box.current?.querySelector("#ee_rev")?.getAttribute("aria-pressed") === "true"
           : undefined,
-        certainty: readCertainty(box.current, "ee_cert") });
+        certainty: readCertainty(box.current, "ee_cert") }));
     });
     inspEditSig.value = false;
     showToast("已保存修改", { undo: true });

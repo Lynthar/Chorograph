@@ -7,9 +7,10 @@
    通知订阅者，editVer++ 驱动外壳自动保存与寻路上下文重发；grid 标记驱动网格重建）。 */
 import { batch, computed, effect, signal } from "@preact/signals";
 import { EDGE_STYLE, LAYERS, PRESETS } from "../core/constants.ts";
-import { calOf, monthsOf, parseWhenForm, ymdOverflow, type CalendarSpec } from "../core/calendar.ts";
+import { calOf, fmtWhenForm, monthsOf, parseWhenForm, ymdOverflow, type CalendarSpec } from "../core/calendar.ts";
 import { playLand, playPlan, playTick, yearRangeOf, type PlayPlan } from "../core/time.ts";
 import { normalizeWorld, type SampleKind } from "../core/world.ts";
+import { objectIssues, type ObjKind } from "../core/validate.ts";
 import { createHistory, terrKey } from "./history.ts";
 import { opsOf, removeDecor, removeEdgeAt, removeFaction, removeNode, removeUnit } from "./editops.ts";
 import { loadTemplates, type CalTemplate } from "../data/calstore.ts";
@@ -622,6 +623,16 @@ export function warnNumInput(el: HTMLInputElement | null | undefined, 名: strin
   if (!el) return;
   if (el.validity?.badInput) noteFormWarn(`${名}不是数值　${tail}`);
   else if (el.value.trim() && !(parseFloat(el.value) >= (allowZero ? 0 : 1e-9))) noteFormWarn(`${名}须为${allowZero ? "非负数" : "正数"}　${tail}`);
+}
+
+/** 改一个对象，并把这次改出来的新问题记进回执缓冲（noteFormWarn）：改前改后各查一遍，只报多出来的——旧档带来的问题
+    不每次保存都念。坏值照样留下。用在 mutateWorld / opEdit 的回调里，且只挂提交点：逐键、逐帧的改动别走它 */
+export function editObject<T extends object>(w: World, kind: ObjKind, o: T, fn: (o: T) => void): void {
+  const cal = calOf(w.meta.calendar), tac = w.meta.mapKind === "tactical";
+  const issues = () => objectIssues(w, kind, o, t => fmtWhenForm(cal, tac, t));
+  const old = issues();
+  fn(o);
+  for (const msg of issues()) { const i = old.indexOf(msg); if (i < 0) noteFormWarn(msg); else old.splice(i, 1); }
 }
 
 function noteWhen(text: string, err: boolean): void {

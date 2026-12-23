@@ -13,7 +13,7 @@ import { genRiverEdges, riverCells } from "../core/world.ts";
 import { TRACK_OK, arrowMul, isModern, setUnitPoint, unitKind, unitPos, type TrackKey, trackDeclAt, type TrackText } from "../core/units.ts";
 import { ALL_KINDS, ARR_L, ARR_W, armOptional, canonComposite, CERTAINTY, MZ_MAX, parseComposite, UNIT_KINDS } from "../core/constants.ts";
 import type { Grid } from "../core/grid.ts";
-import type { Arm, Asset, BaseOverrides, BBox, Certainty, Decor, Edge, Faction, HeightOverride, Meta, NodeRange, Op, Owner, Phase, TerrainId, TerrainOverride, TrackPt, Unit, UpliftOverride, World, WorldNode } from "../core/types.ts";
+import type { Arm, Asset, BaseOverrides, BBox, Certainty, Decor, Edge, Faction, HeightOverride, Meta, NodeRange, Op, Owner, Phase, TerrainId, TerrainOverride, Timed, TrackPt, Unit, UpliftOverride, World, WorldNode } from "../core/types.ts";
 
 export const newNodeId = (): string => newId("n");
 export const newEventId = (): string => newId("ev");
@@ -79,6 +79,16 @@ export function pullIntoFrame(w: World): void {
   };
   w.nodes.forEach(pull); (w.decor || []).forEach(pull);
   for (const u of w.units || []) (u.track || []).forEach(pull);
+}
+
+/** 起讫输入（数字串）落键：空或不是数字＝删键，缺席＝不动。倒置照样写进去，由提交处报 */
+export function putSpan(o: Timed, v: { since?: string; until?: string }): void {
+  for (const k of ["since", "until"] as const) {
+    const s = v[k];
+    if (s === undefined) continue;
+    const x = parseFloat(s);
+    if (isFinite(x)) o[k] = x; else delete o[k];
+  }
 }
 
 /** 新建地点（旧 addNodeAt：缺省 city 起步；柱B 起「地点」子工具类型 chips 可预选 type,类型仍可在表单里改） */
@@ -201,8 +211,7 @@ export function applyNodeForm(n: WorldNode, v: NodeFormValues): void {
   n.note = v.note; n.link = v.link;
   if (v.faction !== undefined) n.faction = v.faction || null;
   if (v.radiusKm !== undefined) { const r = parseFloat(v.radiusKm); if (r > 0) n.radiusKm = r; else delete n.radiusKm; }
-  if (v.since !== undefined) { const s = parseFloat(v.since); if (isFinite(s)) n.since = s; else delete n.since; }
-  if (v.until !== undefined) { const u = parseFloat(v.until); if (isFinite(u)) n.until = u; else delete n.until; }
+  putSpan(n, v);
   const kv = parseKV(v.kv);
   Object.keys(kv).forEach(k => { if (!kv[k]) delete kv[k]; });   // 值留空的模板行不保存
   if (Object.keys(kv).length) n.字段 = kv; else delete n.字段;
@@ -257,8 +266,7 @@ export function applyEdgeForm(e: Edge, v: EdgeFormValues): void {
   const nt = v.note.trim(); if (nt) e.note = nt; else delete e.note;
   const kv = parseKV(v.kv);
   if (Object.keys(kv).length) e.字段 = kv; else delete e.字段;
-  const s = parseFloat(v.since); if (isFinite(s)) e.since = s; else delete e.since;
-  const u = parseFloat(v.until); if (isFinite(u)) e.until = u; else delete e.until;
+  putSpan(e, v);
   if (v.widthM !== undefined) {   // 河宽改了就删逐点宽（用户填的是整条一个宽）；曲流强度与宽无关，留着
     const w = parseFloat(v.widthM), nw = w > 0 ? w : undefined;
     if (nw !== e.widthM) delete e.ws;
@@ -294,8 +302,7 @@ export function updateOwner(n: WorldNode, i: number, patch: OwnerPatch): void {
   const o = n.owners && n.owners[i];
   if (!o) return;
   if (patch.faction !== undefined) o.faction = patch.faction || null;
-  if (patch.since !== undefined) { const s = parseFloat(patch.since); if (isFinite(s)) o.since = s; else delete o.since; }
-  if (patch.until !== undefined) { const u = parseFloat(patch.until); if (isFinite(u)) o.until = u; else delete o.until; }
+  putSpan(o, patch);
 }
 
 /** 改类型（立即生效那一步）：转成事件点补 evtype/year（对齐旧 ef_type onchange） */
@@ -692,8 +699,7 @@ export function applyFactionForm(f: Faction, v: FactionFormValues): void {
   f.名称 = v.名称.trim() || f.名称;
   f.color = v.color || f.color;
   const cp = v.阵营.trim(); if (cp) f.阵营 = cp; else delete f.阵营;
-  const s = parseFloat(v.since); if (isFinite(s)) f.since = s; else delete f.since;
-  const u = parseFloat(v.until); if (isFinite(u)) f.until = u; else delete f.until;
+  putSpan(f, v);
   const nt = v.note.trim(); if (nt) f.note = nt; else delete f.note;
   const lk = v.link.trim(); if (lk) f.link = lk; else delete f.link;
 }
@@ -704,12 +710,6 @@ export function removePaintLayer(f: Faction, idx: number): boolean {
   f.paint.splice(idx, 1);
   if (!f.paint.length) delete f.paint;
   return true;
-}
-
-/** 层时段（保存年代）：parseFloat 空删语义 */
-export function setPaintLayerSpan(L: { since?: number | null; until?: number | null }, since: string, until: string): void {
-  const s = parseFloat(since); if (isFinite(s)) L.since = s; else delete L.since;
-  const u = parseFloat(until); if (isFinite(u)) L.until = u; else delete L.until;
 }
 
 /* —— 兵棋部队（战术图 units[]；对齐旧 addUnitAt/deleteUnit/uf_save）——

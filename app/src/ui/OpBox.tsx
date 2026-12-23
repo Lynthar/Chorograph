@@ -5,7 +5,7 @@
    部队/标注用非受控输入 + key=选中标识：切换选中即重置，实时输入不被重渲打断（IME 友好）。 */
 import { useRef, useState } from "preact/hooks";
 import { calOf, eraPh, eraTy, fmtWhenForm } from "../core/calendar.ts";
-import { clearOpSel, isTacSig, mutateWorld, opEdit, opSelSig, parseWhenInput, worldSig } from "../app/state.ts";
+import { clearOpSel, editObject, isTacSig, mutateWorld, opEdit, opSelSig, parseWhenInput, worldSig } from "../app/state.ts";
 import { opsOf, removeOp } from "../app/editops.ts";
 
 export function OpBox() {
@@ -20,10 +20,11 @@ export function OpBox() {
   const tac = isTacSig.value, fixed = op.kind === "trail" || op.kind === "supply";
   const locked = tac && op.kind === "attack";   // 旧战术图里的攻势线：照旧显示、能删、不能改
   const cal = calOf((world.meta || {}).calendar);
-  /* 存在·起/止（分相位）：日期/「前N」经历法解析；空/非法=删键（对齐各表单空删语义） */
+  /* 存在·起/止（分相位）：日期/「前N」经历法解析；空/非法=删键（对齐各表单空删语义）。改完一格即存：
+     先改起、再改止时中途可能报一次倒置 */
   const setSpan = (key: "since" | "until") => (e: Event) => {
     const v = parseWhenInput(cal, tac, (e.currentTarget as HTMLInputElement).value);
-    opEdit(o => { if (v == null) delete o[key]; else o[key] = v; });
+    opEdit(x => editObject(world, "op", x, o => { if (v == null) delete o[key]; else o[key] = v; }));
   };
 
   const onHeadDown = (e: PointerEvent) => {

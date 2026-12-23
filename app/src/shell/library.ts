@@ -489,7 +489,7 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
      起讫相同在外部数据里常见（只存在一年的写成起讫同年），导进来永远看不见，故这一句直接进回执 */
   function geoReceipt(r: GeoResult, srcName: string): void {
     const paint = r.paintAdd.flatMap(p => p.layers), layers = paint.length;
-    const never = [...r.nodes, ...r.edges, ...paint].filter(o => spanIssue(o)).length, hints = never + r.notes.length;
+    const never = [...r.nodes, ...r.edges, ...paint].filter(o => spanIssue(o, String)).length, hints = never + r.notes.length;
     const parts: string[] = [];
     if (r.nodes.length) parts.push(`${r.nodes.length} 个地点`);
     if (r.edges.length) parts.push(`${r.edges.length} 条连线`);

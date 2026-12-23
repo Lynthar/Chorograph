@@ -10,7 +10,7 @@ import { ARC_DEG, EVENT_TMPL, EVENT_TYPES, NODE_CATS, NODE_CAT_ORDER, NODE_STYLE
 import { TAC_DIA_KM, TAC_DIA_TIP } from "../core/tactical.ts";
 import { calOf, eraPh, eraTy, fmtWhenForm, fmtWhenRange } from "../core/calendar.ts";
 import { isModern, nodeEyeM } from "../core/units.ts";
-import { deleteNodeAt, inspEditSig, isTacSig, modeSig, mutateWorld, noteFormWarn, opDrawSig, parseWhenInput, selectOp, selSig, setMode, showToast, startOpDraw, tacReqSig, warnNumInput, worldSig, yearSig } from "../app/state.ts";
+import { deleteNodeAt, editObject, inspEditSig, isTacSig, modeSig, mutateWorld, noteFormWarn, opDrawSig, parseWhenInput, selectOp, selSig, setMode, showToast, startOpDraw, tacReqSig, warnNumInput, worldSig, yearSig } from "../app/state.ts";
 import { inFrame, mapFrame } from "../core/frame.ts";
 import { addEventNear, addOwner, applyNodeForm, changeNodeType, draftOfRange, moveNode, removeOwner, shownLon, updateOwner, type NodeRangeDraft } from "../app/editops.ts";
 import { mapLon } from "../core/geo.ts";
@@ -59,7 +59,7 @@ function OwnersEditor({ n }: { n: WorldNode }) {
   const tac = isTacSig.value;
   const cal = calOf((world.meta || {}).calendar);
   const owners = n.owners || [];
-  const mut = (fn: (x: WorldNode) => void) => mutateWorld(w => { const x = w.nodes.find(y => y.id === n.id); if (x) fn(x); });
+  const mut = (fn: (x: WorldNode) => void) => mutateWorld(w => { const x = w.nodes.find(y => y.id === n.id); if (x) editObject(w, "node", x, fn); });
   /* 输入→updateOwner 数字串（parseFloat 空删语义）：日期/「前N」经历法解析折成数字 */
   const tv = (raw: string) => { const v = parseWhenInput(cal, tac, raw); return v == null ? "" : String(v); };
   return (
@@ -177,7 +177,7 @@ export function NodeForm({ n }: { n: WorldNode }) {
       const target = w.nodes.find(x => x.id === n.id);
       if (!target) return;
       if (isFinite(lon) && isFinite(lat) && (lon !== target.lon || lat !== target.lat)) moveNode(w, n.id, lon, lat);
-      applyNodeForm(target, {
+      editObject(w, "node", target, t => applyNodeForm(t, {
         名称: val("ef_name") || "", note: val("ef_note") ?? "", link: val("ef_link") ?? "",
         faction: isEv ? undefined : (val("ef_fac") ?? ""),
         radiusKm: isEv ? undefined : val("ef_r"),
@@ -188,7 +188,7 @@ export function NodeForm({ n }: { n: WorldNode }) {
         certainty: isLabel ? undefined : readCertainty(box.current, "ef_cert"),
         year: isEv ? timeVal("ef_year") : undefined, sides: isBattle ? val("ef_sides") : undefined, result: isBattle ? val("ef_result") : undefined,
         fs: isLabel ? (val("ef_fs") ?? "") : undefined, pin: isLabel ? (val("ef_pin") ?? "") : undefined
-      });
+      }));
     });
     inspEditSig.value = false;
     showToast(coordSkipped ? "已保存——经纬度需成对填有效数字，坐标未改" : "已保存修改", { undo: true });
