@@ -17,15 +17,124 @@ export interface Issue { path: string; msg: string }
 export interface ValidateResult { ok: boolean; fatal: Issue[]; warnings: Issue[] }
 
 const MAX_ISSUES = 50;                     // 每级上限，超出折叠为一条"从略"
-const isObj = (x: unknown): x is Record<string, unknown> =>
+type Rec = Record<string, unknown>;
+type Report = (path: string, msg: string) => void;
+const isObj = (x: unknown): x is Rec =>
   !!x && typeof x === "object" && !Array.isArray(x);
 const isNum = (x: unknown): x is number => typeof x === "number" && isFinite(x);
 
-/** 校验一份外部 JSON 是否能作为世界打开；不修改入参。 */
 /** 顶层数组的量级上限（校验闸）。往当前图并入 GeoJSON 也按它预算——能保存出的档必须能再导入。 */
 const WORLD_CAPS: Record<string, number> = { factions: 20000, terrainOverrides: 4000000, heightOverrides: 4000000, upliftOverrides: 4000000, upliftDraft: 4000000, climateZones: 64, genRiverOff: 4000000 };
 export const worldCap = (k: string): number => WORLD_CAPS[k] ?? 200000;
 
+/** 起讫倒置或相同：[since, until) 半开，起 ≥ 讫 ⇒ 任何时刻都不存在。没有这个问题＝null */
+const spanIssue = (o: Rec): string | null => isNum(o.since) && isNum(o.until) && o.since >= o.until
+  ? `起讫倒置（起 ${o.since} ≥ 讫 ${o.until}），该项在任何时刻都不会出现` : null;
+
+const label = (m: Rec) => (typeof m.名称 === "string" && m.名称 ? `「${m.名称}」` : "");
+const idsIn = (territory: unknown[]) => territory.filter((t): t is string => typeof t === "string" && !!t);
+
+/** 按对象查问题的一组检查。F 报致命、W 报提示；hasFaction / hasNode 查引用在不在；bbox 定涂域行程编码的解码网格。
+    要看整张表的（id 重复、范围地点表的悬空引用）不在这里，由 validateWorld 自己查 */
+function objectChecks(F: Report, W: Report, hasFaction: (id: string) => boolean, hasNode: (id: string) => boolean, bbox: BBox) {
+  const checkTimed = (path: string, m: Rec) => {
+    for (const k of ["since", "until"]) if (m[k] != null && !isNum(m[k])) W(`${path}.${k}`, "不是数字，时段过滤将失准");
+    const span = spanIssue(m);
+    if (span) W(path, span);
+  };
+  /* 可靠性档位：未知值按「确证」渲染——只提示，不改数据（同未知地形/兵种之规） */
+  const checkCertainty = (path: string, m: Rec) => {
+    if (m.certainty != null && !tget(CERTAINTY, String(m.certainty)))
+      W(`${path}.certainty`, `未知可靠性档「${String(m.certainty)}」（将按确证渲染）`);
+  };
+  const refFaction = (path: string, id: unknown) => {
+    if (id != null && id !== "" && !hasFaction(String(id))) W(path, `引用了不存在的派系「${String(id)}」`);
+  };
+  /** 作战线：normalize 会剔坏成员/坏折线，这里仅提示（红线：不 fatal） */
+  const checkOp = (p: string, op: unknown): void => {
+    if (!isObj(op)) { W(p, "作战线成员不是对象，打开时将被剔除"); return; }
+    if (Array.isArray(op.pts) && (op.pts as unknown[]).length > 100000) { F(`${p}.pts`, "折线点数过多（疑损坏或恶意档）"); return; }
+    const usable = Array.isArray(op.pts)
+      && (op.pts as unknown[]).filter(q => Array.isArray(q) && isFinite(Number(q[0])) && isFinite(Number(q[1]))).length >= 2;
+    if (!usable) W(p, "作战线需要至少 2 个有效 [经,纬] 坐标点，打开时将被剔除");
+  };
+  const checkFaction = (p: string, f: Rec): void => {
+    if (f.color != null && !/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(String(f.color)))
+      W(`${p}.color`, `颜色 ${JSON.stringify(f.color)} 不是 #rgb/#rrggbb 格式`);
+    checkTimed(p, f);
+    if (f.territory != null && !Array.isArray(f.territory)) W(`${p}.territory`, "范围地点表不是数组，打开时将被丢弃");
+    else if (Array.isArray(f.territory)) {
+      /* 成员只认地点 id：别的一律被 normalizeWorld 剔掉，涂域层写错到这里时整片控制区不出现 */
+      const all = f.territory as unknown[], ids = idsIn(all);
+      if (ids.length < all.length) W(`${p}.territory`, `范围地点表有 ${all.length - ids.length} 项不是地点 id，打开时将被剔除`
+        + (all.some(t => isObj(t) && (t.runs != null || t.cells != null)) ? "——其中有涂域层（runs / cells），涂域层应写在 paint" : ""));
+    }
+    if (f.paint != null && !Array.isArray(f.paint)) W(`${p}.paint`, "涂域层不是数组，打开时将被丢弃");
+    else (f.paint || []).forEach((L, k) => {
+      /* 层成员可为 null/原始值（normalizeWorld 会剔除）：先挡再取 runs，否则 null.runs 直接抛 TypeError */
+      if (!isObj(L)) { W(`${p}.paint[${k}]`, "涂域层成员不是对象，打开时将被剔除"); return; }
+      /* runs 行程编码：形状不对只警告——渲染端 eachPaintCenter 自带防御（非数跳过、长度钳制），坏 runs 顶多不显示；
+         量级闸同顶层数组之规 */
+      const R = (L as { runs?: unknown }).runs as { pd?: unknown; d?: unknown } | null | undefined;
+      if (R != null && !(typeof R === "object" && +(R.pd as number) > 0 && Array.isArray(R.d) && (R.d as unknown[]).length % 3 === 0))
+        W(`${p}.paint[${k}].runs`, "涂域行程编码形状无效（pd>0 且 d 为三元组数组），该层将按空处理");
+      else if (R && Array.isArray(R.d) && (R.d as unknown[]).length > 12000000)
+        F(`${p}.paint[${k}].runs`, "涂域行程编码过大（疑损坏或恶意档）");
+      else if (R && Array.isArray(R.d) && !runsDims(R as PaintRuns, bbox))
+        F(`${p}.paint[${k}].runs`, `涂域行程编码的格边 pd 把图幅切成超过 ${MAX_RUN_DIM} 格（疑损坏或恶意档）`);
+      const cells = (L as { cells?: unknown }).cells;
+      if (cells != null && !Array.isArray(cells)) W(`${p}.paint[${k}].cells`, "涂域格坐标不是数组，打开时将被丢弃");
+      else if (Array.isArray(cells) && cells.length > 4000000)
+        F(`${p}.paint[${k}].cells`, "涂域格坐标过多（疑损坏或恶意档）");
+    });
+  };
+  const checkNode = (p: string, n: Rec): void => {
+    if (!isNum(n.lon) || !isNum(n.lat)) W(p, `地点${label(n)}经纬度无效，将不可见`);
+    const t = tget(LEGACY_TYPE as Record<string, string>, n.type) ?? n.type;
+    if (t != null && !tget(NODE_STYLE, t)) W(`${p}.type`, `未知地点类型「${String(n.type)}」`);
+    if (t === "event" && n.evtype != null && !tget(EVENT_TYPES, String(n.evtype)))
+      W(`${p}.evtype`, `未知事件子类「${String(n.evtype)}」（将按"战役"处理）`);
+    refFaction(`${p}.faction`, n.faction);
+    checkCertainty(p, n);
+    /* 嵌套集合非数组时 normalizeWorld 统一删键，故一律 warning（不 fatal：旧版能开的档不许拒） */
+    for (const k of ["owners", "ops", "ranges"] as const)
+      if (n[k] != null && !Array.isArray(n[k])) W(`${p}.${k}`, `${{ owners: "归属沿革", ops: "作战线", ranges: "防御圈" }[k]}不是数组，打开时将被丢弃`);
+    if (Array.isArray(n.ranges)) n.ranges.forEach((rg, j) => {
+      if (!isObj(rg)) { W(`${p}.ranges[${j}]`, "防御圈成员不是对象，打开时将被剔除"); return; }
+      if (!(+(rg.km as number) > 0)) W(`${p}.ranges[${j}].km`, "防御圈需要正数半径 km，该圈不会绘制");
+    });
+    if (Array.isArray(n.owners)) n.owners.forEach((ow, j) => {
+      if (isObj(ow)) { refFaction(`${p}.owners[${j}].faction`, ow.faction); checkTimed(`${p}.owners[${j}]`, ow); }
+      else W(`${p}.owners[${j}]`, "归属沿革成员不是对象");
+    });
+    if (Array.isArray(n.ops)) n.ops.forEach((op, j) => checkOp(`${p}.ops[${j}]`, op));
+    checkTimed(p, n);
+  };
+  const checkEdge = (p: string, e: Rec): void => {
+    const free = Array.isArray(e.pts) && (e.pts as unknown[]).length >= 2;   // 自由折线（河流/工事）：pts 折线、无端点
+    if (Array.isArray(e.pts) && (e.pts as unknown[]).length > 100000) F(`${p}.pts`, "折线点数过多（疑损坏或恶意档）");   // 逐帧遍历的嵌套数组同吃量级闸
+    if (free) { if (e.type !== "river" && e.type !== "wall") W(`${p}.pts`, "只有河流与工事可用自由折线 pts"); }
+    else for (const end of ["from", "to"]) if (!hasNode(String(e[end]))) W(`${p}.${end}`, `连线引用了不存在的地点「${String(e[end])}」`);
+    if (e.ws != null) {   // 逐点河宽：normalize 同判（随 pts 一起剔，对不上就删键、按整条河宽画）
+      if (Array.isArray(e.ws) && (e.ws as unknown[]).length > 100000) F(`${p}.ws`, "逐点河宽过长（疑损坏或恶意档）");
+      else if (!Array.isArray(e.ws) || !Array.isArray(e.pts) || (e.ws as unknown[]).length !== (e.pts as unknown[]).length || !(e.ws as unknown[]).every(v => isNum(v) && v > 0))
+        W(`${p}.ws`, "逐点河宽与折线点数不符或有非正数，打开时忽略、按整条河宽画");
+    }
+    if (e.mz != null) {   // 逐点曲流强度：normalize 同判（随 pts 一起剔，对不上就删键、不画弯；值钳成 0..MZ_MAX 的整数）
+      const z = e.mz as unknown[];
+      if (Array.isArray(z) && z.length > 100000) F(`${p}.mz`, "逐点曲流强度过长（疑损坏或恶意档）");
+      else if (!Array.isArray(z) || !Array.isArray(e.pts) || z.length !== (e.pts as unknown[]).length || !z.every(isNum))
+        W(`${p}.mz`, "逐点曲流强度与折线点数不符或有非数，打开时忽略、不画弯");
+      else if (!z.every(v => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= MZ_MAX)) W(`${p}.mz`, `逐点曲流强度应是 0–${MZ_MAX} 的整数，打开时钳到范围内`);
+    }
+    if (!tget(EDGE_STYLE, String(e.type))) W(`${p}.type`, `未知连线类型「${String(e.type)}」`);
+    checkCertainty(p, e);
+    checkTimed(p, e);
+  };
+  return { checkTimed, refFaction, checkOp, checkFaction, checkNode, checkEdge };
+}
+
+/** 校验一份外部 JSON 是否能作为世界打开；不修改入参。 */
 export function validateWorld(w: unknown): ValidateResult {
   const fatal: Issue[] = [], warnings: Issue[] = [];
   let fOver = 0, wOver = 0;
@@ -67,7 +176,6 @@ export function validateWorld(w: unknown): ValidateResult {
   }
 
   const meta = isObj(o.meta) ? o.meta : {};
-  const label = (m: Record<string, unknown>) => (typeof m.名称 === "string" && m.名称 ? `「${m.名称}」` : "");
 
   /* —— meta —— */
   if (meta.worldModel != null && meta.worldModel !== "sphere" && meta.worldModel !== "flat")
@@ -106,124 +214,31 @@ export function validateWorld(w: unknown): ValidateResult {
   if (o.terrainSnap != null && !snapOk(o.terrainSnap))
     W("terrainSnap", "母图快照的数据对不上（按没有处理：地形初稿是「母图快照」的图会变成整幅平原）");
 
-  const checkTimed = (path: string, m: Record<string, unknown>) => {
-    for (const k of ["since", "until"]) if (m[k] != null && !isNum(m[k])) W(`${path}.${k}`, "不是数字，时段过滤将失准");
-    // [since, until) 半开区间：起 ≥ 讫 ⇒ 这个对象在任何时刻都不存在，而 UI 与导入原先一声不吭
-    if (isNum(m.since) && isNum(m.until) && (m.since as number) >= (m.until as number))
-      W(path, `起讫倒置（起 ${m.since} ≥ 讫 ${m.until}），该项在任何时刻都不会出现`);
-  };
-  /* 可靠性档位（柱B）：未知值按「确证」渲染——只提示，不改数据（同未知地形/兵种之规） */
-  const checkCertainty = (path: string, m: Record<string, unknown>) => {
-    if (m.certainty != null && !tget(CERTAINTY, String(m.certainty)))
-      W(`${path}.certainty`, `未知可靠性档「${String(m.certainty)}」（将按确证渲染）`);
-  };
+  const factionIds = new Set<string>(), nodeIds = new Set<string>();
+  const { checkTimed, refFaction, checkOp, checkFaction, checkNode, checkEdge } = objectChecks(F, W, id => factionIds.has(id), id => nodeIds.has(id), bbox);
 
   /* —— 派系 —— */
-  const factionIds = new Set<string>(), terrRefs: [string, string[]][] = [];
-  const factions = Array.isArray(o.factions) ? (o.factions as Record<string, unknown>[]) : [];
-  factions.forEach((f, i) => {
+  const terrRefs: [string, string[]][] = [];
+  (Array.isArray(o.factions) ? (o.factions as Rec[]) : []).forEach((f, i) => {
     const p = `factions[${i}]`;
     if (typeof f.id !== "string" || !f.id) W(p, `派系${label(f)}缺 id，涂域/归属将无法关联`);
     else if (factionIds.has(f.id)) W(p, `派系 id「${f.id}」重复`);
     else factionIds.add(f.id);
-    if (f.color != null && !/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(String(f.color)))
-      W(`${p}.color`, `颜色 ${JSON.stringify(f.color)} 不是 #rgb/#rrggbb 格式`);
-    checkTimed(p, f);
-    if (f.territory != null && !Array.isArray(f.territory)) W(`${p}.territory`, "范围地点表不是数组，打开时将被丢弃");
-    else if (Array.isArray(f.territory)) {
-      /* 成员只认地点 id：别的一律被 normalizeWorld 剔掉，涂域层写错到这里时整片控制区不出现 */
-      const all = f.territory as unknown[], ids = all.filter((t): t is string => typeof t === "string" && !!t);
-      if (ids.length < all.length) W(`${p}.territory`, `范围地点表有 ${all.length - ids.length} 项不是地点 id，打开时将被剔除`
-        + (all.some(t => isObj(t) && (t.runs != null || t.cells != null)) ? "——其中有涂域层（runs / cells），涂域层应写在 paint" : ""));
-      terrRefs.push([`${p}.territory`, ids]);
-    }
-    if (f.paint != null && !Array.isArray(f.paint)) W(`${p}.paint`, "涂域层不是数组，打开时将被丢弃");
-    else (f.paint || []).forEach((L, k) => {
-      /* ⚠ 层成员可为 null/原始值（normalizeWorld 会剔除）——先挡再取 runs，否则 null.runs 直接
-         抛 TypeError＝损坏档把「返回错误」的契约打穿（2026-08 审查坐实）。 */
-      if (!isObj(L)) { W(`${p}.paint[${k}]`, "涂域层成员不是对象，打开时将被剔除"); return; }
-      /* runs 行程编码（2026-08-13 写新格式）：形状不对只警告——渲染端 eachPaintCenter 自带
-         防御（非数跳过、长度钳制），坏 runs 顶多不显示,不崩图；量级闸同顶层数组之规 */
-      const R = (L as { runs?: unknown }).runs as { pd?: unknown; d?: unknown } | null | undefined;
-      if (R != null && !(typeof R === "object" && +(R.pd as number) > 0 && Array.isArray(R.d) && (R.d as unknown[]).length % 3 === 0))
-        W(`${p}.paint[${k}].runs`, "涂域行程编码形状无效（pd>0 且 d 为三元组数组），该层将按空处理");
-      else if (R && Array.isArray(R.d) && (R.d as unknown[]).length > 12000000)
-        F(`${p}.paint[${k}].runs`, "涂域行程编码过大（疑损坏或恶意档）");
-      else if (R && Array.isArray(R.d) && !runsDims(R as PaintRuns, bbox))
-        F(`${p}.paint[${k}].runs`, `涂域行程编码的格边 pd 把图幅切成超过 ${MAX_RUN_DIM} 格（疑损坏或恶意档）`);
-      const cells = (L as { cells?: unknown }).cells;
-      if (cells != null && !Array.isArray(cells)) W(`${p}.paint[${k}].cells`, "涂域格坐标不是数组，打开时将被丢弃");
-      else if (Array.isArray(cells) && cells.length > 4000000)
-        F(`${p}.paint[${k}].cells`, "涂域格坐标过多（疑损坏或恶意档）");
-    });
+    checkFaction(p, f);
+    if (Array.isArray(f.territory)) terrRefs.push([`${p}.territory`, idsIn(f.territory)]);
   });
-  const refFaction = (path: string, id: unknown) => {
-    if (id != null && id !== "" && !factionIds.has(String(id))) W(path, `引用了不存在的派系「${String(id)}」`);
-  };
-
-  /** 作战线：normalize 会剔坏成员/坏折线，这里仅提示（红线：不 fatal） */
-  const checkOp = (p: string, op: unknown): void => {
-    if (!isObj(op)) { W(p, "作战线成员不是对象，打开时将被剔除"); return; }
-    if (Array.isArray(op.pts) && (op.pts as unknown[]).length > 100000) { F(`${p}.pts`, "折线点数过多（疑损坏或恶意档）"); return; }
-    const usable = Array.isArray(op.pts)
-      && (op.pts as unknown[]).filter(q => Array.isArray(q) && isFinite(Number(q[0])) && isFinite(Number(q[1]))).length >= 2;
-    if (!usable) W(p, "作战线需要至少 2 个有效 [经,纬] 坐标点，打开时将被剔除");
-  };
   /* —— 地点 —— */
-  const nodeIds = new Set<string>();
-  const nodes = Array.isArray(o.nodes) ? (o.nodes as Record<string, unknown>[]) : [];
-  nodes.forEach((n, i) => {
+  (Array.isArray(o.nodes) ? (o.nodes as Rec[]) : []).forEach((n, i) => {
     const p = `nodes[${i}]`;
     if (typeof n.id !== "string" || !n.id) W(p, `地点${label(n)}缺 id，连线/事件将无法引用它`);
     else if (nodeIds.has(n.id)) W(p, `地点 id「${n.id}」重复`);
     else nodeIds.add(n.id);
-    if (!isNum(n.lon) || !isNum(n.lat)) W(p, `地点${label(n)}经纬度无效，将不可见`);
-    const t = tget(LEGACY_TYPE as Record<string, string>, n.type) ?? n.type;
-    if (t != null && !tget(NODE_STYLE, t)) W(`${p}.type`, `未知地点类型「${String(n.type)}」`);
-    if (t === "event" && n.evtype != null && !tget(EVENT_TYPES, String(n.evtype)))
-      W(`${p}.evtype`, `未知事件子类「${String(n.evtype)}」（将按"战役"处理）`);
-    refFaction(`${p}.faction`, n.faction);
-    checkCertainty(p, n);
-    /* 嵌套集合的形状（2026-08-31 审查）：非数组时消费端直接 .filter/.forEach 抛异常，而这里原先
-       owners/ops/ranges 三个一字不提。normalizeWorld 已统一删键，故一律 warning（不 fatal：旧版能开的档不许拒）。 */
-    for (const k of ["owners", "ops", "ranges"] as const)
-      if (n[k] != null && !Array.isArray(n[k])) W(`${p}.${k}`, `${{ owners: "归属沿革", ops: "作战线", ranges: "防御圈" }[k]}不是数组，打开时将被丢弃`);
-    if (Array.isArray(n.ranges)) n.ranges.forEach((rg, j) => {
-      if (!isObj(rg)) { W(`${p}.ranges[${j}]`, "防御圈成员不是对象，打开时将被剔除"); return; }
-      if (!(+(rg.km as number) > 0)) W(`${p}.ranges[${j}].km`, "防御圈需要正数半径 km，该圈不会绘制");
-    });
-    if (Array.isArray(n.owners)) n.owners.forEach((ow, j) => {
-      if (isObj(ow)) { refFaction(`${p}.owners[${j}].faction`, ow.faction); checkTimed(`${p}.owners[${j}]`, ow); }
-      else W(`${p}.owners[${j}]`, "归属沿革成员不是对象");
-    });
-    if (Array.isArray(n.ops)) n.ops.forEach((op, j) => checkOp(`${p}.ops[${j}]`, op));
-    checkTimed(p, n);
+    checkNode(p, n);
   });
   for (const [p, ids] of terrRefs) for (const id of ids) if (!nodeIds.has(id)) W(p, `范围地点表引用了不存在的地点「${id}」`);
 
   /* —— 连线 —— */
-  (Array.isArray(o.edges) ? (o.edges as Record<string, unknown>[]) : []).forEach((e, i) => {
-    const p = `edges[${i}]`;
-    const free = Array.isArray(e.pts) && (e.pts as unknown[]).length >= 2;   // 自由折线（河流/工事）：pts 折线、无端点
-    if (Array.isArray(e.pts) && (e.pts as unknown[]).length > 100000) F(`${p}.pts`, "折线点数过多（疑损坏或恶意档）");   // 逐帧遍历的嵌套数组同吃量级闸
-    if (free) { if (e.type !== "river" && e.type !== "wall") W(`${p}.pts`, "只有河流与工事可用自由折线 pts"); }
-    else for (const end of ["from", "to"]) if (!nodeIds.has(String(e[end]))) W(`${p}.${end}`, `连线引用了不存在的地点「${String(e[end])}」`);
-    if (e.ws != null) {   // 逐点河宽：normalize 同判（随 pts 一起剔，对不上就删键、按整条河宽画）
-      if (Array.isArray(e.ws) && (e.ws as unknown[]).length > 100000) F(`${p}.ws`, "逐点河宽过长（疑损坏或恶意档）");
-      else if (!Array.isArray(e.ws) || !Array.isArray(e.pts) || (e.ws as unknown[]).length !== (e.pts as unknown[]).length || !(e.ws as unknown[]).every(v => isNum(v) && v > 0))
-        W(`${p}.ws`, "逐点河宽与折线点数不符或有非正数，打开时忽略、按整条河宽画");
-    }
-    if (e.mz != null) {   // 逐点曲流强度：normalize 同判（随 pts 一起剔，对不上就删键、不画弯；值钳成 0..MZ_MAX 的整数）
-      const z = e.mz as unknown[];
-      if (Array.isArray(z) && z.length > 100000) F(`${p}.mz`, "逐点曲流强度过长（疑损坏或恶意档）");
-      else if (!Array.isArray(z) || !Array.isArray(e.pts) || z.length !== (e.pts as unknown[]).length || !z.every(isNum))
-        W(`${p}.mz`, "逐点曲流强度与折线点数不符或有非数，打开时忽略、不画弯");
-      else if (!z.every(v => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= MZ_MAX)) W(`${p}.mz`, `逐点曲流强度应是 0–${MZ_MAX} 的整数，打开时钳到范围内`);
-    }
-    if (!tget(EDGE_STYLE, String(e.type))) W(`${p}.type`, `未知连线类型「${String(e.type)}」`);
-    checkCertainty(p, e);
-    checkTimed(p, e);
-  });
+  (Array.isArray(o.edges) ? (o.edges as Rec[]) : []).forEach((e, i) => checkEdge(`edges[${i}]`, e));
 
   /* —— 布景 / 地形涂改 —— */
   const assetIds = new Set((Array.isArray(o.assets) ? o.assets as { id?: unknown }[] : []).map(a => String(a && a.id)));

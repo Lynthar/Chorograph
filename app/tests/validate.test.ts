@@ -1,0 +1,213 @@
+/* 存档校验的逐条底稿：每一类坏档报哪几条、路径与文案怎么写、按什么次序——改 core/validate 的结构时这里一字不变。
+   部队的逐条文案不在这里钉，只留两条看次序。 */
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { validateWorld } from "../src/core/validate.ts";
+
+const long = (v: unknown) => new Array(100001).fill(v);
+const CASES: Record<string, { w: unknown; fatal?: string[]; warnings?: string[] }> = {
+  "meta 各项与母图快照": {
+    w: { meta: { worldModel: "cube", climate: "乱写", erode: "x", exag: 1000, lonRef: { lon: 4, k: 0 }, bbox: { lonMin: 5, lonMax: 1, latMin: 0, latMax: 1 }, planetRadiusKm: -1, kmPerDeg: "x", elevUnitM: 0 },
+      nodes: [], terrainSnap: 3 },
+    warnings: [
+      "meta.worldModel|未知世界模型 \"cube\"（按球面处理）",
+      "meta.climate|未知气候档 \"乱写\"（按未设定处理：出厂配色与雪线、无林线、不随纬度）",
+      "meta.erode|未知侵蚀计算档 \"x\"（按「自动」处理）",
+      "meta.exag|晕渲夸张须在 0.5–256 之间（现为 1000），按「自动」处理",
+      "meta.lonRef|经度换算无效（中心经度须在 ±360° 内、压缩比在 0.087–1 之间），读数与导入按图上经度处理",
+      "meta.bbox|范围无效（需 lonMin<lonMax、latMin<latMax 的数字），将按默认范围处理",
+      "meta.planetRadiusKm|须为正数（现为 -1），将按默认值处理",
+      "meta.kmPerDeg|须为正数（现为 \"x\"），将按默认值处理",
+      "meta.elevUnitM|须为正数（现为 0），将按默认值处理",
+      "terrainSnap|母图快照的数据对不上（按没有处理：地形初稿是「母图快照」的图会变成整幅平原）"
+    ]
+  },
+  "派系：范围地点表里悬空的引用排在地点之后": {
+    w: { meta: {}, nodes: [{ 名称: "甲", type: "city", lon: 1, lat: 1 }], factions: [
+      { 名称: "无号", color: "红", since: "x", until: 5 },
+      { id: "f", since: 300, until: 100, territory: 7, paint: "坏" },
+      { id: "f", territory: ["没有", 7, { runs: { pd: 1, d: [] } }, { cells: [] }] },
+      { id: "g", territory: [null], paint: [null, { runs: { pd: 0, d: [1] } }, { cells: {} }, { runs: { pd: 0.5, d: [0, 0, 1] }, cells: [[1, 1]] }] }
+    ] },
+    warnings: [
+      "factions[0]|派系「无号」缺 id，涂域/归属将无法关联",
+      "factions[0].color|颜色 \"红\" 不是 #rgb/#rrggbb 格式",
+      "factions[0].since|不是数字，时段过滤将失准",
+      "factions[1]|起讫倒置（起 300 ≥ 讫 100），该项在任何时刻都不会出现",
+      "factions[1].territory|范围地点表不是数组，打开时将被丢弃",
+      "factions[1].paint|涂域层不是数组，打开时将被丢弃",
+      "factions[2]|派系 id「f」重复",
+      "factions[2].territory|范围地点表有 3 项不是地点 id，打开时将被剔除——其中有涂域层（runs / cells），涂域层应写在 paint",
+      "factions[3].territory|范围地点表有 1 项不是地点 id，打开时将被剔除",
+      "factions[3].paint[0]|涂域层成员不是对象，打开时将被剔除",
+      "factions[3].paint[1].runs|涂域行程编码形状无效（pd>0 且 d 为三元组数组），该层将按空处理",
+      "factions[3].paint[2].cells|涂域格坐标不是数组，打开时将被丢弃",
+      "nodes[0]|地点「甲」缺 id，连线/事件将无法引用它",
+      "factions[2].territory|范围地点表引用了不存在的地点「没有」"
+    ]
+  },
+  "地点连同它的归属沿革、作战线与防御圈": {
+    w: { meta: {}, factions: [{ id: "f" }], nodes: [
+      { 名称: "甲", type: "city", lon: "x", lat: 1 },
+      { id: "a", type: "怪", lon: 1, lat: 1, faction: "没有", certainty: "存疑", owners: 3, ops: {}, ranges: "x", since: 9, until: 9 },
+      { id: "a", type: "event", evtype: "乱", lon: 1, lat: 1, ranges: [null, { km: 0 }, { km: 3 }],
+        owners: [null, { faction: "无", since: 5, until: 2 }, { faction: "f", since: "x" }],
+        ops: [null, { kind: "attack", pts: [[1, 1]] }, { kind: "attack", pts: [[1, 1], [2, 2]] }], since: 8, until: 2 }
+    ] },
+    warnings: [
+      "nodes[0]|地点「甲」缺 id，连线/事件将无法引用它",
+      "nodes[0]|地点「甲」经纬度无效，将不可见",
+      "nodes[1].type|未知地点类型「怪」",
+      "nodes[1].faction|引用了不存在的派系「没有」",
+      "nodes[1].certainty|未知可靠性档「存疑」（将按确证渲染）",
+      "nodes[1].owners|归属沿革不是数组，打开时将被丢弃",
+      "nodes[1].ops|作战线不是数组，打开时将被丢弃",
+      "nodes[1].ranges|防御圈不是数组，打开时将被丢弃",
+      "nodes[1]|起讫倒置（起 9 ≥ 讫 9），该项在任何时刻都不会出现",
+      "nodes[2]|地点 id「a」重复",
+      "nodes[2].evtype|未知事件子类「乱」（将按\"战役\"处理）",
+      "nodes[2].ranges[0]|防御圈成员不是对象，打开时将被剔除",
+      "nodes[2].ranges[1].km|防御圈需要正数半径 km，该圈不会绘制",
+      "nodes[2].owners[0]|归属沿革成员不是对象",
+      "nodes[2].owners[1].faction|引用了不存在的派系「无」",
+      "nodes[2].owners[1]|起讫倒置（起 5 ≥ 讫 2），该项在任何时刻都不会出现",
+      "nodes[2].owners[2].since|不是数字，时段过滤将失准",
+      "nodes[2].ops[0]|作战线成员不是对象，打开时将被剔除",
+      "nodes[2].ops[1]|作战线需要至少 2 个有效 [经,纬] 坐标点，打开时将被剔除",
+      "nodes[2]|起讫倒置（起 8 ≥ 讫 2），该项在任何时刻都不会出现"
+    ]
+  },
+  "连线": {
+    w: { meta: {}, nodes: [{ id: "a", type: "city", lon: 1, lat: 1 }], edges: [
+      { from: "a", to: "无", type: "路", certainty: "x", since: 5, until: 5 },
+      { type: "road", pts: [[1, 1], [2, 2]] },
+      { type: "river", pts: [[1, 1], [2, 2]], ws: [1], mz: [1] },
+      { type: "river", pts: [[1, 1], [2, 2]], ws: [1, 0], mz: [1, 99], until: null, since: NaN }
+    ] },
+    warnings: [
+      "edges[0].to|连线引用了不存在的地点「无」",
+      "edges[0].type|未知连线类型「路」",
+      "edges[0].certainty|未知可靠性档「x」（将按确证渲染）",
+      "edges[0]|起讫倒置（起 5 ≥ 讫 5），该项在任何时刻都不会出现",
+      "edges[1].pts|只有河流与工事可用自由折线 pts",
+      "edges[2].ws|逐点河宽与折线点数不符或有非正数，打开时忽略、按整条河宽画",
+      "edges[2].mz|逐点曲流强度与折线点数不符或有非数，打开时忽略、不画弯",
+      "edges[3].ws|逐点河宽与折线点数不符或有非正数，打开时忽略、按整条河宽画",
+      "edges[3].mz|逐点曲流强度应是 0–9 的整数，打开时钳到范围内",
+      "edges[3].since|不是数字，时段过滤将失准"
+    ]
+  },
+  "资产与布景": {
+    w: { meta: {}, nodes: [], assets: [{ id: "a", src: "https://x.example/a.png" }, { id: "b", src: "data:x" }], decor: [
+      { id: "d", kind: "img:没有", lon: 1, lat: 1 }, { id: "d", kind: "img:a", lon: 1, lat: 1 }, { id: "e", kind: "怪", lon: 1, lat: 1, since: 4, until: 3 }
+    ] },
+    warnings: [
+      "assets[0].src|印章资产不是内嵌数据（data:/blob:），将不显示",
+      "decor[0].kind|自定义印章缺资产「img:没有」",
+      "decor[1]|布景 id「d」重复",
+      "decor[2].kind|未知布景印章「怪」",
+      "decor[2]|起讫倒置（起 4 ≥ 讫 3），该项在任何时刻都不会出现"
+    ]
+  },
+  "地貌、高程与抬升三种涂改": {
+    w: { meta: {}, nodes: [], terrainOverrides: [{ lon: 1, lat: 1, t: "怪" }, { lon: "x", lat: 1, t: "plain", since: 4, until: 3 }],
+      heightOverrides: [{ lon: 1, lat: 1 }, { lon: 1, lat: 1, dh: 1e9, since: 4, until: 3 }],
+      upliftOverrides: [{ lon: 1, lat: 1 }, { lon: 1, lat: 1, peakM: 1e9 }, { lon: 1, lat: 1, floorM: -1e9, since: 4, until: 3 }],
+      upliftDraft: [{ lon: 1, lat: 1, peakM: 5, floorM: 5 }], baseOverrides: { terrain: 3, height: [], uplift: "x" } },
+    warnings: [
+      "terrainOverrides[0].t|未知地形「怪」",
+      "terrainOverrides[1]|涂改块经纬度无效",
+      "terrainOverrides[1]|起讫倒置（起 4 ≥ 讫 3），该项在任何时刻都不会出现",
+      "heightOverrides[0]|高程涂改需要数字 lon/lat/dh，该项不生效",
+      "heightOverrides[1].dh|高程涂改幅度超出 ±30 km，按 ±30 km 计",
+      "heightOverrides[1]|起讫倒置（起 4 ≥ 讫 3），该项在任何时刻都不会出现",
+      "upliftOverrides[0]|画抬升需要数字 lon/lat，以及正的 peakM 或数字 floorM 两者之一，该项不生效",
+      "upliftOverrides[1].peakM|目标峰高超出 30 km，按 30 km 计",
+      "upliftOverrides[2].floorM|目标盆底超出 ±30 km，按 ±30 km 计",
+      "upliftOverrides[2]|起讫倒置（起 4 ≥ 讫 3），该项在任何时刻都不会出现",
+      "upliftDraft[0]|画抬升需要数字 lon/lat，以及正的 peakM 或数字 floorM 两者之一，该项不生效",
+      "upliftOverrides|画抬升只在第二版生成器的战略图上生效，这张图上不显示",
+      "baseOverrides.terrain|不是数组，打开时这一轴按现状处理",
+      "baseOverrides.uplift|不是数组，打开时这一轴按现状处理"
+    ]
+  },
+  "删改记录、气候分区与旧事件表": {
+    w: { meta: { mapKind: "tactical" }, nodes: [], genRiverOff: [1, -1],
+      climateZones: [null, { climate: "乱", runs: { pd: 0.5, d: [0, 0, 1] } }, { climate: "arid", runs: { pd: 0, d: [] } }],
+      events: [{ id: "e", arrows: [null, {}] }] },
+    warnings: [
+      "genRiverOff|生成河的删改记录含不是格号的值，打开时剔除",
+      "climateZones|战术图不用气候分区（继承母图在战场中心处那一档），该键不生效",
+      "climateZones[0]|气候分区成员不是对象，打开时将被剔除",
+      "climateZones[1].climate|未知气候档 \"乱\"，该层不生效",
+      "climateZones[2].runs|气候分区行程编码形状无效（pd>0 且 d 为三元组数组），该层将按空处理",
+      "events[0].arrows[0]|箭头成员不是对象，迁移时将被丢弃"
+    ]
+  },
+  "部队与独立的线（线排在部队之后）": {
+    w: { meta: {}, nodes: [], units: [{ id: "u", kind: "linf", faction: "无" }, { id: "u", kind: "linf" }],
+      ops: [{ kind: "trail", pts: "x" }, { kind: "trail", pts: [[1, 1], [2, 2]] }] },
+    warnings: [
+      "units[0].faction|引用了不存在的派系「无」",
+      "units[1]|部队 id「u」重复",
+      "ops[0]|作战线需要至少 2 个有效 [经,纬] 坐标点，打开时将被剔除"
+    ]
+  },
+  "顶层字段不是数组": {
+    w: { meta: "x", nodes: [], factions: "坏", edges: 3, units: {}, events: {}, genRiverOff: "x", climateZones: 3, baseOverrides: 3 },
+    warnings: [
+      "meta|meta 不是对象，打开时将被重置为空",
+      "factions|factions 不是数组，打开时其内容将被丢弃",
+      "edges|edges 不是数组，打开时其内容将被丢弃",
+      "units|units 不是数组，打开时其内容将被丢弃",
+      "baseOverrides|侵蚀看到的涂改不是对象，打开时将被丢弃",
+      "genRiverOff|生成河的删改记录不是数组，打开时将被丢弃",
+      "climateZones|气候分区不是数组，打开时将被丢弃"
+    ]
+  },
+  "致命：不是存档、成员不是对象": {
+    w: { nodes: "x", edges: [null], units: [3], ops: [null] },
+    fatal: [
+      "meta|缺少 meta（不是舆图存档？）",
+      "nodes|nodes 不是数组",
+      "edges[0]|成员不是对象",
+      "units[0]|成员不是对象",
+      "ops[0]|成员不是对象"
+    ]
+  },
+  "致命：嵌套数组过长、涂域格边荒谬": {
+    w: { meta: {}, factions: [{ id: "f", paint: [{ runs: { pd: 1e-9, d: [0, 0, 1] } }] }],
+      nodes: [{ id: "a", type: "event", lon: 1, lat: 1, ops: [{ kind: "attack", pts: long(0) }] }],
+      edges: [{ type: "river", pts: long(0), ws: long(1), mz: long(1) }], ops: [{ kind: "trail", pts: long(0) }],
+      climateZones: [{ climate: "arid", runs: { pd: 1e-9, d: [0, 0, 1] } }] },
+    fatal: [
+      "factions[0].paint[0].runs|涂域行程编码的格边 pd 把图幅切成超过 4096 格（疑损坏或恶意档）",
+      "nodes[0].ops[0].pts|折线点数过多（疑损坏或恶意档）",
+      "edges[0].pts|折线点数过多（疑损坏或恶意档）",
+      "edges[0].ws|逐点河宽过长（疑损坏或恶意档）",
+      "edges[0].mz|逐点曲流强度过长（疑损坏或恶意档）",
+      "climateZones[0].runs|气候分区行程编码的格边 pd 把图幅切成超过 4096 格（疑损坏或恶意档）",
+      "ops[0].pts|折线点数过多（疑损坏或恶意档）"
+    ]
+  },
+  "致命：图幅跨度过大": {
+    w: { meta: { bbox: { lonMin: 0, lonMax: 9000, latMin: 0, latMax: 1 } }, nodes: [] },
+    fatal: ["meta.bbox|范围跨度或坐标量级过大，无法生成地形网格（疑损坏或恶意档）"]
+  }
+};
+
+describe("存档校验逐条钉死：路径、文案、次序", () => {
+  const lines = (list: { path: string; msg: string }[]) => list.map(i => `${i.path}|${i.msg}`);
+  for (const [name, c] of Object.entries(CASES)) it(name, () => {
+    const v = validateWorld(c.w);
+    assert.deepStrictEqual({ fatal: lines(v.fatal), warnings: lines(v.warnings) }, { fatal: c.fatal ?? [], warnings: c.warnings ?? [] });
+    assert.strictEqual(v.ok, !c.fatal);
+  });
+  it("每级最多 50 条，其余合成一句", () => {
+    const w = validateWorld({ meta: {}, nodes: new Array(60).fill({ type: "city", lon: 1, lat: 1 }) }).warnings;
+    assert.strictEqual(w.length, 51);
+    assert.strictEqual(lines(w)[50], "|……另有 10 条提示从略");
+    const f = validateWorld({ meta: {}, nodes: new Array(60).fill(null) }).fatal;
+    assert.strictEqual(lines(f)[50], "|……另有 10 条致命问题从略");
+  });
+});
