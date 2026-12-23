@@ -61,7 +61,7 @@ export function TimeDock() {
     const p = fromT(cal, y);
     const frac = y - Math.floor(y);
     mainLab = fmtMD(cal, p.m, p.d);
-    subLab = fmtYear(cal, p.y, true) + (sub ? " · " + fmtDayTime(cal, frac) : "");
+    subLab = fmtYear(cal, p.y, true) + (sub || playing || frac ? " · " + fmtDayTime(cal, frac) : "");   // 日档下停在一日之中（相位、播放）也报钟点
   } else {
     /* 战略图月粒度（2026-07-31）：细档下主标签＝月名、副标签＝纪年——与战术图「主日副年」同构 */
     const g = yearMonthOf(cal, y);
@@ -114,7 +114,7 @@ export function TimeDock() {
 
   return (
     <>
-      <button class="dk-play tr" title="播放时间轴 (P)" aria-label={playing ? "暂停" : "播放"} onClick={togglePlay}>{playing ? "⏸" : "▶"}</button>
+      <button class="dk-play tr" title={tac && phasesL.length ? "按相位播放 (P)" : "播放时间轴 (P)"} aria-label={playing ? "暂停" : "播放"} onClick={togglePlay}>{playing ? "⏸" : "▶"}</button>
       <button class="dk-step tr" title={tac ? (sub ? "后退一时" : "后退一日") : (fine ? "后退一月" : "后退一年")} aria-label="后退一步" onClick={() => stepBy(-1)}>‹</button>
       <button class="dk-step tr" title={tac ? (sub ? "前进一时" : "前进一日") : (fine ? "前进一月" : "前进一年")} aria-label="前进一步" onClick={() => stepBy(1)}>›</button>
       <div class="dk-year" title="时间为基底：疆域·归属·战役·地点/道路/地形的存在时段，一切依纪年显示">

@@ -8,7 +8,7 @@
 import { batch, computed, effect, signal } from "@preact/signals";
 import { EDGE_STYLE, LAYERS, PRESETS } from "../core/constants.ts";
 import { calOf, monthsOf, parseWhenForm, ymdOverflow, type CalendarSpec } from "../core/calendar.ts";
-import { yearRangeOf } from "../core/time.ts";
+import { playLand, playPlan, playTick, yearRangeOf, type PlayPlan } from "../core/time.ts";
 import { normalizeWorld, type SampleKind } from "../core/world.ts";
 import { createHistory, terrKey } from "./history.ts";
 import { opsOf, removeDecor, removeEdgeAt, removeFaction, removeNode, removeUnit } from "./editops.ts";
@@ -238,16 +238,27 @@ export function toggleSubDay(): void {
   });
 }
 
-/* —— 时间轴播放（对齐旧 togglePlay：300ms 一步＝当前粒度（年/月｜日/时），到头自停；再按=暂停）—— */
+/* —— 时间轴播放（到头自停；再按＝暂停）——
+   战略图：300 ms 一步＝当前粒度（年 / 月）。
+   战术图：逐帧连续推时刻，按相位走（core/time.playPlan）；日 / 时只管手动步进与刻度。 —— */
 export const playingSig = signal(false);
 let playTimer: ReturnType<typeof setInterval> | null = null;
+/** 战术图在放的这一趟；t＝上一帧写下的时刻，与 yearSig 不等＝时刻被别处改过（点了事件、换了图） */
+let playRun: { frame: number; plan: PlayPlan; t: number } | null = null;
 /** 停止播放（换图/撤销/回库共用——否则计时器继续推新世界的年份，见审计）。 */
 export function stopPlay(): void {
   if (playTimer != null) { clearInterval(playTimer); playTimer = null; }
+  if (playRun) {
+    const { frame, plan, t } = playRun;
+    cancelAnimationFrame(frame); playRun = null;
+    if (yearSig.peek() === t) yearSig.value = playLand(plan, calOf((worldSig.peek()?.meta || {}).calendar), t);
+  }
   if (playingSig.peek()) playingSig.value = false;
 }
 export function togglePlay(): void {
-  if (playTimer != null) { stopPlay(); return; }
+  if (playingSig.peek()) { stopPlay(); return; }
+  const w = worldSig.peek();
+  if (w && isTacSig.peek()) { playTactical(w); return; }
   const { min, max } = rangeSig.peek();
   batch(() => {
     if (yearSig.peek() >= max) yearSig.value = min;
@@ -257,6 +268,24 @@ export function togglePlay(): void {
     if (yearSig.peek() >= rangeSig.peek().max) { togglePlay(); return; }
     yearSig.value = yearSig.peek() + timeStep();
   }, 300);
+}
+/** 播放推进的最短间隔：约 60 帧一秒。高刷屏逐帧推＝整张叠加层一秒重画两百多遍，垃圾回收成段地卡 */
+const PLAY_FRAME_MS = 15;
+/** 从当前时刻接着放；还没到头一个停点或已经到头＝从头一个停点放起 */
+function playTactical(w: World): void {
+  const plan = playPlan(w, rangeSig.peek()), S = plan.stops, y = yearSig.peek();
+  const run = playRun = { frame: 0, plan, t: y < S[0] || y >= S[S.length - 1] - 1e-9 ? S[0] : y };
+  batch(() => { yearSig.value = run.t; playingSig.value = true; });
+  let last = performance.now(), hold = 0;
+  const step = (now: number): void => {
+    if (now - last < PLAY_FRAME_MS) { run.frame = requestAnimationFrame(step); return; }
+    const cur = yearSig.peek(), n = playTick(plan, cur, cur === run.t ? hold : 0, now - last);
+    last = now; hold = n.hold; run.t = n.t;
+    yearSig.value = n.t;
+    if (playRun !== run) return;
+    if (n.done) stopPlay(); else run.frame = requestAnimationFrame(step);
+  };
+  run.frame = requestAnimationFrame(step);
 }
 
 /* —— 撤销/重做 + 变更版本 —— */
@@ -298,6 +327,7 @@ function roBlocked(): boolean {
 export function mutateWorld(fn: (w: World) => void, opts: { grid?: boolean | "ifChanged" } = {}): void {
   const w = worldSig.peek();
   if (!w || roBlocked()) return;
+  if (playRun) stopPlay();   // 逐帧播放中改图：先停在整分上，fn 里现取的时刻才是看得见的那一刻
   const snap = hist.push(w);
   const tk0 = opts.grid === "ifChanged" ? terrKey(w) : "";
   try {
@@ -387,6 +417,7 @@ export function deleteFactionAt(id: string, ask: (msg: string) => boolean = askC
 export function pushHistoryOnce(): void {
   const w = worldSig.peek();
   if (!w || roBlocked()) return;
+  if (playRun) stopPlay();
   hist.push(w);
   syncHistFlags();
 }

@@ -10,7 +10,7 @@ import { landWorld } from "../src/shell/orchestrate.ts";
 import { normalizeWorld } from "../src/core/world.ts";
 import { buildGridCells } from "../src/core/grid.ts";
 import { coarseField, waterSurface, type RuleField } from "../src/core/elev.ts";
-import { detectSig, layersSig, mutateWorld, ruleFieldSig, toastSig, visFailSig, visMaskSig, worldSig, yearSig } from "../src/app/state.ts";
+import { detectSig, layersSig, mutateWorld, playingSig, ruleFieldSig, toastSig, visFailSig, visMaskSig, worldSig, yearSig } from "../src/app/state.ts";
 import type { ShellCtx } from "../src/shell/ctx.ts";
 import type { SightReq, SightRes, VisReq, VisRes } from "../src/worker/routeProto.ts";
 import type { VisMask } from "../src/core/viewshed.ts";
@@ -103,6 +103,19 @@ describe("视域编排（shell/viewshed）", () => {
     layersSig.value = { ...layersSig.peek(), vision: true };
     await settle();
     assert.deepEqual(seen.calls[1].map(o => o.ring), ["vision", "vision"], "层再开＝只补算视野圈");
+  });
+
+  it("播放时每帧换时刻：掩膜照常隔一阵换一次，不等停下；停下后落在最后的时刻", async () => {
+    open(ctx, TAC([U("a", { vision: 3, track: [{ t: 3050, lon: 100.2, lat: 30.5 }, { t: 3060, lon: 100.8, lat: 30.5 }] })]));
+    await settle();
+    const n0 = seen.calls.length;
+    playingSig.value = true;
+    try { for (let k = 1; k <= 40; k++) { yearSig.value = 3050 + k / 10; await new Promise(r => setTimeout(r, 10)); } }
+    finally { playingSig.value = false; }
+    assert.ok(seen.calls.length - n0 >= 2, `四十帧里发了 ${seen.calls.length - n0} 单`);
+    await settle();
+    const last = seen.calls[seen.calls.length - 1][0];
+    assert.ok(Math.abs(last.lon - 100.44) < 1e-6, `最后一单在 ${last.lon}`);
   });
 
   it("掩膜按单复用：拖一个部队只重算它的圈，其余圈的掩膜对象原样沿用；无关编辑不发单", async () => {

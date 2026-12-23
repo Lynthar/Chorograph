@@ -24,9 +24,11 @@ function PhaseSec({ world, T, cal }: { world: World; T: number; cal: CalendarSpe
   const ph = phasesOf(world.meta);
   const cur = phaseIndexAt(ph, T);
   const add = () => {
-    if (ph.some(p => Math.abs(p.t - T) < 1e-9)) { showToast("该时刻已有相位", { err: true }); return; }
-    mutateWorld(w => { addPhaseAt(w, T); });
-    showToast(`已新增相位 ${fmtT(cal, T)}`, { undo: true });
+    stopPlay();   // 播放中新增：先停在整分上再记
+    const t = yearSig.peek();
+    if (ph.some(p => Math.abs(p.t - t) < 1e-9)) { showToast("该时刻已有相位", { err: true }); return; }
+    mutateWorld(w => { addPhaseAt(w, t); });
+    showToast(`已新增相位 ${fmtT(cal, t)}`, { undo: true });
   };
   return (
     <>

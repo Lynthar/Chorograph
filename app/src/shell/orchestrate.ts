@@ -8,6 +8,7 @@
 import { batch, effect } from "@preact/signals-core";
 import { worldSig, yearSig, selSig, hoverSig, editVerSig, gridVerSig, isTacSig, unitLegsSig, setWorldState,
   modeSig, armSig, routePtsSig, routeResSig, routeBusySig, cellsVerSig } from "../app/state.ts";
+import { pace } from "./pace.ts";
 import { singleFlight } from "./singleflight.ts";
 import type { Unit, World } from "../core/types.ts";
 import type { ShellCtx } from "./ctx.ts";
@@ -38,9 +39,8 @@ export function wireOrchestration(ctx: ShellCtx, host: Pick<Host, "rebuildIfNeed
      编辑后（boot 的 editVer effect）的 setContext 惰性推送恰在下一个 legs 请求前冲刷。
      ⚠ 无部队时**同步清空**（选中态一变立即撤旧账,不等防抖）；⚠ 已知代价：分帧出图是同步流程,
      出图帧里选中部队的超速⚠标记用的是最近一次算好的腿账（原先逐帧同步重算）。 */
-  let legsTimer: ReturnType<typeof setTimeout> | undefined;
   let legsSeq = 0;
-  const LEGS_MS = 80;
+  const LEGS_MS = 80, LEGS_PLAY_MS = 1000;   // 播放时少算几次：账随年只经带时段的道路与地形变，又与视域同一个 Worker
   const legsFlight = singleFlight((u: Unit) => {
     const my = ++legsSeq, uid = u.id;
     return ctx.routeClient.legs(u).then(legs => {
@@ -54,6 +54,7 @@ export function wireOrchestration(ctx: ShellCtx, host: Pick<Host, "rebuildIfNeed
     const u = (w && ctx.grid && isTacSig.peek() && sel && sel.kind === "unit") ? (w.units || []).find(x => x.id === sel.id) : null;
     if (u) legsFlight.fire(u);                          // 效应体已同步清过 sig；这里只管「还有没有活」
   }
+  const due = pace(() => fireLegs(), LEGS_MS, LEGS_PLAY_MS);
   const dispose = effect(() => {
     const w = worldSig.value;
     if (w) ctx.meta = w.meta || {};
@@ -68,15 +69,14 @@ export function wireOrchestration(ctx: ShellCtx, host: Pick<Host, "rebuildIfNeed
     editVerSig.value;                                       // 依赖：编辑改动（拖航点重算，经防抖归并）
     cellsVerSig.value;                                      // 依赖：类型网格换代——笔刷节流的重建不涨 gridVerSig，不订它账就停在旧网格上
     const u = (w && ctx.grid && isTacSig.peek() && sel && sel.kind === "unit") ? (w.units || []).find(x => x.id === sel.id) : null;
-    clearTimeout(legsTimer);
     if (!u) {
-      legsSeq++; legsFlight.clearDirty();                   // 令牌作废＝换选/清选后到货的旧结果不落 sig，也不为它补发
+      due.cancel(); legsSeq++; legsFlight.clearDirty();   // 令牌作废＝换选/清选后到货的旧结果不落 sig，也不为它补发
       if (unitLegsSig.peek().size) unitLegsSig.value = new Map();
       return;
     }
-    legsTimer = setTimeout(fireLegs, LEGS_MS);
+    due.poke();
   });
-  return () => { clearTimeout(legsTimer); legsSeq++; dispose(); };
+  return () => { due.cancel(); legsSeq++; dispose(); };
 }
 
 /** 行军计算：模式 / 两点 / 移动方式 / 类型网格换代 → routeClient.route，过期票丢弃；返回解除函数。

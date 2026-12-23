@@ -138,7 +138,7 @@ export function fmtDayTime(cal: CalendarSpec, frac: number): string {
   return pad(Math.floor(t / cal.mph), cal.hpd) + ":" + pad(t % cal.mph, cal.mph);
 }
 /** 显示前按历法量子取整（缺省=分），进位自然跨日 */
-function quantT(cal: CalendarSpec, T: number): number {
+export function quantT(cal: CalendarSpec, T: number): number {
   return Math.round(+T * dayQuanta(cal)) / dayQuanta(cal);
 }
 /** 天文纪年 → 「前N」显示年（earth 专属；custom 按 v0.14 冻结语义渲染裸数字，含 0/负年） */

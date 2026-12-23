@@ -13,13 +13,14 @@ import { VANTAGE_GAIN_M, VANTAGE_M } from "../core/constants.ts";
 import { layerOn } from "../render/overlay.ts";
 import { worldSig, yearSig, editVerSig, layersSig, isTacSig, ruleFieldSig, visMaskSig, detectSig, visFailSig, showToast } from "../app/state.ts";
 import { errText } from "../core/util.ts";
+import { pace } from "./pace.ts";
 import { singleFlight } from "./singleflight.ts";
 import type { SightReq, SightRes, VisReq, VisRes, VisTag } from "../worker/routeProto.ts";
 import type { Grid } from "../core/grid.ts";
 import type { Meta, World } from "../core/types.ts";
 import type { ShellCtx } from "./ctx.ts";
 
-const VIS_MS = 80;
+const VIS_MS = 80, VIS_PLAY_MS = 80;
 
 /** 观察点的共同参数 → 各圈的单。视线类圈（视野 / 直射 / 雷达）的眼位可在驻地内挑最高处，曲射从炮位打；
     飞行部队眼位＝飞行高度（eyeAbsM），不挑驻地 */
@@ -98,7 +99,6 @@ export function viewFieldOf(meta: Meta, f: RuleField, grid: Grid, wsurf: Float32
 }
 
 export function wireViewshed(ctx: ShellCtx): () => void {
-  let timer: ReturnType<typeof setTimeout> | undefined;
   let seq = 0, lineage: Meta | undefined;
   /* 掩膜按单复用：视线判定对（规则场, 观察者参数）是纯函数，两者都没变的圈沿用上一份掩膜对象（屏幕栅格缓存随之命中），
      只发变了的圈——否则拖一个部队或改一处无关对象，所有圈都要重算、重建栅格。换规则场或换图即清空。 */
@@ -149,24 +149,24 @@ export function wireViewshed(ctx: ShellCtx): () => void {
     const obs = visObservers(w, yearSig.peek(), layersSig.peek(), meta);
     if (obs.length) flight.fire(meta, f, ctx.grid, ctx.wsurf, obs, sightReqs(w, yearSig.peek(), obs));   // effect 已同步清过 sig
   }
+  const due = pace(() => fire(), VIS_MS, VIS_PLAY_MS);
   const dispose = effect(() => {
     const w = worldSig.value, T = yearSig.value, L = layersSig.value, tac = isTacSig.value, f = ruleFieldSig.value;
     editVerSig.value;                                       // 依赖：拖部队/改半径/改高度（经防抖归并）
-    clearTimeout(timer);
     /* 换图与撤销重做换 meta 对象、同图编辑不换：换了就作废在飞的单——结果按 id 落表，别的图里同 id 的对象会接走它。
        同图编辑不作废：拖动期间照样落中间结果 */
     if (w && w.meta !== lineage) { lineage = w.meta; seq++; memo = null; }
     const want = !!w && tac && visObservers(w, T, L, w.meta || {}).length > 0;
     if (!want) {
-      seq++; flight.clearDirty();                           // 令牌作废＝换图/清圈后到货的旧结果不落 sig，也不为它补发
+      due.cancel(); seq++; flight.clearDirty();   // 令牌作废＝换图/清圈后到货的旧结果不落 sig，也不为它补发
       const cur = visMaskSig.peek();
       if (cur.unit.size || cur.node.size) visMaskSig.value = noMasks();
       if (detectSig.peek().size) detectSig.value = new Map();
       if (visFailSig.peek()) visFailSig.value = false;
       return;
     }
-    if (!f) return;                                         // 规则场演算中：沿用上一份，落定换引用后再跑
-    timer = setTimeout(fire, VIS_MS);
+    if (!f) { due.cancel(); return; }                       // 规则场演算中：沿用上一份，落定换引用后再跑
+    due.poke();
   });
-  return () => { clearTimeout(timer); seq++; dispose(); };
+  return () => { due.cancel(); seq++; dispose(); };
 }

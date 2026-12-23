@@ -17,7 +17,7 @@ import { OP_W0, dataLon } from "../app/editops.ts";
 import { worldSig, yearSig, selSig, hoverSig, layersSig, selNode, selEdge, selUnit,
   modeSig, editSubSig, linkTypeSig, linkFromSig, opDrawSig, opSelSig,
   paintFactionSig, paintLayerSig, brushSizeSig, brushEraseSig, brushSmoothSig, decorEraseSig, decorEraseRadiusPx, terrainAxisSig, terrainAxisOf, isTacSig, upliftModeSig,
-  routePtsSig, routeResSig, unitLegsSig, visMaskSig, detectSig, ruleFieldSig, landedRuleField, spotTableSig, editVerSig, gridVerSig, saveConflictSig, erodePhaseSig, erodeProgSig, mesoDownSig, tilesDownSig, readOnlySig, uiPrefsSig, terrainStyleSig }
+  playingSig, routePtsSig, routeResSig, unitLegsSig, visMaskSig, detectSig, ruleFieldSig, landedRuleField, spotTableSig, editVerSig, gridVerSig, saveConflictSig, erodePhaseSig, erodeProgSig, mesoDownSig, tilesDownSig, readOnlySig, uiPrefsSig, terrainStyleSig }
   from "../app/state.ts";
 import { $ } from "./dom.ts";
 import type { ShellCtx } from "./ctx.ts";
@@ -142,7 +142,7 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
   ctx.repaint = paint;
 
   /* 空闲降频（2026-07-26）：帧循环照旧每帧醒来，但先比一份便宜的状态指纹——没变就整帧跳过。
-     变化后 IDLE_MS 内保持满帧（覆盖 CSS 过渡、飞行动画、播放这类连续变化的尾巴）；
+     变化后 IDLE_MS 内保持满帧（覆盖 CSS 过渡、飞行动画这类连续变化的尾巴；播放中不留尾巴，时刻推一次画一次）；
      再往后落到 IDLE_PAINT_MS 一帧的**保底频率**——兜住指纹没盯住的变化
      （布景图片资产 onload、字体度量就位等都不经 signal），代价只是最多晚一拍上屏。
      ⚠ 这正是不做全量脏标记的理由：ctx.view 是普通对象、ptr 瞬态与资产加载都不是 signal，
@@ -183,8 +183,9 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
     try {   // 帧内异常：上报 #err、放弃本帧——续排在 finally，一帧出错不冻死画布（2026-07-12 P2）
     const t0 = performance.now();
     const now = stamp();
-    if (changed(now, sig)) { sig = now; lastChange = t0; }
-    if (t0 - lastChange > IDLE_MS && t0 - lastPaint < IDLE_PAINT_MS) return;   // 空闲且未到保底节拍：整帧跳过
+    const same = !changed(now, sig);
+    if (!same) { sig = now; lastChange = t0; }
+    if (same && (playingSig.peek() || t0 - lastChange > IDLE_MS) && t0 - lastPaint < IDLE_PAINT_MS) return;   // 空闲且未到保底节拍：整帧跳过
     lastPaint = t0;
     paint();
     const world = worldSig.value, yearNow = yearSig.value;

@@ -20,6 +20,15 @@ describe("开图计划：年份", () => {
     assert.equal(planOpen(raw(), {}, dl0).year, null);
     assert.equal(planOpen(raw(), { year: NaN }, dl0).year, null);
   });
+  it("没看过的战术图落在首相位（按时刻、不按表里的次序）；看过的回到上次，深链照旧抢先；战略图不认相位", () => {
+    const m = { mapKind: "tactical", phases: [{ t: 12 }, { t: 10 }] };
+    assert.equal(planOpen(raw(m), null, dl0).year, 10);
+    assert.equal(planOpen(raw(m), {}, dl0).year, 10);
+    assert.equal(planOpen(raw(m), { year: 11 }, dl0).year, 11);
+    assert.equal(planOpen(raw(m), null, { urlYear: true, urlView: false }).year, null);
+    assert.equal(planOpen(raw({ mapKind: "tactical" }), null, dl0).year, null);
+    assert.equal(planOpen(raw({ phases: [{ t: 10 }] }), null, dl0).year, null);
+  });
   it("0 是合法时刻（公元前 1 年/日戳 0），不得当假值丢掉", () => {
     assert.equal(planOpen(raw(), { year: 0 }, dl0).year, 0);
   });
