@@ -4,9 +4,9 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import type { Camera } from "../src/core/projection.ts";
 import { trackDeclAt, unitFactionAt, unitFireKmAt, unitFootKmAt, unitInheritedAt, unitInheritedText, unitOrgAt, unitRadarKmAt, unitVantageM, unitVisionKmAt } from "../src/core/units.ts";
-import { removeFaction, setUnitRing, setUnitWaypointNum, setUnitWaypointText } from "../src/app/editops.ts";
+import { applyUnitForm, removeFaction, setUnitRing, setUnitWaypointNum, setUnitWaypointText, type UnitFormValues } from "../src/app/editops.ts";
 import { normalizeWorld } from "../src/core/world.ts";
-import { validateWorld } from "../src/core/validate.ts";
+import { objectIssues, validateWorld } from "../src/core/validate.ts";
 import { layoutUnits, unitSpots } from "../src/render/unitlayout.ts";
 import { sightReqs, visObservers } from "../src/shell/viewshed.ts";
 import { VANTAGE_M } from "../src/core/constants.ts";
@@ -122,6 +122,25 @@ describe("随航点变的属性：清洗与校验", () => {
     assert.deepEqual(ws.map(x => x.path).sort(), ["units[0].track[1].faction", "units[0].track[1].org"]);
     w.units[0].track[1] = { ...w.units[0].track[1], faction: "b", org: "第 2 军" };
     assert.deepEqual(validateWorld(w).warnings.filter(x => x.path.startsWith("units[0]")), []);
+  });
+});
+
+describe("部队的检查与别的对象同一组", () => {
+  it("航点上的存量不是合法的数、部队起讫倒置：打开时提示，逐个对象查也是同一句", () => {
+    const w = mk([base({ since: 9, until: 3 })]);
+    w.units[0].track[1] = { ...w.units[0].track[1], strength: 0, range: -4, vision: 3 };
+    const ws = validateWorld(w).warnings.filter(x => x.path.startsWith("units[0]"));
+    assert.deepEqual(ws.map(x => x.path), ["units[0].track[1].strength", "units[0].track[1].range", "units[0]"]);
+    assert.match(ws[0].msg, /兵力不是合法的数（现为 0）/); assert.match(ws[1].msg, /火力半径不是合法的数/); assert.match(ws[2].msg, /起讫倒置/);
+    assert.deepEqual(objectIssues(w, "unit", w.units[0], String), ws.map(x => x.msg));
+    assert.deepEqual(objectIssues(mk([base()]), "unit", base(), String), []);
+  });
+  it("兵力与满编不足一人：当没填，不存成 0（存成 0 读端不认，格子里却显示 0）", () => {
+    const w = mk([base({ strength: 500, full: 800 })]), u = w.units[0];
+    setUnitWaypointNum(w, "u", 1, "strength", "0.4"); assert.ok(!("strength" in u.track[1]));
+    setUnitWaypointNum(w, "u", 1, "strength", "0.6"); assert.equal(u.track[1].strength, 1);
+    applyUnitForm(u, { 名称: "某部", faction: "a", kind: "mart", strength: "0.4", full: "0.3", speed: "" } as UnitFormValues);
+    assert.ok(!("strength" in u) && !("full" in u));
   });
 });
 

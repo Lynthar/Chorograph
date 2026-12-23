@@ -376,7 +376,9 @@ function TrackList({ u, editable }: { u: Unit; editable: boolean }) {
                       /* 静默变形要报回执（同 UnitForm 之规）：type=number 打不进合法值时 .value 恒为空串，
                          而空＝删键＝这一航点悄悄回到「沿用上一次声明」，全程无声。 */
                       if (el.validity?.badInput) noteFormWarn(`${名}不是数值　该航点已回到沿用`);
-                      mutateWorld(w => { setUnitWaypointNum(w, u.id, i, key, v); });
+                      const lessThanOne = key === "strength" && parseFloat(v) > 0 && Math.round(parseFloat(v)) < 1;   // 凑不满一人：存不下，当没填
+                      if (lessThanOne) { noteFormWarn("兵力不足一人　该航点已回到沿用"); el.value = ""; }
+                      if (!lessThanOne || q[key] != null) mutateWorld(w => { setUnitWaypointNum(w, u.id, i, key, v); });   // 本来就没声明过的不动存档，免得白占一步撤销
                     }} />
                 </span>
               ))}

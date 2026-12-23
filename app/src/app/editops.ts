@@ -811,7 +811,8 @@ export function setUnitWaypointNum(w: World, id: string, i: number, key: TrackKe
   const v = parseFloat(raw);
   if (!isFinite(v)) { delete p[key]; return true; }
   if (key === "morale") p.morale = Math.min(100, Math.max(0, Math.round(v)));
-  else if (key === "strength" || key === "speed") { if (v > 0) p[key] = key === "strength" ? Math.round(v) : v; else delete p[key]; }
+  else if (key === "strength") { const n = Math.round(v); if (n >= 1) p.strength = n; else delete p.strength; }   // 不足一人取整成 0，读端不认（TRACK_OK）：当没填
+  else if (key === "speed") { if (v > 0) p.speed = v; else delete p.speed; }
   else if (TRACK_OK[key](v)) p[key] = v;
   else delete p[key];
   return true;
@@ -913,13 +914,13 @@ export function applyUnitForm(u: Unit, v: UnitFormValues): void {
   const kindArm = ((tget(ALL_KINDS, u.kind) || {}).arm || "land") as Arm;
   if (armOptional(u.kind)) u.arm = (v.arm === "land" || v.arm === "water" || v.arm === "air") ? v.arm : kindArm;
   else delete u.arm;
-  /* 兵力＝「人」数值单值：输入 × 单位倍率（人/千/万）后取整（人数无小数），>0 才存否则删键（同速度/火力之规） */
+  /* 兵力＝「人」数值单值：输入 × 单位倍率（人/千/万）后取整（人数无小数），满一人才存否则删键 */
   const sv = parseFloat(v.strength) * Math.max(1, parseFloat(v.strengthUnit || "1") || 1);
-  if (isFinite(sv) && sv > 0) u.strength = Math.round(sv); else delete u.strength;
+  if (Math.round(sv) >= 1) u.strength = Math.round(sv); else delete u.strength;   // 不足一人取整成 0：当没填
   /* 记号三栏（缺席＝不动）：满编同兵力的单位与取整、空删；方块与认不得的形状删键；颜色空＝跟派系 */
   if (v.full !== undefined) {
     const fv = parseFloat(v.full) * Math.max(1, parseFloat(v.strengthUnit || "1") || 1);
-    if (isFinite(fv) && fv > 0) u.full = Math.round(fv); else delete u.full;
+    if (Math.round(fv) >= 1) u.full = Math.round(fv); else delete u.full;
   }
   if (v.shape !== undefined) { if (v.shape === "ci" || v.shape === "tri") u.shape = v.shape; else delete u.shape; }
   if (v.color !== undefined) { if (HEX6.test(v.color)) u.color = v.color; else delete u.color; }

@@ -11,7 +11,7 @@ import { useRef, useState } from "preact/hooks";
 import { ALL_KINDS, ARC_DEG, ARM_NAME, MARK_SHAPES, MODERN_KINDS, RADAR_M, RADAR_TGT_M, UNIT_KINDS, armOptional } from "../core/constants.ts";
 import { DEPTH_RATIO, isModern, unitArm, unitEyeM, unitFireDirect, unitFireKm, unitFootKm, unitOrg, unitShape } from "../core/units.ts";
 import { applyUnitForm } from "../app/editops.ts";
-import { deleteUnitAt, inspEditSig, isTacSig, modeSig, mutateWorld, showToast, warnNumInput, worldSig } from "../app/state.ts";
+import { deleteUnitAt, inspEditSig, isTacSig, modeSig, mutateWorld, noteFormWarn, showToast, warnNumInput, worldSig } from "../app/state.ts";
 import type { Arm, MarkShape, Unit } from "../core/types.ts";
 import { tget } from "../core/util.ts";
 
@@ -64,6 +64,12 @@ export function UnitForm({ u }: { u: Unit }) {
        正是本项目自订「数值字段静默变形要报回执」针对的失败模式。⚠ 士气 0＝崩溃是有意义的值，故放行 0。 */
     warnNum("uf_str", "兵力", "该项已清空");
     warnNum("uf_full", "满编", "已回落兵力");
+    /* 是正数但凑不满一人：取整成 0 存不下，当没填——照样要说一声 */
+    const mul = Math.max(1, parseFloat(val("uf_strunit") || "1") || 1);
+    for (const [id, 名, tail] of [["uf_str", "兵力", "该项已清空"], ["uf_full", "满编", "已回落兵力"]] as const) {
+      const n = parseFloat(val(id)) * mul;
+      if (n > 0 && Math.round(n) < 1) noteFormWarn(`${名}不足一人　${tail}`);
+    }
     warnNum("uf_speed", "速度", "已回落兵种默认");
     warnNum("uf_morale", "士气", "该项已清空", true);
     warnNum("uf_range", "火力半径", "该项已清空");

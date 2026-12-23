@@ -4,7 +4,7 @@
    · warning：normalizeWorld 会补齐/改写的、以及悬空引用等数据质量问题——照常打开，仅提示写手。
    注意分级红线：凡旧版能打开的档，这里绝不能报 fatal（"旧档无损打开"是 验收）。 */
 import { ALL_KINDS, CERTAINTY, CLIMATE, DECOR, EDGE_STYLE, EVENT_TYPES, EXAG_RANGE, LEGACY_KIND, LEGACY_TYPE, MZ_MAX, NODE_STYLE, UNIT_KINDS, isValidTerrain } from "./constants.ts";
-import { parseStrength } from "./units.ts";
+import { parseStrength, TRACK_OK, type TrackKey } from "./units.ts";
 import { HEX6, tget } from "./util.ts";
 import { ERODE_MODES } from "./erode.ts";
 import { MAX_RUN_DIM, runsDims } from "./territory.ts";
@@ -36,6 +36,8 @@ type WhenText = (t: number) => string;
 export const spanIssue = (o: { since?: unknown; until?: unknown }, when: WhenText): string | null => isNum(o.since) && isNum(o.until) && o.since >= o.until
   ? `起讫倒置（起 ${when(o.since)} ≥ 讫 ${when(o.until)}），该项在任何时刻都不会出现` : null;
 
+/** 航点上各样存量的叫法（校验提示用） */
+const TRACK_NAME: Record<TrackKey, string> = { strength: "兵力", speed: "速度", morale: "士气", altM: "飞行高度", frontKm: "正面", depthKm: "纵深", range: "火力半径", vision: "视野半径", radar: "雷达半径" };
 const label = (m: Rec) => (typeof m.名称 === "string" && m.名称 ? `「${m.名称}」` : "");
 const idsIn = (territory: unknown[]) => territory.filter((t): t is string => typeof t === "string" && !!t);
 
@@ -139,16 +141,54 @@ function objectChecks(F: Report, W: Report, hasFaction: (id: string) => boolean,
     checkCertainty(p, e);
     checkTimed(p, e);
   };
-  return { checkTimed, refFaction, checkOp, checkFaction, checkNode, checkEdge };
+  /** 部队（id 重复要看整张表，由 validateWorld 查） */
+  const checkUnit = (p: string, u: Rec): void => {
+    // 负速度会让 unitLegs 的 need 变负、再被「need <= days」判成不超速——负的行军耗时无意义
+    if (u.speed != null && !(isFinite(+(u.speed as number)) && +(u.speed as number) > 0))
+      W(`${p}.speed`, `行军速度须为正数（现为 ${JSON.stringify(u.speed)}），耗时账将失准`);
+    const uk = tget(LEGACY_KIND as Record<string, { to: string }>, String(u.kind));
+    if (u.kind != null && !uk && !tget(ALL_KINDS, String(u.kind))) W(`${p}.kind`, `未知兵种「${String(u.kind)}」（移动方式按陆行处理）`);
+    /* 兵力已是数值字段：非数值的旧文本照常打开，但要说清它会被 normalizeWorld 挪走（同上「会补齐/改写的」之级） */
+    if (u.strength != null && String(u.strength).trim() && parseStrength(u.strength) == null)
+      W(`${p}.strength`, `兵力「${String(u.strength).trim()}」不是数值，将移入「说明」`);
+    /* 无远程投射能力的兵种带着火力半径：数据留着但一律不画（unitFireKm 判据），说一声免得写手以为图坏了 */
+    const nk = tget(ALL_KINDS, uk ? uk.to : String(u.kind));
+    if (nk && nk.noFire && (u.range != null || u.ranges != null))
+      W(`${p}.range`, `「${nk.名}」无远程投射能力，火力圈不会绘制`);
+    refFaction(`${p}.faction`, u.faction);
+    if (u.org != null && typeof u.org !== "string") W(`${p}.org`, "上级不是文本，将被忽略");
+    if (u.shape != null && u.shape !== "ci" && u.shape !== "tri" && u.shape !== "sq") W(`${p}.shape`, `未知记号形状「${String(u.shape)}」，按方块画`);
+    if (u.full != null && parseStrength(u.full) == null) W(`${p}.full`, "满编不是正数，将被忽略");
+    if (u.color != null && !(typeof u.color === "string" && HEX6.test(u.color))) W(`${p}.color`, "部队颜色不是 #rrggbb，按派系色画");
+    if (u.ranges != null && !Array.isArray(u.ranges)) W(`${p}.ranges`, "火力圈不是数组，打开时将被丢弃");
+    if (u.track != null && !Array.isArray(u.track)) W(`${p}.track`, "航点不是数组，将被清空");
+    if (Array.isArray(u.track) && u.track.length > 100000) F(`${p}.track`, "航点数过多（疑损坏或恶意档）");   // 位置插值逐帧遍历航点
+    else if (Array.isArray(u.track)) {
+      const seen = new Set<number>();
+      u.track.forEach((pt, j) => {
+        if (!isObj(pt) || !isNum(pt.t) || !isNum(pt.lon) || !isNum(pt.lat)) { W(`${p}.track[${j}]`, "航点需要数字 t/lon/lat"); return; }
+        // 同刻两点＝位置不唯一：显示取末一个、编辑也取末一个（已同源），但写手多半不是有意的
+        if (seen.has(pt.t as number)) W(`${p}.track[${j}]`, `时刻 ${pt.t} 上有多个航点，只有最后一个生效`);
+        else seen.add(pt.t as number);
+        /* 航点上的上级与阵营：空串＝明写成没有，不算悬空 */
+        if (typeof pt.faction === "string" && pt.faction) refFaction(`${p}.track[${j}].faction`, pt.faction);
+        for (const k of Object.keys(TRACK_OK) as TrackKey[]) if (pt[k] != null && !(isNum(+(pt[k] as number)) && TRACK_OK[k](+(pt[k] as number))))
+          W(`${p}.track[${j}].${k}`, `航点上的${TRACK_NAME[k]}不是合法的数（现为 ${JSON.stringify(pt[k])}），按没声明处理、沿用上一次`);
+        for (const k of ["org", "faction"] as const) if (pt[k] != null && typeof pt[k] !== "string") W(`${p}.track[${j}].${k}`, `航点上的${k === "org" ? "上级" : "阵营"}不是文本，将被忽略`);
+      });
+    }
+    checkTimed(p, u);
+  };
+  return { checkTimed, refFaction, checkOp, checkFaction, checkNode, checkEdge, checkUnit };
 }
 
 /** 界面逐个提交的几类对象 */
-export type ObjKind = "faction" | "node" | "edge" | "op";
+export type ObjKind = "faction" | "node" | "edge" | "op" | "unit";
 /** 一个对象自己的问题：与 validateWorld 同一组检查，只要文案、不带路径；引用按 w 里现有的查 */
 export function objectIssues(w: World, kind: ObjKind, o: object, when: WhenText): string[] {
   const out: string[] = [], put: Report = (_path, msg) => { out.push(msg); };
   const c = objectChecks(put, put, id => w.factions.some(f => f.id === id), id => w.nodes.some(n => n.id === id), w.meta.bbox || DEFAULT_BBOX, when);
-  ({ faction: c.checkFaction, node: c.checkNode, edge: c.checkEdge, op: c.checkOp })[kind]("", o as Rec);
+  ({ faction: c.checkFaction, node: c.checkNode, edge: c.checkEdge, op: c.checkOp, unit: c.checkUnit })[kind]("", o as Rec);
   return out;
 }
 
@@ -233,7 +273,7 @@ export function validateWorld(w: unknown): ValidateResult {
     W("terrainSnap", "母图快照的数据对不上（按没有处理：地形初稿是「母图快照」的图会变成整幅平原）");
 
   const factionIds = new Set<string>(), nodeIds = new Set<string>();
-  const { checkTimed, refFaction, checkOp, checkFaction, checkNode, checkEdge } = objectChecks(F, W, id => factionIds.has(id), id => nodeIds.has(id), bbox, String);
+  const { checkTimed, refFaction, checkOp, checkFaction, checkNode, checkEdge, checkUnit } = objectChecks(F, W, id => factionIds.has(id), id => nodeIds.has(id), bbox, String);
 
   /* —— 派系 —— */
   const terrRefs: [string, string[]][] = [];
@@ -344,38 +384,7 @@ export function validateWorld(w: unknown): ValidateResult {
   (Array.isArray(o.units) ? (o.units as Record<string, unknown>[]) : []).forEach((u, i) => {
     const p = `units[${i}]`;
     if (typeof u.id === "string" && u.id) { if (unitIds.has(u.id)) W(p, `部队 id「${u.id}」重复`); else unitIds.add(u.id); }
-    // 负速度会让 unitLegs 的 need 变负、再被「need <= days」判成不超速——负的行军耗时无意义
-    if (u.speed != null && !(isFinite(+(u.speed as number)) && +(u.speed as number) > 0))
-      W(`${p}.speed`, `行军速度须为正数（现为 ${JSON.stringify(u.speed)}），耗时账将失准`);
-    const uk = tget(LEGACY_KIND as Record<string, { to: string }>, String(u.kind));
-    if (u.kind != null && !uk && !tget(ALL_KINDS, String(u.kind))) W(`${p}.kind`, `未知兵种「${String(u.kind)}」（移动方式按陆行处理）`);
-    /* 兵力已是数值字段：非数值的旧文本照常打开，但要说清它会被 normalizeWorld 挪走（同上「会补齐/改写的」之级） */
-    if (u.strength != null && String(u.strength).trim() && parseStrength(u.strength) == null)
-      W(`${p}.strength`, `兵力「${String(u.strength).trim()}」不是数值，将移入「说明」`);
-    /* 无远程投射能力的兵种带着火力半径：数据留着但一律不画（unitFireKm 判据），说一声免得写手以为图坏了 */
-    const nk = tget(ALL_KINDS, uk ? uk.to : String(u.kind));
-    if (nk && nk.noFire && (u.range != null || u.ranges != null))
-      W(`${p}.range`, `「${nk.名}」无远程投射能力，火力圈不会绘制`);
-    refFaction(`${p}.faction`, u.faction);
-    if (u.org != null && typeof u.org !== "string") W(`${p}.org`, "上级不是文本，将被忽略");
-    if (u.shape != null && u.shape !== "ci" && u.shape !== "tri" && u.shape !== "sq") W(`${p}.shape`, `未知记号形状「${String(u.shape)}」，按方块画`);
-    if (u.full != null && parseStrength(u.full) == null) W(`${p}.full`, "满编不是正数，将被忽略");
-    if (u.color != null && !(typeof u.color === "string" && HEX6.test(u.color))) W(`${p}.color`, "部队颜色不是 #rrggbb，按派系色画");
-    if (u.ranges != null && !Array.isArray(u.ranges)) W(`${p}.ranges`, "火力圈不是数组，打开时将被丢弃");
-    if (u.track != null && !Array.isArray(u.track)) W(`${p}.track`, "航点不是数组，将被清空");
-    if (Array.isArray(u.track) && u.track.length > 100000) F(`${p}.track`, "航点数过多（疑损坏或恶意档）");   // 位置插值逐帧遍历航点
-    else if (Array.isArray(u.track)) {
-      const seen = new Set<number>();
-      u.track.forEach((pt, j) => {
-        if (!isObj(pt) || !isNum(pt.t) || !isNum(pt.lon) || !isNum(pt.lat)) { W(`${p}.track[${j}]`, "航点需要数字 t/lon/lat"); return; }
-        // 同刻两点＝位置不唯一：显示取末一个、编辑也取末一个（已同源），但写手多半不是有意的
-        if (seen.has(pt.t as number)) W(`${p}.track[${j}]`, `时刻 ${pt.t} 上有多个航点，只有最后一个生效`);
-        else seen.add(pt.t as number);
-        /* 航点上的上级与阵营：空串＝明写成没有，不算悬空 */
-        if (typeof pt.faction === "string" && pt.faction) refFaction(`${p}.track[${j}].faction`, pt.faction);
-        for (const k of ["org", "faction"] as const) if (pt[k] != null && typeof pt[k] !== "string") W(`${p}.track[${j}].${k}`, `航点上的${k === "org" ? "上级" : "阵营"}不是文本，将被忽略`);
-      });
-    }
+    checkUnit(p, u);
   });
 
   if (Array.isArray(o.ops)) (o.ops as unknown[]).forEach((op, j) => checkOp(`ops[${j}]`, op));
