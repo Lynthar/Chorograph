@@ -18,6 +18,7 @@ import type { GeoMapping, GeoScan } from "../core/geojson.ts";
 import type { DemEstimate, DemFileInfo, DemImportReq, DemKind, DemProgress } from "../core/demimport.ts";
 import type { ComputedRoute, RoutePoint } from "../core/route.ts";
 import type { Leg } from "../core/units.ts";
+import type { MarchIssue } from "../core/march.ts";
 import type { RuleField } from "../core/elev.ts";
 import type { SpotTable } from "../core/spots.ts";
 import type { ErodeMode } from "../core/erode.ts";
@@ -81,6 +82,12 @@ export const selMembers = (s: Sel): SelMembers =>
 export const isTacSig = computed(() => (worldSig.value?.meta || {}).mapKind === "tactical");
 /** 部队可达性预算缓存（外壳按网格/编辑版本重算填入；渲染层只读，帧内不算路）。键=部队 id */
 export const unitLegsSig = signal<Map<string, Leg[]>>(new Map());
+/** 核对行军（点了才算，shell/marchcheck 独写，换图清空）：run＝还在算，done / total 是部队支数。
+    legs＝核对过的行程段数，failed＝没算出来的部队 id，ver＝开始核对时的 editVer（与当前不等＝图改过了） */
+export interface MarchCheck { run: boolean; done: number; total: number; legs: number; failed: string[]; issues: MarchIssue[]; ver: number }
+export const marchCheckSig = signal<MarchCheck | null>(null);
+/** 核对行军请求桥（「军」面板→外壳）：置真即开始，外壳 effect 消费 */
+export const marchReqSig = signal(false);
 /* —— 视域（视线掩膜；shell/viewshed 独写）：部队 / 地点各一张表，id → 各圈掩膜；无掩膜＝画整圆 —— */
 export const visMaskSig = signal<VisMasks>(noMasks());
 /** 飞行目标被谁看见（shell/viewshed 独写）：部队 id → 他派各观察圈的点对点视线结果 */
@@ -489,7 +496,7 @@ export function setWorldState(w: World): void {
     routePtsSig.value = []; routeResSig.value = null;
     linkFromSig.value = null;
     cancelOpDraw(); clearOpSel();
-    unitLegsSig.value = new Map();
+    unitLegsSig.value = new Map(); marchCheckSig.value = null;
     visMaskSig.value = noMasks(); detectSig.value = new Map(); visFailSig.value = false;
     spotTableSig.value = null;
     ruleFieldSig.value = null; ruleLanded = null;   // 新图的规则场还没落定：上一张图的场不留给新图的规则消费者

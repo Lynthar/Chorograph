@@ -2,13 +2,16 @@
    点击＝选中（检查器出卡）并飞到当前时刻位置。「＋ 新增部队」＝先入列表（未入场，track 空），
    在检查器改名设属性，再按住列表项拖到地图放置（HTML5 DnD→画布 drop 落首航点）；画布点击恒为选择。
    战略图（2026-07-31 起可摆基础部队）走同一套流程，只是时刻粒度为年/月、属性只到基础五项。
-   ⚠超速标记只给选中的部队（图上的全程路线与检查器卡）（可达性预算只算选中部队且只在战术图算，见 orchestrate 的编排 effect）。
+   图上的超速红线与检查器卡的行程账只给选中的那支（orchestrate 的编排 effect 随改随算）；「核对行军」点了才把全图逐支算一遍
+   （shell/marchcheck），问题列在部队列表上方，有问题的部队副行挂 ⚠。两样都只在战术图。
    战术图另有「线」一节：防线、轨迹与补给线是独立的线（world.ops），在这里直接画；战略图的作战线挂在战役事件点上、在事件点表单里画。 */
+import { calOf, fmtWhenRange } from "../core/calendar.ts";
 import { fmtStrength, unitKind, unitMoraleAt, unitPos, unitSpeedAt, unitStrengthAt, unitFactionAt } from "../core/units.ts";
 import { addUnitUnplaced } from "../app/editops.ts";
-import { flyReqSig, isTacSig, modeSig, mutateWorld, opDrawSig, opSelSig, selSig, selectOp, setMode, showToast, startOpDraw, worldSig, yearSig } from "../app/state.ts";
+import { editVerSig, flyReqSig, isTacSig, marchCheckSig, marchReqSig, modeSig, mutateWorld, opDrawSig, opSelSig, selSig, selectOp, setMode, showToast, startOpDraw, worldSig, yearSig } from "../app/state.ts";
 import { activeAt } from "../core/time.ts";
-import type { Op } from "../core/types.ts";
+import type { MarchIssue } from "../core/march.ts";
+import type { Op, Unit } from "../core/types.ts";
 
 /** 线的记号与名字（列表、画线提示与按钮同读；攻势线只出现在旧战术图里） */
 const LINE: Record<Op["kind"], { icon: string; name: string }> = { attack: { icon: "⚔", name: "攻势线" }, defense: { icon: "🛡", name: "防线" }, trail: { icon: "〰", name: "轨迹" }, supply: { icon: "📦", name: "补给线" } };
@@ -47,12 +50,68 @@ function FreeLines() {
   );
 }
 
+/** 选中一支部队并飞到它在 T 那一刻的位置（未入场只选中） */
+function goUnit(u: Unit, T: number): void {
+  selSig.value = { kind: "unit", id: u.id };
+  const p = unitPos(u, T);
+  if (p) flyReqSig.value = { lon: p.lon, lat: p.lat };
+}
+
+const unitName = (u: Unit): string => u.名称 || "未命名部队";
+
+/** 核对行军：按钮、进度与结果；点一条＝选中那支、时间拨到动身那一刻、飞过去。issues 与 byId 由列表算好（已去掉删掉的部队） */
+function MarchCheckBox({ issues, byId }: { issues: MarchIssue[]; byId: Map<string, Unit> }) {
+  const chk = marchCheckSig.value;
+  const cal = calOf((worldSig.value!.meta || {}).calendar);
+  const stale = !!chk && !chk.run && chk.ver !== editVerSig.value;
+  const failed = chk && !chk.run ? chk.failed : [];
+  const n = chk ? chk.total - failed.length : 0;
+  return (
+    <>
+      <div class="seg">
+        <button type="button" class="tbtn" disabled={!!chk && chk.run} onClick={() => { marchReqSig.value = true; }}
+          title="把全图每支部队的每段行程算一遍账：超速、两个航点同一时刻、走不通、图上直线穿过走不了的地形。按当前时刻的道路与地形算，拨时间不重算">
+          🧾 {chk && chk.run ? `核对中 ${chk.done} / ${chk.total}` : stale ? "重新核对" : "核对行军"}</button>
+      </div>
+      {chk && !chk.run && <>
+        {stale && <div class="hint">图改过了，下面的结果可能已过期</div>}
+        {failed.length > 0 && <div class="err">有 {failed.length} 支没算出来：{failed.map(id => { const u = byId.get(id); return u ? unitName(u) : id; }).join("、")}</div>}
+        {!issues.length && (chk.legs > 0
+          ? <div class="hint">{n} 支部队、{chk.legs} 段行程都对得上</div>
+          : !failed.length && <div class="hint">没有行程可核对：还没有哪支部队有两个以上航点</div>)}
+        {issues.length > 0 && (
+          <details class="fgroup" open>
+            <summary>{issues.length} 段行程有问题<span class="cnt" title={`核对了 ${n} 支部队、${chk.legs} 段行程`}>{n}支 {chk.legs}段</span></summary>
+            <div class="rows mc-list">
+              {issues.map(q => {
+                const u = byId.get(q.uid)!;
+                return (
+                  <button key={q.uid + ":" + q.i} type="button" class="unit tr" title="选中这支部队，时间拨到这段行程的起点"
+                    onClick={() => { yearSig.value = q.t0; goUnit(u, q.t0); }}>
+                    <span class="un"><b>{unitName(u)}</b><span>{fmtWhenRange(cal, true, q.t0, q.t1)}</span>
+                      {q.faults.map(x => <span key={x.kind} class="bad">{x.text}</span>)}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </details>
+        )}
+      </>}
+    </>
+  );
+}
+
 export function UnitsPane() {
   const world = worldSig.value!;
   const tac = isTacSig.value;
   const sel = selSig.value;
   const T = yearSig.value;
   const units = world.units || [];
+  const chk = marchCheckSig.value;
+  const byId = new Map(units.map(u => [u.id, u]));
+  const issues = chk && !chk.run ? chk.issues.filter(q => byId.has(q.uid)) : [];
+  const badLegs = new Map<string, number>();
+  for (const q of issues) badLegs.set(q.uid, (badLegs.get(q.uid) || 0) + 1);
   return (
     <>
       <div class="sec">部队<span class="cnt">{units.length}</span>
@@ -67,6 +126,7 @@ export function UnitsPane() {
         <div class="empty"><span class="ph">军</span><b>还没有部队</b>
           <p>点上方「＋ 新增部队」先入列表（未入场），再按住列表项<b>拖到地图上</b>放置；按住图上部队拖动＝记录{tac ? "当日" : "当年"}位置（先把时间轴拖到目标{tac ? "日" : "年"}）。</p></div>
       )}
+      {tac && units.length > 0 && <MarchCheckBox issues={issues} byId={byId} />}
       {units.length > 0 && (
         <div class="rows">
           {units.map(u => {
@@ -76,6 +136,7 @@ export function UnitsPane() {
             const strength = fmtStrength(unitStrengthAt(u, T));
             const morale = unitMoraleAt(u, T);
             const unplaced = !(u.track || []).length;
+            const bad = badLegs.get(u.id);
             return (
               <button key={u.id} class={"unit tr" + (isSel ? " sel" : "")} draggable={unplaced}
                 title={unplaced ? "按住拖到地图上＝放置（落当前时刻首航点）" : undefined}
@@ -85,14 +146,10 @@ export function UnitsPane() {
                   e.dataTransfer.effectAllowed = "copy";
                   selSig.value = { kind: "unit", id: u.id };
                 }}
-                onClick={() => {
-                  selSig.value = { kind: "unit", id: u.id };
-                  const p = unitPos(u, T);
-                  if (p) flyReqSig.value = { lon: p.lon, lat: p.lat };
-                }}>
+                onClick={() => goUnit(u, T)}>
                 <span class="bs" style={{ background: (typeof u.color === "string" && u.color) || (f && f.color) || "var(--tg-kind)" }}>{k ? k.glyph : "旅"}</span>
-                <span class="un"><b>{u.名称 || "未命名部队"}</b>
-                  <span>{strength ? strength + " · " : ""}{morale != null ? `士气 ${morale} · ` : ""}{unitSpeedAt(u, T)} km/日{unplaced ? " · 未入场·拖入地图放置" : ` · ${u.track.length} 航点`}</span></span>
+                <span class="un"><b>{unitName(u)}</b>
+                  <span>{strength ? strength + " · " : ""}{morale != null ? `士气 ${morale} · ` : ""}{unitSpeedAt(u, T)} km/日{unplaced ? " · 未入场·拖入地图放置" : ` · ${u.track.length} 航点`}{bad ? <i class="bad" title={`${bad} 段行程有问题，见上面的核对结果`}> ⚠</i> : null}</span></span>
               </button>
             );
           })}

@@ -34,7 +34,7 @@ import { landWorld } from "./orchestrate.ts";
 import { calOf, fmtT, fmtWhen } from "../core/calendar.ts";
 import { worldSig, yearSig, selSig, hoverSig, layersSig, setWorldState, libViewSig, libActionsSig,
   playingSig, togglePlay, stopPlay, closeSettings, mutateWorld, pushHistoryOnce, clearOpSel, cancelOpDraw,
-  routePtsSig, routeResSig, linkFromSig, unitLegsSig, uiPrefsSig, terrainStyleSig,
+  routePtsSig, routeResSig, linkFromSig, unitLegsSig, marchCheckSig, uiPrefsSig, terrainStyleSig,
   gridVerSig, editVerSig, showToast, loadStageSig, saveConflictSig, readOnlySig, geoImportSig, ruleFieldSig, settingsSig, type LibActions }
   from "../app/state.ts";
 import type { ShellCtx, FolderHandle } from "./ctx.ts";
@@ -752,7 +752,7 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
         stopPlay();
         selSig.value = null; hoverSig.value = null; clearOpSel(); cancelOpDraw();
         routePtsSig.value = []; routeResSig.value = null; linkFromSig.value = null;
-        unitLegsSig.value = new Map();
+        unitLegsSig.value = new Map(); marchCheckSig.value = null;
         worldSig.value = { ...w };     // meta 引用同步靠编排 effect（批末按最终态跑一遍）
         yearSig.value = yearRangeOf(worldSig.peek()!, yearSig.peek()).year;
         gridVerSig.value++;

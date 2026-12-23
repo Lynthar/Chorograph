@@ -10,6 +10,7 @@ import { calOf, fmtT, fmtWhen, fmtWhenRange } from "../core/calendar.ts";
 import { fmtStrength, isModern, arcDegOf, nodeEyeM, nodeVisionKm, rangeDirect, unitAltAt, unitArm, unitEyeM, type TrackKey, unitFacingAt, unitFireDirect, unitFireKm, unitFootKm, unitInheritedAt, unitKind, unitMoraleAt, unitPos, radarKmOf, radarMOf, radarTgtMOf, unitSpeedAt, unitStateAt, unitStrengthAt, unitOrg, unitFactionAt, unitOrgAt, unitFireKmAt, unitVisionKmAt, unitRadarKmAt, unitFootKmAt, unitInheritedText } from "../core/units.ts";
 import { activeAt, ownerAt, paintLayersAt } from "../core/time.ts";
 import { fmtKm, tget } from "../core/util.ts";
+import { fmtDur } from "../core/march.ts";
 import type { Decor, Edge, Faction, TrackPt, Unit, World, WorldNode } from "../core/types.ts";
 import { detectedBy, type VisMask } from "../core/viewshed.ts";
 import type { SightRes } from "../worker/routeProto.ts";
@@ -276,8 +277,6 @@ function EdgeCard({ e, idx, world }: { e: Edge; idx: number; world: World }) {
 }
 
 
-/** 航段时长读数：≥1 日按日、不足 1 日按本历法的时（hpd＝每日时数，10 时制的 1 时是 0.1 日，写死 24 会把它显示成 2.4 时） */
-const fmtDur = (d: number, hpd: number): string => d >= 1 - 1e-9 ? `${+d.toFixed(1)}日` : `${+(d * hpd).toFixed(1)}时`;
 
 /** 动向里「更多」一行的五个数值格：键、名、填 0 时的说法 */
 const MORE_NUM = [["frontKm", "正面", "收起阵形"], ["depthKm", "纵深", "纵深按正面算"], ["range", "火力", "没有火力"], ["vision", "视野", "没有视野"], ["radar", "雷达", "没有雷达"]] as const;
