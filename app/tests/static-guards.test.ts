@@ -82,6 +82,13 @@ describe("静态守卫：单一真源", () => {
     });
     assert.deepStrictEqual(hits, [], "渲染器里又手写了表里的数——同义就从 material 的表取（GL 经 glslF 注入），异义才进 SKIP：\n" + hits.join("\n"));
   });
+  it("外来数据进图的校验在外壳里只有 library.admit 一处调用", () => {
+    const calls = files.flatMap(([f, ls]) => f.startsWith("shell/") ? ls.flatMap((l, i) => /\bvalidateWorld\(/.test(l) ? [`${f}:${i + 1}`] : []) : []);
+    assert.strictEqual(calls.length, 1, "又有一条入口自己调校验、各写各的弹框与警告——走 admit：" + calls.join("、"));
+  });
+  it("「是不是舆图存档」只有 core/validate.worldish 一份", () => {
+    assert.deepStrictEqual(hitsOutside(/\.meta\b.*&& Array\.isArray\(.*\.nodes\)/, ["core/validate.ts"]), [], "又手写了一份存档判断——走 worldish(w)");
+  });
   it("单飞行闸只有 shell/singleflight 一份", () => {
     assert.deepStrictEqual(hitsOutside(/\b\w*(busy|Busy|eroding)\s*=\s*true\b/, ["shell/singleflight.ts"]), [], "又手写了一份 busy/dirty 闸——走 singleFlight(run, refire)");
   });

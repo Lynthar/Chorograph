@@ -5,6 +5,7 @@
    句柄类型用结构化接口而非 lib.dom 类型——浏览器真句柄天然满足，测试端 40 行内存替身即可。 */
 import { normalizeWorld, countsOf, type MapCounts } from "../core/world.ts";
 import { safeName } from "../core/util.ts";
+import { worldish } from "../core/validate.ts";
 import { staleError, staleWrite } from "./guard.ts";
 import type { World } from "../core/types.ts";
 
@@ -63,8 +64,8 @@ export async function folderList(dir: DirHandleLike, cache: Record<string, Folde
         counts: c.counts || {}, thumb: c.thumb, view: c.view, year: c.year, updatedAt: file.lastModified };
       if (c.mtime !== file.lastModified || !c.counts) {   // 文件被外部改过/无缓存→读一次刷新（缩略图沿用旧缓存）
         try {
-          const w = JSON.parse(await file.text());
-          if (w && w.meta && Array.isArray(w.nodes)) {
+          const w: unknown = JSON.parse(await file.text());
+          if (worldish(w)) {
             ent.name = w.meta.名称 || ent.name;
             ent.counts = countsOf(w);
             onCache?.(name, { name: ent.name, counts: ent.counts as MapCounts, mtime: file.lastModified });
@@ -84,8 +85,8 @@ export async function folderReadWorldAt(dir: DirHandleLike, fn: string): Promise
   try {
     const file = await (await dir.getFileHandle(fn)).getFile();
     const mtime = file.lastModified;
-    const w = JSON.parse(await file.text());
-    if (w && w.meta && Array.isArray(w.nodes)) return { world: w as World, mtime };
+    const w: unknown = JSON.parse(await file.text());
+    if (worldish(w)) return { world: w as World, mtime };
   } catch { /* 缺文件/坏 JSON/文件已变 → null */ }
   return { world: null, mtime: null };
 }

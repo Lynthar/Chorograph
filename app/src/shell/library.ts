@@ -55,6 +55,15 @@ type SampleWorld = { meta?: Meta } & Record<string, unknown>;
 
 const today = (): string => new Date().toISOString().slice(0, 10);
 
+/** 外来数据进图之前的那道闸，每条入口共用：致命项弹框（cant 起头）、返回 null＝不许进；
+    提示只进控制台（found 起头）、返回条数——要不要另出轻提示由调用方定 */
+function admit(w: unknown, cant: string, found: (n: number) => string): number | null {
+  const v = validateWorld(w), n = v.warnings.length;
+  if (!v.ok) { alert(`${cant}：\n` + formatIssues(v.fatal)); return null; }
+  if (n) console.warn(`${found(n)}：\n` + formatIssues(v.warnings));
+  return n;
+}
+
 export interface LibraryIO {
   autosave: Autosave;
   /** 启动：开库→迁移→文件夹重连→（#sample 夹具｜dev 播种）→深链直达或开始界面 */
@@ -225,30 +234,22 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
   async function bootShared(): Promise<boolean> {
     const raw = await readShared();
     if (!raw) return false;
-    /* 与 #sample= 同规：只拦 fatal，warning 只进控制台——只读页的读者改不了数据，
-       逐条迁移提示对他毫无用处。 */
-    const v = validateWorld(raw);
-    if (!v.ok) { alert("这份只读分享的数据无法载入：\n" + formatIssues(v.fatal)); return false; }
-    if (v.warnings.length) console.warn(`只读分享有 ${v.warnings.length} 条数据提示：\n` + formatIssues(v.warnings));
+    /* 提示不出轻提示：只读页的读者改不了数据 */
+    if (admit(raw, "这份只读分享的数据无法载入", n => `只读分享有 ${n} 条数据提示`) == null) return false;
     await openDirect(raw, () => { readOnlySig.value = true; });
     return true;
   }
 
+  /** 取 #sample= 指的那份并过闸；取不到或进不得＝null。提示不出轻提示：示例入口载的多是旧档，每次开图弹一遍是噪音 */
   async function fetchSample(file: string): Promise<SampleWorld | null> {
-    try { const r = await fetch("../" + file, { cache: "no-store" }); if (r.ok) return await r.json() as SampleWorld; } catch (e) { /* file:// 等 */ }
-    return null;
+    let s: SampleWorld | null = null;
+    try { const r = await fetch("../" + file, { cache: "no-store" }); if (r.ok) s = await r.json() as SampleWorld; } catch (e) { /* file:// 等 */ }
+    return s && admit(s, `「${file}」无法载入`, n => `载入「${file}」有 ${n} 条提示`) != null ? s : null;
   }
   /* #sample=<file>：从仓库根取指定世界 json，按名称去重（已存在则开，否则建后开）——战术夹具/演示用 */
   async function bootSample(file: string): Promise<boolean> {
     const s = await fetchSample(file);
     if (!s) return false;
-    /* 与 importWorld 同一道闸——同一个入库动作原先有两套口径：这条路径直奔 create，
-       validate 的量级闸（数组长度 / bbox 跨度）与原型键闸全被绕过。
-       ⚠ 只拦 fatal：warning 在 importWorld 里出 toast 是**写给写手看的**，而这里是夹具/演示
-       入口，`#sample=` 载的多是旧档，逐条迁移提示每次开图弹一遍纯属噪音——故只进控制台。 */
-    const v = validateWorld(s);
-    if (!v.ok) { alert(`「${file}」无法载入：\n` + formatIssues(v.fatal)); return false; }
-    if (v.warnings.length) console.warn(`载入「${file}」有 ${v.warnings.length} 条提示：\n` + formatIssues(v.warnings));
     const nm = ((s.meta || ({} as Meta)).名称) || "";
     const es = await listMaps();
     const ex = nm && es.find(e => e.name === nm);
@@ -395,10 +396,8 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
       const got = await folderReadWorldAt(ctx.folderDir!, fn);   // 同一个 File 出内容与 mtime（同上之由）
       const w = got.world;
       if (!w) { alert("无法读取该地图文件（可能已被移动、改名或损坏）。"); return false; }
-      /* 文件夹里的文件可被外部软件或同步替换，与导入同一道闸；只拦 fatal，warning 只进控制台（同 bootSample：开图不是写手在改） */
-      const v = validateWorld(w);
-      if (!v.ok) { alert(`「${fn}」无法打开：\n` + formatIssues(v.fatal)); return false; }
-      if (v.warnings.length) console.warn(`打开「${fn}」有 ${v.warnings.length} 条提示：\n` + formatIssues(v.warnings));
+      /* 文件夹里的文件可被外部软件或同步替换，与导入同一道闸；提示不出轻提示：开图不是写手在改 */
+      if (admit(w, `「${fn}」无法打开`, n => `打开「${fn}」有 ${n} 条提示`) == null) return false;
       stageStep(1, (w.meta || ({} as Meta)).名称 || fn);
       await paintFrame();
       snapView();
@@ -431,14 +430,10 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
   }
   /** 校验 → 入库 → 打开。返回新图的 id（入库失败＝null，已 alert）；打开是否成功由调用方看 ctx.mapId */
   async function importWorld(w: unknown, srcName: string): Promise<string | null> {
-    const v = validateWorld(w);
-    if (!v.ok) { alert(`「${srcName}」无法导入：\n` + formatIssues(v.fatal)); return null; }
-    /* 校验的 warning 此前只进 console——「兵力将移入说明」这类话是**专门写给写手看的**，
-       落在用户看不见的通道里等于没写。详情仍留控制台（多行不适合 toast），此处报个数与去处。 */
-    if (v.warnings.length) {
-      console.warn(`导入「${srcName}」有 ${v.warnings.length} 条提示：\n` + formatIssues(v.warnings));
-      showToast(`「${srcName}」有 ${v.warnings.length} 条数据提示　详情见浏览器控制台`);
-    }
+    const odd = admit(w, `「${srcName}」无法导入`, n => `导入「${srcName}」有 ${n} 条提示`);
+    if (odd == null) return null;
+    /* 「兵力将移入说明」这类话是写给写手看的：详情多行、留在控制台，这里报个数与去处 */
+    if (odd) showToast(`「${srcName}」有 ${odd} 条数据提示　详情见浏览器控制台`);
     if (ctx.source === "folder") {
       const fn = await folderCreate(ctx.folderDir!, w, (f, p) => { fcachePatch(ctx.fcache, ctx.folderDir!.name, f, p); });
       ctx.lib!.kvSet("foldercache", ctx.fcache).catch(() => {});
@@ -739,9 +734,7 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
     replaceCurrent(json, srcName) {
       const w = worldSig.peek();
       if (!w) { alert("当前没有打开的地图。"); return; }
-      const v = validateWorld(json);
-      if (!v.ok) { alert(`「${srcName}」无法导入：\n` + formatIssues(v.fatal)); return; }
-      if (v.warnings.length) console.warn(`导入「${srcName}」有 ${v.warnings.length} 条提示：\n` + formatIssues(v.warnings));
+      if (admit(json, `「${srcName}」无法导入`, n => `导入「${srcName}」有 ${n} 条提示`) == null) return;
       pushHistoryOnce();
       const nw = normalizeWorld(json);
       Object.keys(w).forEach(k => { delete w[k]; });
@@ -963,7 +956,8 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
     if (ctx.lib) {
       try {
         const mig = await migrateFromLocalStorage(ctx.lib, localStorage);
-        if (mig.imported || mig.updated) ctx.bootNote = `已从旧版存档迁移 ${mig.imported} 张、更新 ${mig.updated} 张`;
+        if (mig.imported || mig.updated) ctx.bootNote = `已从旧版存档迁移 ${mig.imported} 张、更新 ${mig.updated} 张`
+          + (mig.flagged ? `，其中 ${mig.flagged} 张有数据提示（详情见浏览器控制台）` : "");
         await migrateFolderHandle(ctx.lib);
       } catch (e) {
         console.warn("旧档迁移未完成（图库照常可用）：", e);

@@ -9,7 +9,7 @@ import { HEX6, tget } from "./util.ts";
 import { ERODE_MODES } from "./erode.ts";
 import { MAX_RUN_DIM, runsDims } from "./territory.ts";
 import { DH_MAX_M, elevUnitM, upliftOn } from "./elev.ts";
-import { DEFAULT_BBOX, type BBox, type Meta, type PaintRuns } from "./types.ts";
+import { DEFAULT_BBOX, type BBox, type Meta, type PaintRuns, type World } from "./types.ts";
 import { snapOk } from "./snap.ts";
 import { lonRefOf } from "./geo.ts";
 
@@ -26,6 +26,9 @@ const isNum = (x: unknown): x is number => typeof x === "number" && isFinite(x);
 /** 顶层数组的量级上限（校验闸）。往当前图并入 GeoJSON 也按它预算——能保存出的档必须能再导入。 */
 const WORLD_CAPS: Record<string, number> = { factions: 20000, terrainOverrides: 4000000, heightOverrides: 4000000, upliftOverrides: 4000000, upliftDraft: 4000000, climateZones: 64, genRiverOff: 4000000 };
 export const worldCap = (k: string): number => WORLD_CAPS[k] ?? 200000;
+
+/** 像不像一份舆图存档：有 meta、nodes 是数组（validateWorld 的门槛同此）。不看里面的内容 */
+export const worldish = (w: unknown): w is Pick<World, "meta" | "nodes"> => isObj(w) && !!w.meta && Array.isArray(w.nodes);
 
 /** 起讫倒置或相同：[since, until) 半开，起 ≥ 讫 ⇒ 任何时刻都不存在。没有这个问题＝null */
 const spanIssue = (o: Rec): string | null => isNum(o.since) && isNum(o.until) && o.since >= o.until

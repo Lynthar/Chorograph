@@ -206,6 +206,24 @@ describe("localStorage 旧档迁移", () => {
     assert.deepStrictEqual(await migrateFromLocalStorage(lib, mkLS({ "yutu.maps.v1": "『非法" })), { imported: 0, updated: 0, skipped: 0 });
     lib.close();
   });
+  it("带校验问题的旧档照收不拒（致命项也算）：只多一个计数与控制台一条，已迁过的不再念", async t => {
+    const warn = t.mock.method(console, "warn", () => {});
+    const ls = { "yutu.maps.v1": JSON.stringify([{ id: "a", updatedAt: 1 }, { id: "b", name: "乙", updatedAt: 1 }, { id: "c", updatedAt: 1 }]),
+      "yutu.map.a": JSON.stringify({ meta: { 名称: "甲图" }, nodes: [{ id: "n", type: "city", lon: 1, lat: 2, since: 5, until: 3 }] }),
+      "yutu.map.b": JSON.stringify({ meta: {}, nodes: [null, { id: "n", type: "city", lon: 1, lat: 2 }] }),
+      "yutu.map.c": JSON.stringify({ meta: { 名称: "丙图" }, nodes: [] }) };
+    const lib = await freshLib();
+    assert.deepStrictEqual(await migrateFromLocalStorage(lib, mkLS(ls)), { imported: 3, updated: 0, skipped: 0, flagged: 2 });
+    assert.deepStrictEqual(warn.mock.calls.map(c => c.arguments[0]), [
+      "迁移「甲图」有 1 条提示：\nnodes[0]：起讫倒置（起 5 ≥ 讫 3），该项在任何时刻都不会出现",
+      "迁移「乙」有 1 条提示：\nnodes[0]：成员不是对象"]);
+    const es = await lib.list(), b = await lib.getWorld(es.find(e => e.srcLS!.id === "b")!.id), a = await lib.getWorld(es.find(e => e.srcLS!.id === "a")!.id);
+    assert.deepStrictEqual(b!.nodes.map(n => n.id), ["n"], "同旧规：坏成员由规范化剔掉，图照收");
+    assert.deepStrictEqual([a!.nodes[0].since, a!.nodes[0].until], [5, 3], "数据不替写手改");
+    assert.deepStrictEqual(await migrateFromLocalStorage(lib, mkLS(ls)), { imported: 0, updated: 0, skipped: 3 });
+    assert.strictEqual(warn.mock.callCount(), 2);
+    lib.close();
+  });
   it("更老的单槽自动存档：无索引时导入一次，幂等", async () => {
     const lib = await freshLib();
     const ls = mkLS({ "yutu.autosave.v1": JSON.stringify({ meta: { 名称: "单槽" }, nodes: [] }) });
