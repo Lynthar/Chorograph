@@ -216,6 +216,15 @@ export interface TrackPt {
   speed?: number;             // 行军速度 km/日
   morale?: number;            // 士气 0–100
   altM?: number;              // 飞行高度（海拔 m）：同为存量；航点间按两端生效值线性插值（core/units.unitAltAt）
+  /* 下面七样也是存量：没声明＝沿用上一次声明，都没有才回落部队上的同名基线；数值 0 与空串＝明写成「没有」。
+     读端只经 core/units 的 unitOrgAt / unitFactionAt / unitFootKmAt / unitFireKmAt / unitVisionKmAt / unitRadarKmAt */
+  org?: string;               // 上级：自该航点起改隶；""＝脱离上级
+  faction?: string;           // 阵营（派系 id）：自该航点起改属；""＝无所属
+  frontKm?: number;           // 正面 km；0＝收起阵形（只画记号）
+  depthKm?: number;           // 纵深 km；0＝按正面 ÷ DEPTH_RATIO
+  range?: number;             // 火力半径 km；0＝没有火力
+  vision?: number;            // 视野半径 km；0＝没有
+  radar?: number;             // 雷达探测半径 km；0＝没有
 }
 
 export interface Unit extends Timed {

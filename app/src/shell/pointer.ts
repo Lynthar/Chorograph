@@ -18,7 +18,7 @@ import { edgeLenKm, polylineKm, rdp } from "../core/geometry.ts";
 import { pickEdge, pickNode, pickOp, nodesInBox, layerOn } from "../render/overlay.ts";
 import { FACE_HANDLE_PX, pickFacingHandle, pickRangeHandle, unitsInBox, type RingHit } from "../render/units.ts";
 import { pickUnit, unitSelSet, type UnitHit } from "../render/unitlayout.ts";
-import { bearingDeg, fmtStrength, isCmd, unitFull, unitMoraleAt, unitOrg, unitPos, unitStateAt, unitStrengthAt } from "../core/units.ts";
+import { bearingDeg, fmtStrength, isCmd, unitFull, unitMoraleAt, unitOrg, unitPos, unitStateAt, unitStrengthAt, unitOrgAt, unitFactionAt } from "../core/units.ts";
 import { pickDecor, decorIdsInRadius, decorsInBox, ecoForeignIdsInDisc } from "../render/decor.ts";
 import { worldSig, yearSig, selSig, hoverSig, layersSig, selNode, selEdge, selUnit, selMembers,
   modeSig, editSubSig, linkTypeSig, linkFromSig, isTacSig, setRailTool, pickEditSub, showToast,
@@ -102,13 +102,13 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     const certSuf = (v: unknown): string => { const c = tget(CERTAINTY, v); return c ? ` · ${esc(c.名)}` : ""; };
     let html = "";
     if (uh && uh.stack && !uh.held) {   // 悬停在一摞上：报它是谁、几支、合计多少，成员名列出来（图上放不下的名字在这里看）
-      const ms = uh.stack.map(q => q.u), body = ms.filter(q => !isCmd(q)), org = body.every(q => unitOrg(q) === unitOrg(body[0])) ? unitOrg(body[0]) : "";
-      const f = body[0].faction ? world.factions.find(q => q.id === body[0].faction) : null;
+      const ms = uh.stack.map(q => q.u), body = ms.filter(q => !isCmd(q)), org = body.every(q => unitOrgAt(q, yearNow) === unitOrgAt(body[0], yearNow)) ? unitOrgAt(body[0], yearNow) : "";
+      const fid = unitFactionAt(body[0], yearNow), f = fid ? world.factions.find(q => q.id === fid) : null;
       const sum = fmtStrength(ms.reduce((a, q) => a + (unitStrengthAt(q, yearNow) || 0), 0));
       html = `<b>${esc(org || "一摞")}</b> ×${body.length}${f ? ` · ${esc(f.名称 || f.id)}` : ""}${sum ? ` · 兵力 ${esc(sum)}` : ""}` +
         `<br>${ms.slice(0, 6).map(q => esc(q.名称 || q.id)).join("、")}${ms.length > 6 ? ` 等 ${ms.length} 支` : ""}<br>点一下选中一支，再点换下一支`;
     } else if (un) {
-      const k = tget(ALL_KINDS, un.kind), f = un.faction ? world.factions.find(q => q.id === un.faction) : null;
+      const k = tget(ALL_KINDS, un.kind), fid = unitFactionAt(un, yearNow), f = fid ? world.factions.find(q => q.id === fid) : null;
       const st = tget(UNIT_STATUS, unitStateAt(un, yearNow) || "");
       const cur = unitStrengthAt(un, yearNow) || 0, full = unitFull(un) || 0, sf = fmtStrength(cur);
       const str = sf ? ` · 兵力 ${esc(sf)}${full > 0 && cur < full * .98 ? ` / ${esc(fmtStrength(full))}` : ""}` : "";
@@ -778,7 +778,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
       mutateWorldLive(w => typeof rd.ring === "number"
         ? setNodeRangeKm(w, rd.id, rd.ring, km)   // 地点火力圈（钳底不删）
         : rd.owner === "node" ? setNodeVision(w, rd.id, km)   // 地点视野（拖近零清除）
-        : setUnitRing(w, rd.id, rd.ring, km));    // 部队视野/火力（同机制：拖近零清除）
+        : setUnitRing(w, rd.id, rd.ring, km, yearSig.peek()));    // 部队视野/火力：改当刻生效的那一处（拖近零清除）
       return;
     }
     if (unitDrag) {

@@ -81,6 +81,8 @@ export function normalizeWorld(w: unknown): World {
     }
     if (!u.arm) u.arm = (tget(ALL_KINDS, u.kind) || {}).arm || "land";
     if (u.org != null) { const o = typeof u.org === "string" ? u.org.trim() : ""; if (o) u.org = o; else delete u.org; }   // 上级只收非空文本
+    for (const q of u.track) for (const k of ["org", "faction"] as const)   // 航点上的上级与阵营只收文本（空串＝明写成没有，留着）
+      if (q[k] != null) { if (typeof q[k] === "string") q[k] = q[k].trim(); else delete q[k]; }
     /* 记号三键缺省不落盘：方块是缺省形状、满编只收正数、颜色只收 #rrggbb；认不得的删键＝按缺省画 */
     if (u.shape != null && u.shape !== "ci" && u.shape !== "tri") delete u.shape;
     if (u.full != null) { const v = parseStrength(u.full); if (v != null) u.full = v; else delete u.full; }

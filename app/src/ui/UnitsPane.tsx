@@ -4,7 +4,7 @@
    战略图（2026-07-31 起可摆基础部队）走同一套流程，只是时刻粒度为年/月、属性只到基础五项。
    ⚠超速标记只给选中的部队（图上的全程路线与检查器卡）（可达性预算只算选中部队且只在战术图算，见 orchestrate 的编排 effect）。
    战术图另有「线」一节：防线、轨迹与补给线是独立的线（world.ops），在这里直接画；战略图的作战线挂在战役事件点上、在事件点表单里画。 */
-import { fmtStrength, unitKind, unitMoraleAt, unitPos, unitSpeedAt, unitStrengthAt } from "../core/units.ts";
+import { fmtStrength, unitKind, unitMoraleAt, unitPos, unitSpeedAt, unitStrengthAt, unitFactionAt } from "../core/units.ts";
 import { addUnitUnplaced } from "../app/editops.ts";
 import { flyReqSig, isTacSig, modeSig, mutateWorld, opDrawSig, opSelSig, selSig, selectOp, setMode, showToast, startOpDraw, worldSig, yearSig } from "../app/state.ts";
 import { activeAt } from "../core/time.ts";
@@ -71,7 +71,7 @@ export function UnitsPane() {
         <div class="rows">
           {units.map(u => {
             const k = unitKind(u);
-            const f = u.faction ? world.factions.find(x => x.id === u.faction) : null;
+            const fid = unitFactionAt(u, T), f = fid ? world.factions.find(x => x.id === fid) : null;
             const isSel = !!(sel && sel.kind === "unit" && sel.id === u.id);
             const strength = fmtStrength(unitStrengthAt(u, T));
             const morale = unitMoraleAt(u, T);

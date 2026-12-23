@@ -337,6 +337,9 @@ export function validateWorld(w: unknown): ValidateResult {
         // 同刻两点＝位置不唯一：显示取末一个、编辑也取末一个（已同源），但写手多半不是有意的
         if (seen.has(pt.t as number)) W(`${p}.track[${j}]`, `时刻 ${pt.t} 上有多个航点，只有最后一个生效`);
         else seen.add(pt.t as number);
+        /* 航点上的上级与阵营：空串＝明写成没有，不算悬空 */
+        if (typeof pt.faction === "string" && pt.faction) refFaction(`${p}.track[${j}].faction`, pt.faction);
+        for (const k of ["org", "faction"] as const) if (pt[k] != null && typeof pt[k] !== "string") W(`${p}.track[${j}].${k}`, `航点上的${k === "org" ? "上级" : "阵营"}不是文本，将被忽略`);
       });
     }
   });

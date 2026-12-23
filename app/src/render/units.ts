@@ -3,7 +3,7 @@
    摆位与拾取在 unitlayout，标签在 unitlabels。 */
 import { project, projectSeq, visibleWorldCopies, type Camera } from "../core/projection.ts";
 import { kmPerDeg, lonCos } from "../core/geo.ts";
-import { fmtStrength, isCmd, isModern, arcDegOf, nodeVisionKm, rangeDirect, unitArrowAt, unitFacingAt, unitFillAt, unitFireDirect, unitFireKm, unitFull, unitLegAt, unitMoraleAt, unitPos, radarKmOf, unitShape, unitStateAt, unitStrengthAt, type Leg } from "../core/units.ts";
+import { fmtStrength, isCmd, isModern, arcDegOf, nodeVisionKm, rangeDirect, unitArrowAt, unitFacingAt, unitFillAt, unitFactionAt, unitFireDirect, unitFireKmAt, unitFull, unitLegAt, unitMoraleAt, unitPos, radarKmOf, unitRadarKmAt, unitShape, unitStateAt, unitStrengthAt, unitVisionKmAt, type Leg } from "../core/units.ts";
 import { maskCoverage, maskOutline } from "./maskraster.ts";
 import type { Pt } from "../core/geometry.ts";
 import { simplifyLine } from "../core/geojson.ts";
@@ -17,10 +17,10 @@ import { detectedBy, type VisMask, type VisMasks } from "../core/viewshed.ts";
 import type { SightRes } from "../worker/routeProto.ts";
 import type { MarkShape, Meta, Unit, World } from "../core/types.ts";
 
-/** 部队色：自己设的优先，否则所属派系色（缺省暗红） */
-function boxColor(world: World, u: Unit): string {
+/** 部队色：自己设的优先，否则当刻所属派系的颜色（缺省暗红） */
+function boxColor(world: World, u: Unit, T: number): string {
   if (typeof u.color === "string" && hexRGB(u.color)) return u.color;
-  const f = u.faction ? world.factions.find(x => x.id === u.faction) : null;
+  const fid = unitFactionAt(u, T), f = fid ? world.factions.find(x => x.id === fid) : null;
   return (f && f.color) || "#a03030";
 }
 /** 衬在线底下的纸色边 */
@@ -329,9 +329,9 @@ export interface UnitDrawOpts {
 /** 垫在作战线与地名之下的一趟：军与组的轮廓、阵位的前沿线——字在上，线不挡字 */
 export function drawUnitUnder(ctx: CanvasRenderingContext2D, _cam: Camera, meta: Meta | undefined, world: World, T: number, lay: UnitLayout, opts: UnitDrawOpts = {}): void {
   const isSel = (u: Unit): boolean => !!opts.sel && opts.sel.has(u.id);
-  for (const g of lay.groups) drawHull(ctx, g.hull, boxColor(world, g.members[0].u));
-  for (const k of lay.stacks) if (k.hull) drawHull(ctx, k.hull, boxColor(world, k.members[0].u));
-  for (const s of lay.singles) if (s.foot) drawBarBody(ctx, s.foot, boxColor(world, s.u), unitStateAt(s.u, T), isSel(s.u), !isModern(meta));
+  for (const g of lay.groups) drawHull(ctx, g.hull, boxColor(world, g.members[0].u, T));
+  for (const k of lay.stacks) if (k.hull) drawHull(ctx, k.hull, boxColor(world, k.members[0].u, T));
+  for (const s of lay.singles) if (s.foot) drawBarBody(ctx, s.foot, boxColor(world, s.u, T), unitStateAt(s.u, T), isSel(s.u), !isModern(meta));
 }
 
 /** 前沿线沿线切成小段各占一块：斜着的长线整块外接盒占位会吃掉一大片空地 */
@@ -364,7 +364,7 @@ export function drawUnits(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta
   const labels: UnitLabel[] = [];
   /** 一支单画的部队：记号、朝向箭头、状态图标、探测圈，连同它的标签请求 */
   const one = (s: UnitSpot, lifted: boolean): void => {
-    const u = s.u, selMe = isSel(u), st = unitStateAt(u, T), col = boxColor(world, u), [mx, my] = markAt(s), r = s.r;
+    const u = s.u, selMe = isSel(u), st = unitStateAt(u, T), col = boxColor(world, u, T), [mx, my] = markAt(s), r = s.r;
     if (selMe && !lifted) drawTrail(ctx, cam, col, u, T, s.p, opts.legs && opts.legs.get(u.id));
     if (s.foot && f) claimEdge(f, s.foot[0], s.foot[1]);
     const handle = u.id === opts.handleUnit, a = spotArrow(cam, meta, s, T, handle);
@@ -377,10 +377,10 @@ export function drawUnits(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta
     const str = selMe && cur > 0 && full > 0 && cur < full * .98 ? `${fmtStrength(cur)} / ${fmtStrength(full)}` : fmtStrength(unitStrengthAt(u, T));
     labels.push({ text: shortName(u) + (str && (!inG || selMe) ? ` ${str}` : ""), chip: chipOf(st), col, pri: isCmd(u) ? 4e8 : cur || 4000, box: spotBox(s), force: selMe });
   };
-  for (const s of lay.lifted) drawTrail(ctx, cam, boxColor(world, s.u), s.u, T, s.p, opts.legs && opts.legs.get(s.u.id));
+  for (const s of lay.lifted) drawTrail(ctx, cam, boxColor(world, s.u, T), s.u, T, s.p, opts.legs && opts.legs.get(s.u.id));
   for (const s of lay.singles) one(s, false);
   for (const k of lay.stacks) {
-    const lead = leadOf(k), col = boxColor(world, lead.u), body = k.members.filter(s => !isCmd(s.u)), bx = stackBox(k), st = stackState(body, T);
+    const lead = leadOf(k), col = boxColor(world, lead.u, T), body = k.members.filter(s => !isCmd(s.u)), bx = stackBox(k), st = stackState(body, T);
     /* 一摞的箭头取兵力最大那支的，只在它在走或设过朝向时画：静止的一摞按上一段方向画，会被读成整摞在动 */
     const la = unitLegAt(lead.u, T) || isFinite(+((lead.u.track || [])[lead.p.i] || {}).facing!) ? spotArrow(cam, meta, { ...lead, x: k.x, y: k.y, foot: null, r: k.r, sl: undefined }, T) : null;
     if (la) drawFaceArrow(ctx, la, col, st, f);
@@ -392,13 +392,13 @@ export function drawUnits(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta
   }
   for (const s of lay.lifted) one(s, true);
   if (!opts.labels) return;
-  for (const g of lay.groups) labels.push({ text: g.org + sumOf(g.members), chip: null, col: boxColor(world, g.members[0].u), pri: 1e9, box: footBox(g.hull), bold: true, far: true });
+  for (const g of lay.groups) labels.push({ text: g.org + sumOf(g.members), chip: null, col: boxColor(world, g.members[0].u, T), pri: 1e9, box: footBox(g.hull), bold: true, far: true });
   placeUnitLabels(ctx, f, labels);
 }
 
 /** 观察者（部队或地点）的派系色：探测圈用看见它的那一方的颜色 */
 function observerColor(world: World, T: number, r: SightRes): string {
-  if (r.owner === "unit") { const u = (world.units || []).find(q => q.id === r.id); return u ? boxColor(world, u) : "#888"; }
+  if (r.owner === "unit") { const u = (world.units || []).find(q => q.id === r.id); return u ? boxColor(world, u, T) : "#888"; }
   const n = world.nodes.find(q => q.id === r.id), fid = n ? ownerAt(n, T) : null;
   return (fid && world.factions.find(f => f.id === fid)?.color) || "#8a6a2a";
 }
@@ -614,10 +614,10 @@ export function drawRanges(ctx: CanvasRenderingContext2D, cam: Camera, meta: Met
   /* 斜纹只给**火力圈**（2026-09-10 用户拍板）：视野与雷达圈大得多（雷达 30 km），铺上斜纹既盖住地形又与火力圈抢眼。
      部队的圈没选中一律按陪衬画（只留描边）：几十支部队的圈全填色带标签，图面就只剩圈。 */
   (world.units || []).forEach(u => {
-    const fk = unitFireKm(u), vk = +(u.vision as number) || 0, rk = radarKmOf(u);
-    if (!((fire && fk > 0) || (vision && vk > 0) || (radar && rk > 0))) return;
     const p = unitPos(u, T); if (!p) return;
-    const col = boxColor(world, u), withHandle = u.id === opts.handleUnit, mk = opts.masks && opts.masks.unit.get(u.id);
+    const fk = unitFireKmAt(u, T), vk = unitVisionKmAt(u, T), rk = unitRadarKmAt(u, T);
+    if (!((fire && fk > 0) || (vision && vk > 0) || (radar && rk > 0))) return;
+    const col = boxColor(world, u, T), withHandle = u.id === opts.handleUnit, mk = opts.masks && opts.masks.unit.get(u.id);
     const role = !!(focus && focus.has(u.id)), deg = role ? HATCH_DEG[nFocus++ % HATCH_DEG.length] : 0;
     if (radar && rk > 0) fillRing(p.lon, p.lat, rk, col, "radar", `雷达 ${rk}km`, false, mk && mk.radar);
     if (fire && fk > 0) {
@@ -675,12 +675,12 @@ export function pickRangeHandle(cam: Camera, meta: Meta | undefined, world: Worl
       const u = (world.units || []).find(q => q.id === unitId);
       const p = u ? unitPos(u, T) : null;
       if (u && p) {
-        const fk = unitFireKm(u);
+        const fk = unitFireKmAt(u, T);
         if (fire && fk > 0) {
           const [cx, cy, rx, ry] = ringPx(c2, meta, p.lon, p.lat, fk);
           if (!(rx < 3 && ry < 3) && Math.abs(x - (cx + rx)) <= HIT && Math.abs(y - cy) <= HIT) return { owner: "unit", id: u.id, ring: "range", lon: p.lon, lat: p.lat };
         }
-        const vk = +(u.vision as number) || 0;
+        const vk = unitVisionKmAt(u, T);
         if (vision && vk > 0) {
           const [cx, cy, rx, ry] = ringPx(c2, meta, p.lon, p.lat, vk);
           if (!(rx < 3 && ry < 3) && Math.abs(x - (cx - rx)) <= HIT && Math.abs(y - cy) <= HIT) return { owner: "unit", id: u.id, ring: "vision", lon: p.lon, lat: p.lat };

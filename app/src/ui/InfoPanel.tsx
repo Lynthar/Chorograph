@@ -2,21 +2,21 @@
    标题行(✕=清选中) + 类型/归属胶囊 + kv2 读数 + 归属沿革条(当年金显) + 双链行 + 动作钮组。
    「编辑」随时开表单（inspEditSig；编辑模式恒开＝旧语义保留），表单替换卡片视图；
    数据语义与 v0.14 卡一致（对齐旧 renderInfo 系列），航点动向沿旧行内编辑（战役复原工作流）。 */
-import { useRef } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
 import { ARM_NAME, ARR_L, ARR_W, CERTAINTY, DECOR, EDGE_STYLE, EVENT_TYPES, NODE_STYLE, UNIT_STATUS } from "../core/constants.ts";
 import { TAC_DIA_KM, TAC_DIA_TIP } from "../core/tactical.ts";
 import { edgeLenKm, polylineKm } from "../core/geometry.ts";
 import { calOf, fmtT, fmtWhen, fmtWhenRange } from "../core/calendar.ts";
-import { fmtStrength, isModern, arcDegOf, nodeEyeM, nodeVisionKm, rangeDirect, unitAltAt, unitArm, unitEyeM, type TrackKey, unitFacingAt, unitFireDirect, unitFireKm, unitFootKm, unitInheritedAt, unitKind, unitMoraleAt, unitPos, radarKmOf, radarMOf, radarTgtMOf, unitSpeedAt, unitStateAt, unitStrengthAt, unitOrg } from "../core/units.ts";
+import { fmtStrength, isModern, arcDegOf, nodeEyeM, nodeVisionKm, rangeDirect, unitAltAt, unitArm, unitEyeM, type TrackKey, unitFacingAt, unitFireDirect, unitFireKm, unitFootKm, unitInheritedAt, unitKind, unitMoraleAt, unitPos, radarKmOf, radarMOf, radarTgtMOf, unitSpeedAt, unitStateAt, unitStrengthAt, unitOrg, unitFactionAt, unitOrgAt, unitFireKmAt, unitVisionKmAt, unitRadarKmAt, unitFootKmAt, unitInheritedText } from "../core/units.ts";
 import { activeAt, ownerAt, paintLayersAt } from "../core/time.ts";
 import { fmtKm, tget } from "../core/util.ts";
-import type { Decor, Edge, Faction, Unit, World, WorldNode } from "../core/types.ts";
+import type { Decor, Edge, Faction, TrackPt, Unit, World, WorldNode } from "../core/types.ts";
 import { detectedBy, type VisMask } from "../core/viewshed.ts";
 import type { SightRes } from "../worker/routeProto.ts";
-import { clearOpSel, readOnlySig, deleteDecorAt, deleteEdgeIdx, deleteFactionAt, deleteNodeAt, deleteUnitAt, inspEditSig, isTacSig, modeSig, mutateWorld, routePtsSig, routeResSig, selectOp, selDecor, selEdge, selFaction, selMulti, selMultiDecor, selNode, selSig, selUnit, setMode, showToast, noteFormWarn, tacReqSig, unitLegsSig, visMaskSig, detectSig, visFailSig, worldSig, yearSig } from "../app/state.ts";
+import { clearOpSel, readOnlySig, deleteDecorAt, deleteEdgeIdx, deleteFactionAt, deleteNodeAt, deleteUnitAt, inspEditSig, isTacSig, modeSig, mutateWorld, routePtsSig, routeResSig, selectOp, selDecor, selEdge, selFaction, selMulti, selMultiDecor, selNode, selSig, selUnit, setMode, showToast, noteFormWarn, tacReqSig, unitLegsSig, visMaskSig, detectSig, visFailSig, worldSig, yearSig, warnNumInput } from "../app/state.ts";
 import { inFrame, mapFrame } from "../core/frame.ts";
 import { geoLon, mapLon } from "../core/geo.ts";
-import { deleteUnitWaypoint, removeDecor, removeNode, removeUnit, setUnitWaypointAt, shownLon, setUnitWaypointArrow, setUnitWaypointFacing, setUnitWaypointNum, setUnitWaypointStatus } from "../app/editops.ts";
+import { deleteUnitWaypoint, removeDecor, removeNode, removeUnit, setUnitWaypointAt, shownLon, setUnitWaypointArrow, setUnitWaypointFacing, setUnitWaypointNum, setUnitWaypointStatus, setUnitWaypointText } from "../app/editops.ts";
 import { NodeForm, TacErodeSelect, readTacErode } from "./NodeForm.tsx";
 import { EdgeForm } from "./EdgeForm.tsx";
 import { FactionForm } from "./FactionForm.tsx";
@@ -65,7 +65,7 @@ function NodeSightRows({ n, world }: { n: WorldNode; world: World }) {
 /** 观察者的称呼：「派系·名称」 */
 function observerName(world: World, T: number, r: SightRes): string {
   const o = r.owner === "unit" ? (world.units || []).find(q => q.id === r.id) : world.nodes.find(q => q.id === r.id);
-  const fid = !o ? null : r.owner === "unit" ? (o as Unit).faction : ownerAt(o as WorldNode, T);
+  const fid = !o ? null : r.owner === "unit" ? unitFactionAt(o as Unit, T) : ownerAt(o as WorldNode, T);
   const f = fid ? world.factions.find(x => x.id === fid) : null;
   return (f ? `${f.名称 || f.id}·` : "") + ((o && o.名称) || r.id);
 }
@@ -279,6 +279,10 @@ function EdgeCard({ e, idx, world }: { e: Edge; idx: number; world: World }) {
 /** 航段时长读数：≥1 日按日、不足 1 日按本历法的时（hpd＝每日时数，10 时制的 1 时是 0.1 日，写死 24 会把它显示成 2.4 时） */
 const fmtDur = (d: number, hpd: number): string => d >= 1 - 1e-9 ? `${+d.toFixed(1)}日` : `${+(d * hpd).toFixed(1)}时`;
 
+/** 动向里「更多」一行的五个数值格：键、名、填 0 时的说法 */
+const MORE_NUM = [["frontKm", "正面", "收起阵形"], ["depthKm", "纵深", "纵深按正面算"], ["range", "火力", "没有火力"], ["vision", "视野", "没有视野"], ["radar", "雷达", "没有雷达"]] as const;
+/** 阵营下拉里「无所属」的选项值（派系 id 不会是它；空值留给「沿用」） */
+const NO_FAC = "::none";
 /** 航点动向（沿旧行内编辑语义：坐标数字栏/状态选择/删航点；editable=编辑态） */
 function TrackList({ u, editable }: { u: Unit; editable: boolean }) {
   const world = worldSig.value!;
@@ -288,6 +292,26 @@ function TrackList({ u, editable }: { u: Unit; editable: boolean }) {
   const track = u.track || [];
   const inh = (i: number, key: TrackKey) => unitInheritedAt(u, i, key);
   const air = unitArm(u) === "air";
+  const [open, setOpen] = useState<ReadonlySet<number>>(new Set());   // 展开着「更多」的航点，按时刻记（删掉前面的航点不串行）
+  const toggle = (t: number): void => { const n = new Set(open); if (!n.delete(t)) n.add(t); setOpen(n); };
+  const facName = (id: string): string => { const f = world.factions.find(x => x.id === id); return f ? f.名称 || f.id : id; };
+  /** 这个航点上声明了哪些「自此起」的改动（上级、阵营、阵形、各圈半径）；没有＝空串 */
+  const declText = (q: TrackPt): string => {
+    const out: string[] = [];
+    if (typeof q.org === "string") out.push(q.org ? `上级 ${q.org}` : "脱离上级");
+    if (typeof q.faction === "string") out.push(q.faction ? `阵营 ${facName(q.faction)}` : "无所属");
+    for (const [k, 名, none] of MORE_NUM) { const v = q[k]; if (typeof v === "number" && v >= 0) out.push(v > 0 ? `${名} ${v} km` : none); }
+    return out.join(" · ");
+  };
+  const noFire = !!(unitKind(u) || {} as { noFire?: boolean }).noFire, modern = isModern(world.meta);
+  /** 「更多」里数值格的提交：打不进数或负数＝报一声、回到沿用、框里不留字；这一格本来就没声明过就不动存档（免得白占一步撤销）。
+      空格子里敲坏字符浏览器不发 change，离焦时补这一下 */
+  const moreNum = (el: HTMLInputElement, i: number, key: TrackKey, 名: string): void => {
+    const bad = !!el.validity?.badInput || parseFloat(el.value) < 0;
+    warnNumInput(el, 名, "该航点已回到沿用", true);
+    if (!bad || track[i][key] != null) mutateWorld(w => { setUnitWaypointNum(w, u.id, i, key, el.value); });
+    if (bad) el.value = "";
+  };
   /* 战场尺度的逐航点控件（坐标微调/状态/朝向/逐航点存量）只在战术图出——战略图的部队是基础摆件，
      动向只保留「看得见的年份+位置」与删除（误记一笔总得能清掉，改写则直接再拖一次）。 */
   const full = editable && tac;
@@ -368,6 +392,40 @@ function TrackList({ u, editable }: { u: Unit; editable: boolean }) {
                 </span>
               ))}
             </div>}
+            {(() => { const d = tac ? declText(q) : ""; return d && !(full && open.has(q.t)) ? <div class="sub" style={{ paddingLeft: "2px" }}>自此：{d}</div> : null; })()}
+            {/* 上级、阵营、阵形与各圈半径也是存量：留空＝沿用；数值填 0、上级填「无」、阵营选「无所属」＝明写成没有 */}
+            {full && <div class="sub" style={{ paddingLeft: "2px", marginTop: "2px" }}>
+              <button type="button" class="link" aria-expanded={open.has(q.t)} title="自该航点起改上级、阵营、阵形与各圈半径（换隶属、倒戈、展开收拢、失去火力或雷达）"
+                onClick={() => toggle(q.t)}>{open.has(q.t) ? "▾ 更多" : "▸ 更多"}</button>
+              {open.has(q.t) && <>{" "}
+                <span style={{ marginRight: "6px", whiteSpace: "nowrap" }}>上级{" "}
+                  <input class="fld" type="text" aria-label="上级" title={`上级：自该航点起改隶；留空＝沿用 ${unitInheritedText(u, i, "org") || "—"}，填「无」＝脱离上级`}
+                    key={i + ":org" + (q.org ?? "~")} style={{ width: "6.5em", display: "inline-block", padding: "1px 3px", margin: 0 }}
+                    placeholder={unitInheritedText(u, i, "org") || "—"} defaultValue={q.org == null ? "" : q.org || "无"}
+                    onChange={e => { const v = (e.currentTarget as HTMLInputElement).value.trim(); mutateWorld(w => { setUnitWaypointText(w, u.id, i, "org", v === "" ? null : v === "无" ? "" : v); }); }} />
+                </span>
+                <span style={{ marginRight: "6px", whiteSpace: "nowrap" }}>阵营{" "}
+                  <select class="fld" aria-label="阵营" title="阵营：自该航点起改属" key={i + ":fac" + (q.faction ?? "~")}
+                    style={{ width: "7em", display: "inline-block", padding: "1px 2px", margin: 0 }}
+                    onChange={e => { const v = (e.currentTarget as HTMLSelectElement).value; mutateWorld(w => { setUnitWaypointText(w, u.id, i, "faction", v === "" ? null : v === NO_FAC ? "" : v); }); }}>
+                    <option value="" selected={q.faction == null}>沿用（{facName(unitInheritedText(u, i, "faction")) || "无所属"}）</option>
+                    <option value={NO_FAC} selected={q.faction === ""}>无所属</option>
+                    {world.factions.map(x => <option key={x.id} value={x.id} selected={q.faction === x.id}>{x.名称 || x.id}</option>)}
+                    {q.faction && !world.factions.some(x => x.id === q.faction) && <option value={q.faction} selected>{q.faction}（未知）</option>}
+                  </select>
+                </span>
+                {MORE_NUM.filter(([k]) => (k !== "range" || !noFire) && (k !== "radar" || modern)).map(([key, 名, none]) => { const cur = inh(i, key); return (
+                  <span key={key} style={{ marginRight: "6px", whiteSpace: "nowrap" }}>{名}{" "}
+                    <input class="fld" type="number" min={0} step="any" aria-label={`${名} km`} title={`${名}（km）：自该航点起生效；留空＝沿用 ${cur ?? "—"}，填 0＝${none}`}
+                      key={i + ":" + key + (q[key] ?? "")}
+                      style={{ width: "4.6em", display: "inline-block", padding: "1px 3px", margin: 0 }}
+                      placeholder={cur != null ? String(cur) : "—"} defaultValue={q[key] != null ? String(q[key]) : ""}
+                      onChange={e => moreNum(e.currentTarget as HTMLInputElement, i, key, 名)}
+                      onBlur={e => { const el = e.currentTarget as HTMLInputElement; if (el.validity?.badInput) moreNum(el, i, key, 名); }} />
+                  </span>
+                ); })}
+              </>}
+            </div>}
           </div>
         );
       })}
@@ -380,14 +438,14 @@ function UnitCard({ u, world }: { u: Unit; world: World }) {
   const tac = isTacSig.value;
   const cal = calOf((world.meta || {}).calendar);
   const k = unitKind(u);
-  const f = u.faction ? world.factions.find(x => x.id === u.faction) : null;
+  const fid = unitFactionAt(u, T), f = fid ? world.factions.find(x => x.id === fid) : null;
   const p = unitPos(u, T);
   const legs = unitLegsSig.value.get(u.id) || [];
   const bad = legs.filter(L => !L.ok);
   const strength = fmtStrength(unitStrengthAt(u, T));
   const morale = unitMoraleAt(u, T);
   if (editingNow()) {
-    return <><CardHead title={`编辑 · ${u.名称 || "未命名部队"}`} /><UnitForm key={u.id} u={u} /><TrackList u={u} editable={true} /></>;
+    return <><CardHead title={`编辑 · ${u.名称 || "未命名部队"}`} /><UnitForm key={u.id} u={u} /><TrackList key={u.id} u={u} editable={true} /></>;
   }
   const del = () => deleteUnitAt(u.id);
   return (
@@ -400,7 +458,7 @@ function UnitCard({ u, world }: { u: Unit; world: World }) {
           return sd ? <span class="tg" style={{ background: sd.color }}>{sd.名}</span> : null; })()}
       </div>
       <div class="kv2">
-        {unitOrg(u) && <><b>上级</b><span>{unitOrg(u)}</span></>}
+        {unitOrgAt(u, T) && <><b>上级</b><span>{unitOrgAt(u, T)}</span></>}
         {strength && <><b>兵力</b><span class="num">{strength}</span></>}
         {morale != null && <><b>士气</b><span class="num">{morale} / 100</span></>}
         <b>速度</b><span class="num">{unitSpeedAt(u, T)} km/日 · {tget(ARM_NAME, unitArm(u)) || "陆行"}</span>
@@ -409,21 +467,21 @@ function UnitCard({ u, world }: { u: Unit; world: World }) {
           const mk = visMaskSig.value.unit.get(u.id), air = unitArm(u) === "air", alt = air ? unitAltAt(u, T) : null;
           const noAlt = air && alt == null, skip = " · 未填飞行高度，不判";
           const pct = (m: VisMask | undefined, 名: string) => noAlt ? skip : reach(m, 名);
-          const direct = unitFireDirect(u);
+          const direct = unitFireDirect(u), fk = unitFireKmAt(u, T), vk = unitVisionKmAt(u, T), rk = unitRadarKmAt(u, T);
           return <>
             {air && tac && <><b>飞行高度</b><span class="num">{alt != null ? `海拔 ${Math.round(alt)} m` : "未填"}</span></>}
-            {unitFireKm(u) > 0 && <><b>火力圈</b><span class="num">{unitFireKm(u)} km · {direct ? "直射" : `曲射 · 射角 ${arcDegOf(u)}°`}{pct(mk && mk.fire && mk.fire[0], direct ? "视线可达" : "弹道可达")}</span></>}
-            {typeof u.vision === "number" && u.vision > 0 && <><b>视野圈</b><span class="num">{u.vision} km · {air ? "眼位＝飞行高度" : `观察高度 ${unitEyeM(u)} m`}{pct(mk && mk.vision, "视线可达")}</span></>}
-            {isModern(world.meta) && radarKmOf(u) > 0 && <><b>雷达</b><span class="num">{radarKmOf(u)} km · {air ? "天线＝飞行高度" : `天线 ${radarMOf(u)} m`} · 目标 {radarTgtMOf(u)} m{pct(mk && mk.radar, "视线可达")}</span></>}
+            {fk > 0 && <><b>火力圈</b><span class="num">{fk} km · {direct ? "直射" : `曲射 · 射角 ${arcDegOf(u)}°`}{pct(mk && mk.fire && mk.fire[0], direct ? "视线可达" : "弹道可达")}</span></>}
+            {vk > 0 && <><b>视野圈</b><span class="num">{vk} km · {air ? "眼位＝飞行高度" : `观察高度 ${unitEyeM(u)} m`}{pct(mk && mk.vision, "视线可达")}</span></>}
+            {isModern(world.meta) && rk > 0 && <><b>雷达</b><span class="num">{rk} km · {air ? "天线＝飞行高度" : `天线 ${radarMOf(u)} m`} · 目标 {radarTgtMOf(u)} m{pct(mk && mk.radar, "视线可达")}</span></>}
             {air && alt != null && <DetectRow u={u} world={world} T={T} />}
           </>;
         })()}
-        {(() => { const ft = unitFootKm(u); return ft
+        {(() => { const ft = unitFootKmAt(u, T); return ft
           ? <><b>{isModern(world.meta) ? "防区" : "阵形"}</b><span class="num">正面 {+ft.front.toFixed(2)} × 纵深 {+ft.depth.toFixed(2)} km{(() => { const f = unitFacingAt(world.meta, u, T); return f != null ? ` · 朝向 ${Math.round(f)}°` : ""; })()}</span></>
           : null; })()}
       </div>
       {bad.length > 0 && <div class="err">⚠ {bad.length} 段行程超出速度上限——拉长间隔天数、绕开险地或调整速度（超速段在图上标红）</div>}
-      <TrackList u={u} editable={false} />
+      <TrackList key={u.id} u={u} editable={false} />
       {typeof u.note === "string" && u.note && <div class="sub" style={{ lineHeight: 1.7 }}>{u.note}</div>}
       {tac && <div class="hint">切到「军」工具（4）后，图上拖<b>右手柄</b>调火力圈、<b>左手柄</b>调视野圈（一次拖动＝一步撤销）。视野圈与雷达只填<b>视线可达</b>的格，火力圈直射按视线、曲射按<b>射角弹道</b>裁，圈线是名义半径；看得见不等于打得到，各圈按自己的半径判</div>}
       <div class="in-actions">
@@ -508,7 +566,7 @@ function MultiCard({ nodes, units, decors, world }: { nodes: WorldNode[]; units:
           );
         })}
         {units.map(u => {
-          const f = u.faction ? world.factions.find(x => x.id === u.faction) : null;
+          const fid = unitFactionAt(u, yearSig.value), f = fid ? world.factions.find(x => x.id === fid) : null;
           const k = unitKind(u);
           return (
             <button key={u.id} class="row tr" onClick={() => { selSig.value = { kind: "unit", id: u.id }; }}>

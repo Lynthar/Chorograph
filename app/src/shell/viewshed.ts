@@ -6,7 +6,7 @@
 import { effect } from "@preact/signals-core";
 import { kmPerDeg, kmPerDegXY } from "../core/geo.ts";
 import { elevUnitM, type RuleField } from "../core/elev.ts";
-import { isModern, arcDegOf, nodeEyeM, nodeVisionKm, rangeDirect, unitAltAt, unitArm, unitEyeM, unitFireDirect, unitFireKm, unitPos, radarKmOf, radarMOf, radarTgtMOf, unitVantageM } from "../core/units.ts";
+import { isModern, arcDegOf, nodeEyeM, nodeVisionKm, rangeDirect, unitAltAt, unitArm, unitEyeM, unitFactionAt, unitFireDirect, unitFireKmAt, unitPos, radarKmOf, radarMOf, radarTgtMOf, unitRadarKmAt, unitVantageM, unitVisionKmAt } from "../core/units.ts";
 import { activeAt, ownerAt } from "../core/time.ts";
 import { REFRACT_OPTICAL, REFRACT_RADAR, TARGET_M, noMasks, type ViewField, type VisMask } from "../core/viewshed.ts";
 import { VANTAGE_GAIN_M, VANTAGE_M } from "../core/constants.ts";
@@ -41,17 +41,17 @@ export function visObservers(w: World, T: number, layers: Record<string, boolean
   const radar = layerOn(layers, meta, "radar") && isModern(meta);
   const out: VisReq[] = [];
   for (const u of w.units || []) {
-    const vk = +(u.vision as number) || 0, fk = unitFireKm(u);
-    const wantV = vision && vk > 0, wantF = fire && fk > 0, wantR = radar && radarKmOf(u) > 0;
+    const vk = unitVisionKmAt(u, T), fk = unitFireKmAt(u, T), rk = unitRadarKmAt(u, T);
+    const wantV = vision && vk > 0, wantF = fire && fk > 0, wantR = radar && rk > 0;
     if (!wantV && !wantF && !wantR) continue;
     const p = unitPos(u, T), alt = unitArm(u) === "air" ? unitAltAt(u, T) : null;
     if (!p || (unitArm(u) === "air" && alt == null)) continue;
     const s: Site = alt != null ? { lon: p.lon, lat: p.lat, eyeM: 0, vantageM: 0, eyeAbsM: alt }
-      : { lon: p.lon, lat: p.lat, eyeM: unitEyeM(u), vantageM: unitVantageM(u) };
+      : { lon: p.lon, lat: p.lat, eyeM: unitEyeM(u), vantageM: unitVantageM(u, T) };
     const tag = (ring: VisTag["ring"]): VisTag => ({ owner: "unit", id: u.id, ring, idx: 0 });
     if (wantV) out.push(visionReq(s, tag("vision"), vk));
     if (wantF) out.push(fireReq(s, tag("fire"), fk, unitFireDirect(u), arcDegOf(u)));
-    if (wantR) out.push(radarReq(s, tag("radar"), u));
+    if (wantR) out.push(radarReq(s, tag("radar"), { radar: rk, radarM: u.radarM, radarTgtM: u.radarTgtM }));
   }
   for (const n of w.nodes || []) {
     if (!activeAt(n, T)) continue;
@@ -73,11 +73,11 @@ export function sightReqs(w: World, T: number, obs: VisReq[]): SightReq[] {
   for (const u of w.units || []) {
     if (unitArm(u) !== "air") continue;
     const p = unitPos(u, T), altM = unitAltAt(u, T);
-    if (p && altM != null) tgts.push({ id: u.id, fac: u.faction || null, lon: p.lon, lat: p.lat, altM });
+    if (p && altM != null) tgts.push({ id: u.id, fac: unitFactionAt(u, T) || null, lon: p.lon, lat: p.lat, altM });
   }
   if (!tgts.length) return [];
   const unitFac = new Map<string, string | null>(), nodeFac = new Map<string, string | null>();
-  for (const u of w.units || []) if (!unitFac.has(u.id)) unitFac.set(u.id, u.faction || null);
+  for (const u of w.units || []) if (!unitFac.has(u.id)) unitFac.set(u.id, unitFactionAt(u, T) || null);
   for (const n of w.nodes || []) if (!nodeFac.has(n.id)) nodeFac.set(n.id, ownerAt(n, T) || null);
   const out: SightReq[] = [];
   for (const o of obs) {

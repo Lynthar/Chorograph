@@ -10,7 +10,7 @@ import { brushZones, encodeZones, paintedZones, zoneGeom } from "../core/climzon
 import { HEX6, newId, parseKV, tget } from "../core/util.ts";
 import { activeAt } from "../core/time.ts";
 import { genRiverEdges, riverCells } from "../core/world.ts";
-import { TRACK_OK, arrowMul, isModern, setUnitPoint, unitKind, unitPos, type TrackKey } from "../core/units.ts";
+import { TRACK_OK, arrowMul, isModern, setUnitPoint, unitKind, unitPos, type TrackKey, trackDeclAt, type TrackText } from "../core/units.ts";
 import { ALL_KINDS, ARR_L, ARR_W, armOptional, canonComposite, CERTAINTY, MZ_MAX, parseComposite, UNIT_KINDS } from "../core/constants.ts";
 import type { Grid } from "../core/grid.ts";
 import type { Arm, Asset, BaseOverrides, BBox, Certainty, Decor, Edge, Faction, HeightOverride, Meta, NodeRange, Op, Owner, Phase, TerrainId, TerrainOverride, TrackPt, Unit, UpliftOverride, World, WorldNode } from "../core/types.ts";
@@ -680,7 +680,10 @@ export function removeFaction(w: World, id: string): boolean {
   });
   w.nodes.forEach(n => { (n.ops || []).forEach(op => { if (op.side === id) op.side = null; }); });
   (w.ops || []).forEach(op => { if (op.side === id) op.side = null; });
-  (w.units || []).forEach(u => { if (u.faction === id) u.faction = null; });   // 部队悬空归属（旧版同漏，一并修）
+  (w.units || []).forEach(u => {   // 部队悬空归属：基线清空；航点上改属到它的那一处改成无所属（删键会让部队倒回上一个阵营）
+    if (u.faction === id) u.faction = null;
+    (u.track || []).forEach(q => { if (q.faction === id) q.faction = ""; });
+  });
   return true;
 }
 
@@ -799,30 +802,42 @@ export function setUnitWaypointArrow(w: World, id: string, i: number, key: "arrL
   return true;
 }
 
-/** 设/清第 i 行航点的存量（兵力/速度/士气/飞行高度；空或非法=删键回落到上一次声明或部队级基线）。
+/** 设/清第 i 行航点的存量（兵力/速度/士气/飞行高度，正面/纵深/火力/视野/雷达半径；空或非法=删键回落到上一次声明或部队级基线）。
     ⚠ 与 st/facing 不同，存量缺省＝「没变」而非「回默认」——回溯语义在 core 的 unitStrengthAt 一族里，
-    这里只管落键：兵力/速度须 >0，士气收 0–100、飞行高度 ≥0（0 都是有意义的值，不能当空处理）。 */
+    这里只管落键：兵力/速度须 >0，士气收 0–100，其余 ≥0（0 都是有意义的值，不能当空处理：后五样的 0＝明写成没有）。 */
 export function setUnitWaypointNum(w: World, id: string, i: number, key: TrackKey, raw: string): boolean {
   const p = trackRow(w, id, i);
   if (!p) return false;
   const v = parseFloat(raw);
   if (!isFinite(v)) { delete p[key]; return true; }
   if (key === "morale") p.morale = Math.min(100, Math.max(0, Math.round(v)));
-  else if (key === "altM") { if (TRACK_OK.altM(v)) p.altM = v; else delete p.altM; }
-  else if (v > 0) p[key] = key === "strength" ? Math.round(v) : v;
+  else if (key === "strength" || key === "speed") { if (v > 0) p[key] = key === "strength" ? Math.round(v) : v; else delete p[key]; }
+  else if (TRACK_OK[key](v)) p[key] = v;
   else delete p[key];
+  return true;
+}
+
+/** 设/清第 i 行航点上的上级或阵营：null＝删键（沿用上一次声明或基线）；空串＝明写成没有（脱离上级 / 无所属）。
+    阵营只收本图有的派系 id，别的按删键。 */
+export function setUnitWaypointText(w: World, id: string, i: number, key: TrackText, v: string | null): boolean {
+  const p = trackRow(w, id, i);
+  if (!p) return false;
+  const s = v == null ? null : v.trim();
+  if (s == null || (key === "faction" && s !== "" && !w.factions.some(f => f.id === s))) delete p[key]; else p[key] = s;
   return true;
 }
 
 /* —— 视野/火力圈半径（拖动手柄调节）——半径按量级取整（≥100km 整数、≥10 一位小数、再小两位）。 */
 const roundKm = (km: number): number => km >= 100 ? Math.round(km) : km >= 10 ? +km.toFixed(1) : +km.toFixed(2);
 
-/** 设部队视野/火力半径（两者同机制）：拖到近零（<0.05km）=清除该圈 */
-export function setUnitRing(w: World, id: string, key: "vision" | "range", km: number): boolean {
+/** 设部队视野/火力半径（两者同机制）：改的是 T 那一刻生效的值的出处——出自某个航点的声明就改那个航点，否则改基线。
+    拖到近零（<0.05km）=清除该圈（航点上记 0＝明写成没有，基线上删键）。改错地方＝拖了圈不动 */
+export function setUnitRing(w: World, id: string, key: "vision" | "range", km: number, T: number): boolean {
   const u = (w.units || []).find(x => x.id === id);
   if (!u || !isFinite(km)) return false;
-  const v = roundKm(km);
-  if (v >= 0.05) u[key] = v; else delete u[key];
+  const v = roundKm(km), i = trackDeclAt(u, T, key);
+  if (i >= 0) u.track[i] = { ...u.track[i], [key]: v >= 0.05 ? v : 0 };
+  else if (v >= 0.05) u[key] = v; else delete u[key];
   return true;
 }
 

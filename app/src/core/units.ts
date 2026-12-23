@@ -17,17 +17,33 @@ export function unitSpeed(u: Unit): number { return +(u.speed || 0) || (unitKind
    绝不能悄悄弹回基线（打光的兵不会自己长回来）。故一律自当刻所在航点**向前回溯最近一次声明**。 ── */
 
 /** 逐航点存量的键 */
-export type TrackKey = "strength" | "speed" | "morale" | "altM";
+export type TrackKey = "strength" | "speed" | "morale" | "altM" | "frontKm" | "depthKm" | "range" | "vision" | "radar";
+/** 逐航点可改的文本属性 */
+export type TrackText = "org" | "faction";
 /** 存量的合法值域（与 editops.setUnitWaypointNum 落键的判据同源）：兵力整人 ≥1、速度任意正数（0.5 km/日的
     慢速推进是合法声明，按 ≥1 读会静默跳过它）、士气 ≥0（0＝崩溃是有意义的值）、飞行高度 ≥0（海拔，低于地面按地面） */
-export const TRACK_OK: Record<TrackKey, (v: number) => boolean> = { strength: v => v >= 1, speed: v => v > 0, morale: v => v >= 0, altM: v => v >= 0 };
+const ge0 = (v: number): boolean => v >= 0;
+export const TRACK_OK: Record<TrackKey, (v: number) => boolean> = { strength: v => v >= 1, speed: v => v > 0, morale: ge0, altM: ge0,
+  frontKm: ge0, depthKm: ge0, range: ge0, vision: ge0, radar: ge0 };   // 后五样的 0＝明写成没有
 /** 回溯 idx 及其之前最近一次合法声明的数值 */
 function trackNum(u: Unit, idx: number, key: TrackKey): number | null {
   const tr = u.track || [], ok = TRACK_OK[key];
   for (let i = Math.min(idx, tr.length - 1); i >= 0; i--) {
-    const v = +(tr[i] as unknown as Record<string, unknown>)[key]!;
-    if (isFinite(v) && ok(v)) return v;
+    const raw = tr[i][key], v = +(raw as number);
+    if (raw != null && isFinite(v) && ok(v)) return v;
   }
+  return null;
+}
+/** 当刻生效的那个数出自哪个航点（下标）；出自部队上的基线＝-1。拖圈手柄改的就是这一处 */
+export function trackDeclAt(u: Unit, T: number, key: TrackKey): number {
+  const tr = u.track || [], ok = TRACK_OK[key];
+  for (let i = Math.min(idxAt(u, T), tr.length - 1); i >= 0; i--) { const raw = tr[i][key], v = +(raw as number); if (raw != null && isFinite(v) && ok(v)) return i; }
+  return -1;
+}
+/** 回溯 idx 及其之前最近一次声明的文本；空串也是声明（明写成没有），没声明过＝null */
+function trackText(u: Unit, idx: number, key: TrackText): string | null {
+  const tr = u.track || [];
+  for (let i = Math.min(idx, tr.length - 1); i >= 0; i--) { const v = tr[i][key]; if (typeof v === "string") return v.trim(); }
   return null;
 }
 /** 当刻所在航点的序号；未入场/已离场＝-1（回溯不到任何航点，读数落到部队级基线） */
@@ -52,7 +68,16 @@ export function unitInheritedAt(u: Unit, idx: number, key: TrackKey): number | n
   if (w != null) return w;
   if (key === "strength") return parseStrength(u.strength);
   if (key === "speed") return unitSpeed(u);
-  return baseNum(u, key);
+  if (key === "morale" || key === "altM") return baseNum(u, key);
+  if (key === "range") return unitFireKm(u) || null;
+  if (key === "vision") return unitVisionKm(u) || null;
+  if (key === "radar") return radarKmOf(u) || null;
+  const b = +(u[key] as number);
+  return b > 0 ? b : null;
+}
+/** 第 idx 个航点不声明时沿用的上级或阵营（同 unitInheritedAt：只看它之前的航点，再回落基线）；没有＝"" */
+export function unitInheritedText(u: Unit, idx: number, key: TrackText): string {
+  return trackText(u, idx - 1, key) ?? (key === "org" ? unitOrg(u) : u.faction || "");
 }
 /** 士气与飞行高度的部队级基线：非负才算，否则 null（未记录） */
 function baseNum(u: Unit, key: "morale" | "altM"): number | null {
@@ -72,8 +97,12 @@ export function unitAltAt(u: Unit, T: number): number | null {
   return a + (b - a) * k;
 }
 
-/** 上级：同阵营同名即一组（图上并成军级记号、圈成一组）；非文本与空白＝没有 */
+/** 上级的基线（部队表单用；图上与卡片读 unitOrgAt）：非文本与空白＝没有 */
 export function unitOrg(u: Unit): string { return typeof u.org === "string" ? u.org.trim() : ""; }
+/** 当刻的上级：同阵营同名即一组（图上并成军级记号、圈成一组）；没有＝"" */
+export function unitOrgAt(u: Unit, T: number): string { return trackText(u, idxAt(u, T), "org") ?? unitOrg(u); }
+/** 当刻的阵营（派系 id）；无所属＝"" */
+export function unitFactionAt(u: Unit, T: number): string { return trackText(u, idxAt(u, T), "faction") ?? (u.faction || ""); }
 /** 指挥部：不起一摞、不计入一摞的支数 */
 export function isCmd(u: Unit): boolean { return u.kind === "cmd"; }
 /** 当刻所在的航段，两端不在同一点才算在走；驻止、未入场＝null */
@@ -142,6 +171,18 @@ export function unitFireKm(u: Unit): number {
   return legacy > 0 ? legacy : 0;
 }
 
+/** 当刻的火力半径（km）：航点声明优先（0＝没有火力），否则基线；没有远程投射能力的兵种恒 0 */
+export function unitFireKmAt(u: Unit, T: number): number {
+  if ((unitKind(u) || {} as { noFire?: boolean }).noFire) return 0;
+  return trackNum(u, idxAt(u, T), "range") ?? unitFireKm(u);
+}
+/** 视野半径的基线（km）；无＝0 */
+export function unitVisionKm(u: Unit): number { const v = +(u.vision as number); return v > 0 ? v : 0; }
+/** 当刻的视野半径（km）；无＝0 */
+export function unitVisionKmAt(u: Unit, T: number): number { return trackNum(u, idxAt(u, T), "vision") ?? unitVisionKm(u); }
+/** 当刻的雷达探测半径（km）；无＝0 */
+export function unitRadarKmAt(u: Unit, T: number): number { return trackNum(u, idxAt(u, T), "radar") ?? radarKmOf(u); }
+
 /** 直射（按视线裁）还是曲射（按射角弹道裁）：飞行部队恒直射（从飞行高度按视线判），否则显式值优先、缺键按兵种缺省（判据只此一处） */
 export function unitFireDirect(u: Unit): boolean {
   if (unitArm(u) === "air") return true;
@@ -152,9 +193,9 @@ export function unitEyeM(u: Unit): number {
   const v = +(u.eyeM as number);
   return isFinite(v) && v >= 0 ? v : (tget(EYE_M_KIND, u.kind) ?? EYE_M);
 }
-/** 眼位可挑的驻地半径（米）：有阵形足印按其长边的一半，否则 VANTAGE_M——视线类圈从驻地最高处判（判据只此一处） */
-export function unitVantageM(u: Unit): number {
-  const ft = unitFootKm(u);
+/** 当刻眼位可挑的驻地半径（米）：有阵形足印按其长边的一半，否则 VANTAGE_M——视线类圈从驻地最高处判（判据只此一处） */
+export function unitVantageM(u: Unit, T: number): number {
+  const ft = unitFootKmAt(u, T);
   return ft ? 500 * Math.max(ft.front, ft.depth) : VANTAGE_M;
 }
 /* 以下几项部队与地点同义（键同名，值来自存档故逐项防御）：射角、雷达三项 */
@@ -227,12 +268,13 @@ export function unitStatusAt(u: Unit, T: number): string | null {
 /** 未显式给纵深时的正面:纵深比——战列的常见观感（2km 正面配 0.33km 纵深） */
 export const DEPTH_RATIO = 6;
 
-/** 阵形尺寸（km）：无正面＝null＝只画记号；纵深缺省由正面派生 */
-export function unitFootKm(u: Unit): { front: number; depth: number } | null {
-  const f = +(u.frontKm as number) || 0;
-  if (!(f > 0)) return null;
-  const d = +(u.depthKm as number) || 0;
-  return { front: f, depth: d > 0 ? d : f / DEPTH_RATIO };
+/** 阵形尺寸的基线（km，部队表单用；图上读 unitFootKmAt）：无正面＝null＝只画记号；纵深缺省由正面派生 */
+export function unitFootKm(u: Unit): { front: number; depth: number } | null { return footOf(+(u.frontKm as number) || 0, +(u.depthKm as number) || 0); }
+const footOf = (f: number, d: number): { front: number; depth: number } | null => f > 0 ? { front: f, depth: d > 0 ? d : f / DEPTH_RATIO } : null;
+/** 当刻的阵形尺寸（km）：正面与纵深各自回溯航点上的声明（正面 0＝收起阵形），没声明过取基线 */
+export function unitFootKmAt(u: Unit, T: number): { front: number; depth: number } | null {
+  const i = idxAt(u, T);
+  return footOf(trackNum(u, i, "frontKm") ?? (+(u.frontKm as number) || 0), trackNum(u, i, "depthKm") ?? (+(u.depthKm as number) || 0));
 }
 
 /** 经纬向的 km 换算基（同 ringPx/笔刷环之规：经向再除 lonCos） */

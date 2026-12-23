@@ -1,7 +1,7 @@
 /* 部队在屏上怎么摆：各支的记号（方块 / 圆 / 三角）与前沿线、同处并成的一摞、同一上级并成的军级记号、
    同一上级挨着的前沿线圈成的一组。绘制与拾取共用这一份——点你看得见的那一个。 */
 import { minDppFor, project, visibleWorldCopies, type Camera } from "../core/projection.ts";
-import { footCornersLL, isCmd, unitFacingAt, unitFootKm, unitOrg, unitPos, unitShape, unitStrengthAt, type UnitPos } from "../core/units.ts";
+import { footCornersLL, isCmd, unitFacingAt, unitFactionAt, unitFootKmAt, unitOrgAt, unitPos, unitShape, unitStrengthAt, type UnitPos } from "../core/units.ts";
 import { pointInPoly } from "../core/geometry.ts";
 import type { MarkShape, Meta, Unit, World } from "../core/types.ts";
 
@@ -55,7 +55,7 @@ export function unitSpots(cam: Camera, meta: Meta | undefined, world: World, T: 
   for (const u of world.units || []) {
     const p = unitPos(u, T); if (!p) continue;
     const [x, y] = project(cam, p.lon, p.lat);
-    const fk = unitFootKm(u);
+    const fk = unitFootKmAt(u, T);
     let foot: [number, number][] | null = null;
     if (fk) {
       const pts = footCornersLL(meta, p.lon, p.lat, fk.front, fk.depth, unitFacingAt(meta, u, T) ?? 0)
@@ -147,7 +147,7 @@ function clusters(n: number, near: (i: number, j: number) => boolean): number[][
   for (let i = 0; i < n; i++) { const r = find(i), a = by.get(r); if (a) a.push(i); else by.set(r, [i]); }
   return [...by.values()];
 }
-const sideKey = (u: Unit): string => u.faction || "";
+const sideKey = (u: Unit, T: number): string => unitFactionAt(u, T);
 
 /** 摆位。sel＝选中的部队 id：它们若在一摞里，另在真实位置单画（lifted），摞本身不变——选中不让牌面与标签跳动。
     指挥部不起摞，一摞至少两支不是指挥部的。 */
@@ -163,8 +163,8 @@ export function layoutUnits(cam: Camera, meta: Meta | undefined, world: World, T
   /* 同一上级的先并成军级记号 */
   const byOrg = new Map<string, UnitSpot[]>();
   for (const s of boxes) {
-    const org = unitOrg(s.u); if (!org) continue;
-    const k = sideKey(s.u) + "|" + org, a = byOrg.get(k);
+    const org = unitOrgAt(s.u, T); if (!org) continue;
+    const k = sideKey(s.u, T) + "|" + org, a = byOrg.get(k);
     if (a) a.push(s); else byOrg.set(k, [s]);
   }
   for (const ms of byOrg.values()) for (const idx of clusters(ms.length, (i, j) => dist(ms[i], ms[j]) < ORG_D * R)) {
@@ -173,13 +173,13 @@ export function layoutUnits(cam: Camera, meta: Meta | undefined, world: World, T
     let sw = 0, sx = 0, sy = 0;
     for (const s of mem) { const w = Math.max(n.get(s)!, 1); sw += w; sx += s.x * w; sy += s.y * w; used.add(s); }
     const x = sx / sw, y = sy / sw, far = Math.max(...mem.map(s => Math.hypot(s.x - x, s.y - y)));
-    out.stacks.push({ members: mem, x, y, org: unitOrg(mem[0].u), r: R * STACK_K,
+    out.stacks.push({ members: mem, x, y, org: unitOrgAt(mem[0].u, T), r: R * STACK_K,
       hull: far > HULL_FAR && mem.length >= 3 ? inflate(convexHull(mem.map(s => [s.x, s.y] as [number, number])), 13) : null });
   }
   /* 剩下的按距离并：兵力大的先当种子 */
   for (const seed of boxes) {
     if (used.has(seed) || isCmd(seed.u)) continue;
-    const mem = boxes.filter(s => !used.has(s) && sideKey(s.u) === sideKey(seed.u) && dist(s, seed) < STACK_D * R);
+    const mem = boxes.filter(s => !used.has(s) && sideKey(s.u, T) === sideKey(seed.u, T) && dist(s, seed) < STACK_D * R);
     if (!enough(mem)) continue;
     mem.forEach(s => used.add(s));
     out.stacks.push({ members: mem, x: seed.x, y: seed.y, org: "", hull: null, r: R * STACK_K });
@@ -209,8 +209,8 @@ export function layoutUnits(cam: Camera, meta: Meta | undefined, world: World, T
   /* 同一上级、挨着的前沿线圈成一组 */
   const barOrg = new Map<string, UnitSpot[]>();
   for (const s of bars) {
-    const org = unitOrg(s.u); if (!org) continue;
-    const k = sideKey(s.u) + "|" + org, a = barOrg.get(k);
+    const org = unitOrgAt(s.u, T); if (!org) continue;
+    const k = sideKey(s.u, T) + "|" + org, a = barOrg.get(k);
     if (a) a.push(s); else barOrg.set(k, [s]);
   }
   for (const ms of barOrg.values()) {
@@ -218,7 +218,7 @@ export function layoutUnits(cam: Camera, meta: Meta | undefined, world: World, T
     for (const idx of clusters(ms.length, (i, j) => Math.hypot(Math.max(0, bs[i].x0 - bs[j].x1, bs[j].x0 - bs[i].x1), Math.max(0, bs[i].y0 - bs[j].y1, bs[j].y0 - bs[i].y1)) < GROUP_GAP)) {
       if (idx.length < 2) continue;
       const mem = idx.map(i => ms[i]);
-      out.groups.push({ members: mem, hull: inflate(convexHull(mem.flatMap(s => s.foot!)), 9), org: unitOrg(mem[0].u) });
+      out.groups.push({ members: mem, hull: inflate(convexHull(mem.flatMap(s => s.foot!)), 9), org: unitOrgAt(mem[0].u, T) });
       mem.forEach(s => out.grouped.add(s.u.id));
     }
   }

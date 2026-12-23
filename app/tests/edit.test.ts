@@ -1422,13 +1422,13 @@ describe("部队编辑内核（战术图）", () => {
   it("setUnitRing（视野/火力同机制）与 setNodeRangeKm：量级取整、近零清除/钳底、无效目标 false", () => {
     const w = mkWorld();
     const u = addUnit(w, "斥候", 100, 30, 5, "u1");
-    assert.strictEqual(setUnitRing(w, "u1", "vision", 12.3456), true);
+    assert.strictEqual(setUnitRing(w, "u1", "vision", 12.3456, 5), true);
     assert.strictEqual(u.vision, 12.3, "≥10km 一位小数");
-    setUnitRing(w, "u1", "vision", 123.4); assert.strictEqual(u.vision, 123, "≥100km 整数");
-    setUnitRing(w, "u1", "range", 1.2345); assert.strictEqual(u.range, 1.23, "火力同机制·两位小数");
-    setUnitRing(w, "u1", "vision", 0.01); assert.ok(!("vision" in u), "拖到近零=清除视野");
-    setUnitRing(w, "u1", "range", 0.01); assert.ok(!("range" in u), "拖到近零=清除火力（与视野完全一致）");
-    assert.strictEqual(setUnitRing(w, "没有", "vision", 5), false);
+    setUnitRing(w, "u1", "vision", 123.4, 5); assert.strictEqual(u.vision, 123, "≥100km 整数");
+    setUnitRing(w, "u1", "range", 1.2345, 5); assert.strictEqual(u.range, 1.23, "火力同机制·两位小数");
+    setUnitRing(w, "u1", "vision", 0.01, 5); assert.ok(!("vision" in u), "拖到近零=清除视野");
+    setUnitRing(w, "u1", "range", 0.01, 5); assert.ok(!("range" in u), "拖到近零=清除火力（与视野完全一致）");
+    assert.strictEqual(setUnitRing(w, "没有", "vision", 5, 5), false);
     const n: WorldNode = { id: "fort", type: "fortress", lon: 1, lat: 2, ranges: [{ km: 10 }] };
     w.nodes.push(n);
     assert.strictEqual(setNodeRangeKm(w, "fort", 0, 25.44), true);

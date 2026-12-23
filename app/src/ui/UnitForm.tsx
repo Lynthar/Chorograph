@@ -44,7 +44,7 @@ export function UnitForm({ u }: { u: Unit }) {
   const air = (armOn ? arm : kd.arm) === "air";
   const foot = unitFootKm(u);
   /* 本图已有的上级（下拉提示）：同名才算一组，手敲容易差一个字 */
-  const orgs = [...new Set((world.units || []).map(unitOrg).filter(Boolean))].sort();
+  const orgs = [...new Set((world.units || []).flatMap(x => [unitOrg(x), ...(x.track || []).map(q => typeof q.org === "string" ? q.org.trim() : "")]).filter(Boolean))].sort();
   const val = (id: string) => (box.current?.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>("#" + id))?.value ?? "";
   /** 未渲染的行＝undefined＝applyUnitForm 不动那个键（区别于空串的「清空」语义） */
   const valOpt = (id: string) => (box.current?.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>("#" + id))?.value;
