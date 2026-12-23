@@ -85,7 +85,7 @@ function imageOf(t: Map<number, number[] | string>, le: boolean, size: number): 
   if (spp !== 1) throw new TiffError(`只认单波段（这个文件有 ${spp} 个波段）`);
   if (![8, 16, 32, 64].includes(bits) || (bits === 64 && fmt !== 3) || ![1, 2, 3].includes(fmt) || (fmt === 3 && bits < 32)) throw new TiffError(`不认的样点类型（${bits} 位、格式 ${fmt}）`);
   if (![1, 5, 8, 32946].includes(comp)) throw new TiffError(`不认的压缩方式（${comp}）：只认不压缩、LZW 与 deflate`);
-  if (![1, 2, 3].includes(pred) || (pred === 3 && fmt !== 3) || (pred === 2 && fmt === 3)) throw new TiffError(`不认的预测器（${pred}）`);
+  if (![1, 2, 3].includes(pred) || (pred === 3 && fmt !== 3)) throw new TiffError(`不认的预测器（${pred}）`);
   const tiled = t.has(322), BW = tiled ? num(322) : W, BH = tiled ? num(323) : Math.min(H, num(278, H));
   const offs = t.get(tiled ? 324 : 273), lens = t.get(tiled ? 325 : 279);
   const BX = Math.ceil(W / BW), BY = Math.ceil(H / BH);
@@ -188,6 +188,15 @@ export async function readBlock(img: TiffImage, k: number, read: TiffRead, infla
     return out;
   }
   const dv = new DataView(px.buffer, px.byteOffset, px.byteLength);
+  if (pred === 2 && fmt === 3) {   // 浮点样点上的横向差分：差的是样点的整数位型，按字长回绕着加回去再当浮点读
+    const w = new DataView(new ArrayBuffer(8));
+    for (let y = 0; y < rows; y++) {
+      const o = y * BW;
+      if (bps === 4) for (let x = 0, a = 0; x < BW; x++) { a = (a + dv.getUint32((o + x) * 4, le)) >>> 0; w.setUint32(0, a); out[o + x] = w.getFloat32(0); }
+      else for (let x = 0, a = 0n; x < BW; x++) { a = BigInt.asUintN(64, a + dv.getBigUint64((o + x) * 8, le)); w.setBigUint64(0, a); out[o + x] = w.getFloat64(0); }
+    }
+    return out;
+  }
   const get = bps === 1 ? (fmt === 2 ? (o: number) => dv.getInt8(o) : (o: number) => dv.getUint8(o))
     : bps === 2 ? (fmt === 2 ? (o: number) => dv.getInt16(o, le) : (o: number) => dv.getUint16(o, le))
     : bps === 4 ? (fmt === 3 ? (o: number) => dv.getFloat32(o, le) : fmt === 2 ? (o: number) => dv.getInt32(o, le) : (o: number) => dv.getUint32(o, le))

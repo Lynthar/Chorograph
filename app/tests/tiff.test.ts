@@ -119,6 +119,20 @@ describe("core/tiff：读 GeoTIFF", () => {
     const g = await openTiff(reader(f), f.length);
     assert.deepStrictEqual(Array.from(await readBlock(g.levels[0], 0, reader(f), inflate)), v.map(x => Math.fround(x)));
   });
+  it("浮点样点上的横向差分：差的是整数位型，32 位小端与 64 位大端都加得回去（正负相邻时回绕）", async () => {
+    const W = 4, H = 2, v = [0.5, -12.25, 1000.125, 8848.86, -10935.5, 3.0e-5, 1.5, 2];
+    const r32 = new Uint8Array(W * H * 4), d32 = new DataView(r32.buffer), r64 = new Uint8Array(W * H * 8), d64 = new DataView(r64.buffer), t = new DataView(new ArrayBuffer(8));
+    const b32 = (x: number): number => { t.setFloat32(0, x); return t.getUint32(0); }, b64 = (x: number): bigint => { t.setFloat64(0, x); return t.getBigUint64(0); };
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const i = y * W + x;
+      d32.setUint32(i * 4, (b32(v[i]) - (x ? b32(v[i - 1]) : 0)) >>> 0, true);
+      d64.setBigUint64(i * 8, BigInt.asUintN(64, b64(v[i]) - (x ? b64(v[i - 1]) : 0n)), false);
+    }
+    const f = tiff([{ tags: [...imgTags(W, H, 32, 3, 8, 2, [4, 2]), ...geoTags(0, 10, 1)], blocks: [new Uint8Array(deflateSync(r32))], tiled: true }]);
+    assert.deepStrictEqual(Array.from(await readBlock((await openTiff(reader(f), f.length)).levels[0], 0, reader(f), inflate)), v.map(x => Math.fround(x)));
+    const f2 = tiff([{ tags: [...imgTags(W, H, 64, 3, 1, 2, [4, 2]), ...geoTags(0, 10, 1)], blocks: [r64], tiled: true }], { le: false });
+    assert.deepStrictEqual(Array.from(await readBlock((await openTiff(reader(f2), f2.length)).levels[0], 0, reader(f2), inflate)), v);
+  });
   it("BigTIFF、32 位整数、deflate；概览按宽度排在后面、掩膜不收；像素是点的地理参考挪半个像素", async () => {
     const v = Int32Array.from([-5, 100000, 7, 8]), ov = Int32Array.from([42]);
     const f = tiff([
