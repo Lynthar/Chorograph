@@ -7,7 +7,8 @@ import { createLibraryIO, type LibraryIO } from "../src/shell/library.ts";
 import { parseHash } from "../src/shell/deeplink.ts";
 import type { FolderHandle, ShellCtx } from "../src/shell/ctx.ts";
 import type { Host } from "../src/shell/host.ts";
-import { libActionsSig, loadStageSig, readOnlySig, setWorldState, toastSig, worldSig } from "../src/app/state.ts";
+import { canUndoSig, geoImportSig, libActionsSig, loadStageSig, readOnlySig, setWorldState, toastSig, undoWorld, worldSig } from "../src/app/state.ts";
+import { guessMapping } from "../src/core/geojson.ts";
 import { normalizeWorld } from "../src/core/world.ts";
 import type { World } from "../src/core/types.ts";
 
@@ -148,5 +149,59 @@ describe("外来数据进图前的闸：五条入口各说什么", () => {
     await io.boot();
     await act().importFiles([file("净.json", { meta: { 名称: "净" }, nodes: [] })]);
     assert.deepStrictEqual(said, []);
+  });
+});
+
+describe("导入 GeoJSON：起讫相同的进回执、没建成不报已导入", () => {
+  const feat = (geometry: unknown, properties: object) => ({ type: "Feature", geometry, properties });
+  const GEO = { type: "FeatureCollection", features: [
+    feat({ type: "Point", coordinates: [100, 40] }, { name: "甲", beg: 221, end: 221 }),
+    feat({ type: "Point", coordinates: [101, 41] }, { name: "乙", beg: 221, end: 280 }),
+    feat({ type: "Polygon", coordinates: [[[100, 40], [102, 40], [102, 42], [100, 40]]] }, { name: "丙", beg: 230, end: 221 })] };
+  const run = async (data: unknown, target: "new" | "merge"): Promise<void> => {
+    act().importGeoFile(file("县治.geojson", data), "lib");
+    await until(() => !!geoImportSig.peek(), "映射弹层");
+    const req = geoImportSig.peek()!;
+    geoImportSig.value = null; said.length = 0;
+    req.onApply(guessMapping(req.scan), target);
+  };
+  const span = (path: string, a: number, b: number) => `${path}：起讫倒置（起 ${a} ≥ 讫 ${b}），该项在任何时刻都不会出现`;
+  const DONE = "提示 已导入 2 个地点、1 层涂域　⚠ 其中 2 项起讫相同或倒置，任何时刻都不会出现　2 条提示见控制台";
+
+  it("新建一张图：逐条进控制台，回执最后说", async () => {
+    await mk().io.boot();
+    await run(GEO, "new");
+    await until(() => said.some(t => t.includes("已导入")), "回执");
+    assert.deepStrictEqual(said, ["控制台 导入「县治.geojson」有 2 条提示：\n" + span("factions[0].paint[0]", 230, 221) + "\n" + span("nodes[0]", 221, 221),
+      "提示 「县治.geojson」有 2 条数据提示　详情见浏览器控制台", DONE]);
+    assert.deepStrictEqual(worldSig.peek()!.nodes.map(n => [n.名称, n.since, n.until]), [["甲", 221, 221], ["乙", 221, 280]], "数据照原样进来");
+  });
+  it("并入当前图：同样的回执，只说带进来的、不念当前图原有的，仍是一步撤销", async () => {
+    mk();
+    setWorldState(normalizeWorld({ meta: { 名称: "原图" }, nodes: [{ id: "old", type: "怪", lon: 100, lat: 40, since: 9, until: 3 }], factions: [{ id: "f", 名称: "导入的疆域", since: 8, until: 2 }] }));
+    await run(GEO, "merge");
+    await until(() => said.length >= 2, "回执");
+    assert.deepStrictEqual(said, ["控制台 并入「县治.geojson」有 2 条提示：\n" + span("factions[0].paint[0]", 230, 221) + "\n" + span("nodes[0]", 221, 221), DONE]);
+    const w = worldSig.peek()!;
+    assert.deepStrictEqual([w.nodes.length, w.factions.length, w.factions[0].paint!.length], [3, 1, 1], "同名派系复用，涂域并进它");
+    undoWorld();
+    assert.deepStrictEqual([worldSig.peek()!.nodes.length, canUndoSig.peek()], [1, false]);
+  });
+  it("没有这种要素：回执与原来一字不差", async () => {
+    mk();
+    setWorldState(normalizeWorld({ meta: { 名称: "原图" }, nodes: [] }));
+    await run({ ...GEO, features: [GEO.features[1]] }, "merge");
+    await until(() => said.length > 0, "回执");
+    assert.deepStrictEqual(said, ["提示 已导入 1 个地点"]);
+  });
+  it("新建时入库失败：只有失败那一句，不再报已导入", async () => {
+    const { ctx, io } = mk();
+    await io.boot();
+    ctx.lib!.create = async () => { throw new Error("满了"); };
+    await run(GEO, "new");
+    await until(() => said.some(t => t.startsWith("弹框")), "弹框");
+    await new Promise(r => setTimeout(r, 30));
+    assert.deepStrictEqual(said.slice(-1), ["弹框 「县治.geojson」入库失败：满了\n（浏览器存储可能已满——可先删掉几张地图，或改用「📁 链接文件夹」）"]);
+    assert.strictEqual(said.some(t => t.includes("已导入")), false);
   });
 });

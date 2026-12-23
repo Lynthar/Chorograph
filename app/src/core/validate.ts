@@ -31,7 +31,7 @@ export const worldCap = (k: string): number => WORLD_CAPS[k] ?? 200000;
 export const worldish = (w: unknown): w is Pick<World, "meta" | "nodes"> => isObj(w) && !!w.meta && Array.isArray(w.nodes);
 
 /** 起讫倒置或相同：[since, until) 半开，起 ≥ 讫 ⇒ 任何时刻都不存在。没有这个问题＝null */
-const spanIssue = (o: Rec): string | null => isNum(o.since) && isNum(o.until) && o.since >= o.until
+export const spanIssue = (o: { since?: unknown; until?: unknown }): string | null => isNum(o.since) && isNum(o.until) && o.since >= o.until
   ? `起讫倒置（起 ${o.since} ≥ 讫 ${o.until}），该项在任何时刻都不会出现` : null;
 
 const label = (m: Rec) => (typeof m.名称 === "string" && m.名称 ? `「${m.名称}」` : "");

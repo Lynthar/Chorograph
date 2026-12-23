@@ -9,6 +9,7 @@ import {
 } from "../src/core/geojson.ts";
 import { eachPaintCenter } from "../src/core/territory.ts";
 import { mapFrame } from "../src/core/frame.ts";
+import { validateWorld } from "../src/core/validate.ts";
 import type { BBox } from "../src/core/types.ts";
 
 const BB4: BBox = { lonMin: 0, lonMax: 4, latMin: 0, latMax: 4 };
@@ -297,6 +298,22 @@ describe("转换（convertGeoJSON）", () => {
     // 前一层是两块相邻方形的并集，后一层只有一块
     assert.deepEqual(cellsOf(han.layers[0].runs!, BB4, 1), ["1,1", "1,2", "2,1", "2,2"]);
     assert.deepEqual(cellsOf(han.layers[1].runs!, BB4, 1), ["1,1", "1,2"]);
+  });
+
+  it("起讫同一年：点、线、面照原样导进来（不替改），存档校验各报一条；转换产物除此之外过得了校验", () => {
+    const P = { NAME: "甲", BEG: 221, END: 221 };
+    const scan = scanGeoJSON(fc(
+      feat({ type: "Point", coordinates: [1, 2] }, P),
+      feat({ type: "LineString", coordinates: [[0, 0], [1, 1]] }, P),
+      feat({ type: "Polygon", coordinates: [[[1, 1], [3, 1], [3, 3], [1, 1]]] }, P),
+      feat({ type: "Point", coordinates: [2, 2] }, { NAME: "乙", BEG: 221, END: 222 })
+    ), GEO_CAPS);
+    const r = convertGeoJSON(scan, mapping({ name: "NAME", since: "BEG", until: "END", polyAs: "both" }), opts());
+    const layers = r.paintAdd.flatMap(p => p.layers);
+    assert.deepEqual([...r.nodes, ...r.edges, ...layers].map(o => [o.since, o.until]), [[221, 221], [221, 222], [221, 221], [221, 221], [221, 221]]);
+    const v = validateWorld({ meta: { bbox: BB4 }, nodes: r.nodes, edges: r.edges, factions: r.newFactions.map(f => ({ ...f, paint: layers })) });
+    const never = "起讫倒置（起 221 ≥ 讫 221），该项在任何时刻都不会出现";
+    assert.deepEqual([v.fatal, v.warnings], [[], ["factions[0].paint[0]", "nodes[0]", "edges[0]", "edges[1]"].map(path => ({ path, msg: never }))]);
   });
 
   it("线只落自由折线画得出来的类型——道路/商路要挂两端地点，导进来的线没有地点可挂", () => {

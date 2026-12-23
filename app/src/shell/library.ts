@@ -16,7 +16,7 @@ import { zoneField } from "../core/climzone.ts";
 import { frameBoxPx, frameFitView, mapFrame } from "../core/frame.ts";
 import { FAC_PALETTE, outsideCount, pullIntoFrame } from "../app/editops.ts";
 import { phasesOf, yearRangeOf } from "../core/time.ts";
-import { validateWorld, formatIssues, worldCap } from "../core/validate.ts";
+import { validateWorld, formatIssues, spanIssue, worldCap } from "../core/validate.ts";
 import { createTacticalWorld } from "../core/tactical.ts";
 import { demActions } from "./demimport.ts";
 import { tplOf } from "../core/battlefield.ts";
@@ -485,16 +485,18 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
       if (f) f.paint = (f.paint || []).concat(p.layers);
     }
   }
-  /* 回执要报实得数量：静默导进去零个，比报错更难查。提示多行不适合 toast，详情留控制台。 */
+  /* 回执要报实得数量：静默导进去零个，比报错更难查。提示多行不适合 toast，详情留控制台（起讫的逐条由 admit 记）；
+     起讫相同在外部数据里常见（只存在一年的写成起讫同年），导进来永远看不见，故这一句直接进回执 */
   function geoReceipt(r: GeoResult, srcName: string): void {
-    const layers = r.paintAdd.reduce((a, p) => a + p.layers.length, 0);
+    const paint = r.paintAdd.flatMap(p => p.layers), layers = paint.length;
+    const never = [...r.nodes, ...r.edges, ...paint].filter(o => spanIssue(o)).length, hints = never + r.notes.length;
     const parts: string[] = [];
     if (r.nodes.length) parts.push(`${r.nodes.length} 个地点`);
     if (r.edges.length) parts.push(`${r.edges.length} 条连线`);
     if (layers) parts.push(`${layers} 层涂域`);
     if (r.notes.length) console.warn(`导入「${srcName}」的提示：\n` + r.notes.join("\n"));
     if (!parts.length) { showToast(`「${srcName}」没有导入任何内容　详情见浏览器控制台`, { err: true }); return; }
-    showToast(`已导入 ${parts.join("、")}` + (r.notes.length ? `　⚠ ${r.notes.length} 条提示见控制台` : ""));
+    showToast(`已导入 ${parts.join("、")}` + (hints ? `　⚠ ${never ? `其中 ${never} 项起讫相同或倒置，任何时刻都不会出现　` : ""}${hints} 条提示见控制台` : ""));
   }
 
   async function newMapFromGeo(scan: GeoScan, map: GeoMapping, srcName: string): Promise<void> {
@@ -508,7 +510,7 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
       existingIds: new Set<string>(), factionByName: new Map<string, string>(), caps: GEO_CAPS
     });
     applyGeo(w, r);
-    await importWorld(w, srcName);
+    if (!await importWorld(w, srcName)) return;   // 没建成（它自己报过错）：不能再报「已导入」
     geoReceipt(r, srcName);
   }
 
@@ -531,6 +533,9 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
     const over = ([["nodes", cur.nodes.length + r.nodes.length], ["edges", cur.edges.length + r.edges.length],
       ["factions", cur.factions.length + r.newFactions.length]] as const).find(([k, n]) => n > worldCap(k));
     if (over) { alert(`并入后 ${over[0]} 将有 ${over[1]} 项，超出单张图 ${worldCap(over[0])} 项的上限——这批数据请「新建一张图」或分批并入。`); return; }
+    /* 带进来的这一批当一份小存档过同一道闸：只看这一批，不念当前图原有的问题 */
+    if (admit({ meta: { bbox: mapFrame(cur.meta) }, nodes: r.nodes, edges: r.edges, factions: r.paintAdd.map(p => ({ id: p.fid, paint: p.layers })) },
+      `「${srcName}」无法并入`, n => `并入「${srcName}」有 ${n} 条提示`) == null) return;
     mutateWorld(w => applyGeo(w, r));
     geoReceipt(r, srcName);
   }
