@@ -1,7 +1,8 @@
 /* 导入高程栅格（core/demimport）：合成的栅格块直接喂累加器，建图、展开成快照、看屏上的场 */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { coverAcc, coverAdd, coverGroup, demAcc, demAdd, demAutoKind, demBlankWorld, demFinish, demGrid, demLandform, lakeMask, type DemGrid, type LevelGeo } from "../src/core/demimport.ts";
+import { coverAcc, coverAdd, coverGroup, demAcc, demAdd, demAutoKind, demBlankWorld, demFinish, demGrid, demLandform, demTacSide, lakeMask, type DemGrid, type LevelGeo } from "../src/core/demimport.ts";
+import { TAC_DIA_KM } from "../src/core/tactical.ts";
 import { GEO_CAPS } from "../src/core/geojson.ts";
 import { buildGridCells, gridGeom } from "../src/core/grid.ts";
 import { buildSurface, elevUnitM } from "../src/core/elev.ts";
@@ -50,6 +51,14 @@ describe("core/demimport：导入高程栅格", () => {
     assert.ok(s.worldModel === "sphere" && s.terrain === "snapshot" && s.erode === "none" && s.bbox!.lonMin === 10 && s.bbox!.latMax === 42);
   });
   it("连到图幅边的低处是海、海底落在样点上；不连边的洼地是低于海面的干地；挨海的格只算陆上的样点", () => {
+  it("战术图的边长：较短边不到下限时图幅放大到下限并报出来；够长就是较短边本身；与建出来的图同一个数", () => {
+    const tiny: BBox = { lonMin: 8, lonMax: 8.1, latMin: 47, latMax: 47.2 }, a = demTacSide(tiny);   // 约 7.6 × 22 km
+    assert.ok(a.grown && a.side === TAC_DIA_KM[0] && Math.abs(a.short - 7.6) < 0.2, JSON.stringify(a));
+    const m = demBlankWorld(tiny, "tactical", "t", "2026-12-23").meta;
+    assert.ok(Math.abs((m.bbox!.latMax - m.bbox!.latMin) * m.kmPerDeg! - a.side) < 0.05, "图幅范围存四位小数，差在十来米以内");
+    const b = demTacSide({ lonMin: 8, lonMax: 9, latMin: 47, latMax: 48 });
+    assert.ok(!b.grown && b.side === b.short);
+  });
     const { w, st } = build(() => 380), v = validateWorld(w), s = screen(w);
     assert.ok(v.ok, JSON.stringify(v.fatal));
     assert.ok(st.sea > 0 && st.noBedSea === 0);

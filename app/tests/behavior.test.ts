@@ -3260,6 +3260,31 @@ describe("更深一层的坏形状：涂域 cells 是对象、旧事件的箭头
     factions: [{ id: "f", paint: [{ cells: {} }] }],
     events: [...(nullEvent ? [null] : []), { id: "e", at: "a", arrows: [null, { from: "a", to: "b" }] }]
   });
+describe("派系的范围地点表：写错了要出声", () => {
+  const world = (territory: unknown) => ({
+    meta: {}, nodes: [{ id: "a", type: "city", lon: 1, lat: 1 }],
+    factions: [{ id: "f", territory }]
+  });
+  const about = (territory: unknown) => validateWorld(world(territory)).warnings.filter(w => w.path === "factions[0].territory").map(w => w.msg);
+  it("涂域层写进了范围地点表：报剔除几项，并指到 paint", () => {
+    const msgs = about([{ runs: { pd: 0.5, d: [0, 0, 3] } }, { cells: [[1, 1]] }]);
+    assert.strictEqual(msgs.length, 1);
+    assert.match(msgs[0], /2 项不是地点 id/);
+    assert.match(msgs[0], /paint/);
+    assert.deepStrictEqual(normalizeWorld(world([{ cells: [[1, 1]] }])).factions[0].territory, [], "校验说的「剔除」要与打开时一致");
+  });
+  it("别的非 id 成员只报剔除，不提 paint", () => {
+    const msgs = about(["a", 7, null, ""]);
+    assert.strictEqual(msgs.length, 1);
+    assert.match(msgs[0], /3 项不是地点 id/);
+    assert.doesNotMatch(msgs[0], /paint/);
+  });
+  it("指到不存在的地点：逐个点名；都对得上就不出声", () => {
+    assert.deepStrictEqual(about(["a", "没有这个"]), ["范围地点表引用了不存在的地点「没有这个」"]);
+    assert.deepStrictEqual(about(["a"]), []);
+  });
+});
+
   it("normalize 后涂域解码与旧事件迁移都不抛，好的箭头照迁", () => {
     const w = normalizeWorld(BAD());
     assert.strictEqual((w.factions[0].paint![0] as Record<string, unknown>).cells, undefined, "非数组 cells 删键");

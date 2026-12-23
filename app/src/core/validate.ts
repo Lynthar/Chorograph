@@ -119,7 +119,7 @@ export function validateWorld(w: unknown): ValidateResult {
   };
 
   /* —— 派系 —— */
-  const factionIds = new Set<string>();
+  const factionIds = new Set<string>(), terrRefs: [string, string[]][] = [];
   const factions = Array.isArray(o.factions) ? (o.factions as Record<string, unknown>[]) : [];
   factions.forEach((f, i) => {
     const p = `factions[${i}]`;
@@ -130,6 +130,13 @@ export function validateWorld(w: unknown): ValidateResult {
       W(`${p}.color`, `颜色 ${JSON.stringify(f.color)} 不是 #rgb/#rrggbb 格式`);
     checkTimed(p, f);
     if (f.territory != null && !Array.isArray(f.territory)) W(`${p}.territory`, "范围地点表不是数组，打开时将被丢弃");
+    else if (Array.isArray(f.territory)) {
+      /* 成员只认地点 id：别的一律被 normalizeWorld 剔掉，涂域层写错到这里时整片控制区不出现 */
+      const all = f.territory as unknown[], ids = all.filter((t): t is string => typeof t === "string" && !!t);
+      if (ids.length < all.length) W(`${p}.territory`, `范围地点表有 ${all.length - ids.length} 项不是地点 id，打开时将被剔除`
+        + (all.some(t => isObj(t) && (t.runs != null || t.cells != null)) ? "——其中有涂域层（runs / cells），涂域层应写在 paint" : ""));
+      terrRefs.push([`${p}.territory`, ids]);
+    }
     if (f.paint != null && !Array.isArray(f.paint)) W(`${p}.paint`, "涂域层不是数组，打开时将被丢弃");
     else (f.paint || []).forEach((L, k) => {
       /* ⚠ 层成员可为 null/原始值（normalizeWorld 会剔除）——先挡再取 runs，否则 null.runs 直接
@@ -192,6 +199,7 @@ export function validateWorld(w: unknown): ValidateResult {
     if (Array.isArray(n.ops)) n.ops.forEach((op, j) => checkOp(`${p}.ops[${j}]`, op));
     checkTimed(p, n);
   });
+  for (const [p, ids] of terrRefs) for (const id of ids) if (!nodeIds.has(id)) W(p, `范围地点表引用了不存在的地点「${id}」`);
 
   /* —— 连线 —— */
   (Array.isArray(o.edges) ? (o.edges as Record<string, unknown>[]) : []).forEach((e, i) => {

@@ -50,6 +50,14 @@ export function extKm(b: BBox): { wKm: number; hKm: number } {
 }
 /** 图种缺省：较长边在战术图边长上限以内建战术图，否则战略图 */
 export const demAutoKind = (b: BBox): DemKind => { const { wKm, hKm } = extKm(b); return Math.max(wKm, hKm) <= TAC_DIA_KM[1] ? "tactical" : "strategic"; };
+/**
+ * 导入成战术图时图幅的边长：取栅格较短边、钳进战术图的边长范围。
+ * @returns side 图幅边长 · short 栅格较短边（都是 km）· grown 较短边不到下限，图幅放大到了下限、栅格之外的格是补出来的
+ */
+export function demTacSide(b: BBox): { side: number; short: number; grown: boolean } {
+  const { wKm, hKm } = extKm(b), short = Math.min(wKm, hKm);
+  return { side: Math.max(TAC_DIA_KM[0], Math.min(TAC_DIA_KM[1], short)), short, grown: short < TAC_DIA_KM[0] };
+}
 
 /**
  * 按栅格范围建一张空白图（地形初稿＝快照、侵蚀关闭、没有起伏）。战术图以范围中心为中心、边长取较短边（钳进战术图的边长范围），
