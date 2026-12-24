@@ -9,6 +9,7 @@ import { MARK_MIN, MARK_R, layoutUnits, markAt, markPoly, markRadius, markTurn, 
 import { placeUnitLabels, type UnitLabel } from "../src/render/unitlabels.ts";
 import { createLabelField } from "../src/render/labels.ts";
 import { drawOp, opLabelPos, supplyTicks } from "../src/render/edges.ts";
+import { drawUnitUnder } from "../src/render/units.ts";
 import { addOp, applyUnitForm, opsOf, removeFaction, removeOp, setUnitFacing, setUnitWaypointArrow } from "../src/app/editops.ts";
 import { normalizeWorld } from "../src/core/world.ts";
 import { validateWorld } from "../src/core/validate.ts";
@@ -22,6 +23,33 @@ const mk = (units: Unit[]): World => ({ meta: META, factions: [{ id: "a", 名称
 /** 在视心正北 dy 像素处放一支 */
 const U = (id: string, dy: number, over: Partial<Unit> = {}): Unit => ({ id, 名称: id, kind: "linf", faction: "a", strength: 1000, track: [{ t: 0, lon: 100, lat: 30 + dy * 0.01 }], ...over });
 const ids = (ss: { u: Unit }[]): string[] => ss.map(s => s.u.id);
+
+/** 垫底那趟里每次 fill() 用的颜色 */
+function underFills(meta: Meta, u: Unit, T: number): string[] {
+  const fills: string[] = [], w = { ...mk([u]), meta };
+  const g = new Proxy({ fillStyle: "" } as Record<string, unknown>, { get: (o, p) => p === "fill" ? () => { fills.push(String(o.fillStyle)); } : p in o ? o[p as string] : () => {} });
+  drawUnitUnder(g as unknown as CanvasRenderingContext2D, cam, meta, w, T, layoutUnits(cam, meta, w, T));
+  return fills;
+}
+describe("现代图防区的底色", () => {
+  const MOD: Meta = { ...META, period: "modern" }, FOOT = { frontKm: 80, depthKm: 20 };
+  it("没填士气与士气满＝三成的派系色；士气越低越淡，0 仍留一点", () => {
+    assert.deepEqual(underFills(MOD, U("x", 0, FOOT), 0), ["rgba(34,85,170,0.3)"]);
+    assert.deepEqual(underFills(MOD, U("x", 0, { ...FOOT, morale: 100 }), 0), ["rgba(34,85,170,0.3)"]);
+    const a = [100, 50, 0].map(m => +underFills(MOD, U("x", 0, { ...FOOT, morale: m }), 0)[0].match(/([\d.]+)\)$/)![1]);
+    assert.ok(a[0] > a[1] && a[1] > a[2] && a[2] > 0, a.join(" "));
+  });
+  it("随航点变：士气写在后一个航点上，到那一刻才变淡", () => {
+    const u = U("x", 0, { ...FOOT, track: [{ t: 0, lon: 100, lat: 30, morale: 100 }, { t: 5, lon: 100, lat: 30, morale: 40 }] });
+    assert.equal(underFills(MOD, u, 4)[0], "rgba(34,85,170,0.3)");
+    assert.notEqual(underFills(MOD, u, 5)[0], "rgba(34,85,170,0.3)");
+  });
+  it("溃退照旧用纸色底；古代图只画前沿线、不填底色", () => {
+    const rout = U("x", 0, { ...FOOT, morale: 20, track: [{ t: 0, lon: 100, lat: 30, st: "rout" }] });
+    assert.deepEqual(underFills(MOD, rout, 0), ["rgba(246,243,234,.5)"]);
+    assert.deepEqual(underFills(META, U("x", 0, { ...FOOT, morale: 20 }), 0), []);
+  });
+});
 
 describe("部队的小工具（core/units）", () => {
   it("上级只认非空文本，读出来去掉两头空白", () => {

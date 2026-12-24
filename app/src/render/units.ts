@@ -104,8 +104,8 @@ export function drawMark(ctx: CanvasRenderingContext2D, x: number, y: number, r:
 }
 
 /** 阵位的前沿线。战列（frontEdge）：前缘一道粗线、两端各折回一小段表示翼，纵深不画；溃退＝虚线，交战＝前缘外侧一道红线。
-    现代图的防区是地段不是战列，画轮廓：三成填色加描边，溃退虚边，交战外扩一圈红线。pts＝前左→前右→后右→后左 */
-function drawBarBody(ctx: CanvasRenderingContext2D, pts: [number, number][], col: string, st: string | null | undefined, selMe: boolean, frontEdge: boolean): void {
+    现代图的防区是地段不是战列，画轮廓：三成填色（再乘记号同一个浓度 k）加描边，溃退虚边，交战外扩一圈红线。pts＝前左→前右→后右→后左 */
+function drawBarBody(ctx: CanvasRenderingContext2D, pts: [number, number][], col: string, st: string | null | undefined, selMe: boolean, frontEdge: boolean, k: number): void {
   const [a, b, c, d] = pts, rout = st === "rout", cx = (a[0] + c[0]) / 2, cy = (a[1] + c[1]) / 2;
   const red = hexA(UNIT_STATUS.battle.color, .9);
   ctx.save(); ctx.lineJoin = "round"; ctx.lineCap = "butt";
@@ -116,7 +116,7 @@ function drawBarBody(ctx: CanvasRenderingContext2D, pts: [number, number][], col
       pts.forEach((q, i) => { const dx = q[0] - cx, dy = q[1] - cy, L = Math.hypot(dx, dy) || 1, x = q[0] + dx / L * grow, y = q[1] + dy / L * grow; i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
       ctx.closePath();
     };
-    trace(0); ctx.fillStyle = rout ? "rgba(246,243,234,.5)" : hexA(col, .3); ctx.fill();
+    trace(0); ctx.fillStyle = rout ? "rgba(246,243,234,.5)" : hexA(col, .3 * k); ctx.fill();
     ctx.lineWidth = 2; ctx.strokeStyle = col; if (rout) ctx.setLineDash([4, 3]); ctx.stroke(); ctx.setLineDash([]);
     ctx.shadowBlur = 0;
     if (st === "battle") { trace(3); ctx.lineWidth = 1.3; ctx.strokeStyle = red; ctx.stroke(); }
@@ -331,7 +331,7 @@ export function drawUnitUnder(ctx: CanvasRenderingContext2D, _cam: Camera, meta:
   const isSel = (u: Unit): boolean => !!opts.sel && opts.sel.has(u.id);
   for (const g of lay.groups) drawHull(ctx, g.hull, boxColor(world, g.members[0].u, T));
   for (const k of lay.stacks) if (k.hull) drawHull(ctx, k.hull, boxColor(world, k.members[0].u, T));
-  for (const s of lay.singles) if (s.foot) drawBarBody(ctx, s.foot, boxColor(world, s.u, T), unitStateAt(s.u, T), isSel(s.u), !isModern(meta));
+  for (const s of lay.singles) if (s.foot) drawBarBody(ctx, s.foot, boxColor(world, s.u, T), unitStateAt(s.u, T), isSel(s.u), !isModern(meta), moraleK(s.u, T));
 }
 
 /** 前沿线沿线切成小段各占一块：斜着的长线整块外接盒占位会吃掉一大片空地 */
