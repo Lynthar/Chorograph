@@ -839,7 +839,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
       canvas.style.cursor = tipOn && modeSig.peek() === "browse" ? "pointer" : want;
       return;
     }
-    /* 点选带的手抖不动图面：一动就按图幅取景归位，检查器开着时那会把光标下的东西横移走 */
+    /* 点选带的手抖不动图面：一动就按图幅取景，图幅有一截在检查器底下时那会把光标下的东西横移走 */
     if (drag.click) { if (Math.hypot(e.clientX - drag.downX, e.clientY - drag.downY) < ARM_PX) return; drag.click = false; }
     /* 拖着的时候视角被别处动过（滚轮、＋－、检查器正在滑开）：起点从上一处按新视角重记，否则按旧起点折算、画面跳一截 */
     const v = ctx.view, s = drag.seen;

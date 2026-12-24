@@ -289,9 +289,9 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
        就会把它写进新图的基准。今天没有在冲突未决时切图的路径，但这条与清基准是同一个道理。 */
     saveConflictSig.value = null;
     tabs.setMap(tabMapKey(ctx.source, ctx.mapId));   // 向别的标签打招呼（同图即互相提醒）
-    /* 没有快照视角时 ctx.view 是深链写的或上一张图的，一样要按这张图取景；缩放恒带上（快照没有就取当前的），好钳到这张图的放大上限 */
-    const v = p.view ?? ctx.view;
-    host.setView({ lon0: v.lon0, lat0: v.lat0, degPerPx: v.degPerPx ?? ctx.view.degPerPx });
+    /* 缩放恒带上（没给就取当前的：深链写的或上一张图的），好钳到这张图的放大上限 */
+    const v = p.view;
+    host.setView({ lon0: v.lon0, lat0: v.lat0, degPerPx: v.degPerPx ?? ctx.view.degPerPx }, v.home ? "center" : "fit");
     dl.urlView = dl.urlYear = false;      // URL 直达只压制首次打开
     host.rebuildIfNeeded(); refreshLib();   // 兜底（正常已在批末建过、键相符＝零开销）
     outside = p.world.meta;
@@ -743,7 +743,7 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
   function composeFrame(scale: number): Promise<Blob | null> {
     const DPR0 = ctx.DPR, w0 = canvas.width, h0 = canvas.height, whole = uiPrefsSig.peek().exportFrame, view0 = { ...ctx.view };
     try {
-      if (whole) { const [cw, ch] = host.cssSize(); host.setView(frameFitView(ctx.meta, cw, ch, EXPORT_FIT_PAD)); }
+      if (whole) { const [cw, ch] = host.cssSize(); host.setView(frameFitView(ctx.meta, cw, ch, EXPORT_FIT_PAD), "fit"); }
       if (scale !== 1) {
         ctx.DPR = DPR0 * scale;
         const [w, h] = host.pxSize();   // 可见区 × 新 DPR：存储临时改成恰好出图尺寸（可见区仍由 canvasWrap 定，取景不变）
@@ -781,7 +781,7 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
         ctx.DPR = DPR0;
         canvas.width = w0; canvas.height = h0; ov.width = w0; ov.height = h0;
       }
-      if (whole) host.setView(view0, true);   // 原样放回：检查器开着时视角可以不在图幅取景的位置上
+      if (whole) host.setView(view0, "hold");   // 原样放回：检查器开着时视角可以不在图幅取景的位置上
       if ((scale !== 1 || whole) && ctx.repaint) ctx.repaint();
     }
   }

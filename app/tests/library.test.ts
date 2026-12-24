@@ -355,6 +355,25 @@ describe("新建", () => {
 });
 
 describe("换图", () => {
+  it("没存过视角的图按初始取景（装得下就居中）；存过的照存的停；深链给的照给的停", async () => {
+    const got: unknown[][] = [], was = hostStub.setView; hostStub.setView = (...a) => { got.push(a); };
+    const W0 = (名称: string) => ({ meta: { 名称, bbox: { lonMin: 100, lonMax: 104, latMin: 30, latMax: 34 }, view: { lon0: 101, lat0: 31, degPerPx0: 0.01 } }, nodes: [] });
+    try {
+      const { ctx, io } = mk();
+      await io.boot();
+      const e = await ctx.lib!.create(W0("没存过") as never), open = async (): Promise<void> => { const n = got.length; act().open(e.id); await until(() => got.length > n && !loadStageSig.peek(), "开图"); };
+      await open();
+      assert.deepStrictEqual(got.at(-1), [{ lon0: 101, lat0: 31, degPerPx: 0.01 }, "center"]);
+      await ctx.lib!.patchEntry(e.id, { view: { lon0: 103.5, lat0: 33, degPerPx: 0.02 } }, false);
+      ctx.mapId = null;   // 离开时别把相机的替身值回写进快照
+      await open();
+      assert.deepStrictEqual(got.at(-1), [{ lon0: 103.5, lat0: 33, degPerPx: 0.02 }, "fit"]);
+      served = { "v.json": W0("深链") };
+      await mk("#sample=v.json&lon=103&lat=30.5&z=0.005").io.boot();
+      assert.deepStrictEqual(got.at(-1)!.slice(1), ["fit"]);
+      assert.deepStrictEqual([(got.at(-1)![0] as { lon0: number }).lon0, (got.at(-1)![0] as { lat0: number }).lat0], [103, 30.5]);
+    } finally { hostStub.setView = was; }
+  });
   it("上一张图的保存时刻与保存失败不带到新图上", async () => {
     const { ctx, io } = mk();
     await io.boot();

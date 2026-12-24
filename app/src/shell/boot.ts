@@ -32,7 +32,7 @@ import type { RoutePoint } from "../core/route.ts";
 
 export async function startApp(ctx: ShellCtx, dl: DeepLink, host: Host, libio: LibraryIO): Promise<void> {
   const { canvas } = ctx;
-  const { resize, rebuild, setView } = host;
+  const { resize, rebuild } = host;
   const { autosave, boot, bindLib, goHome, refreshLib, openParentMap, openTacmap, genTactical } = libio;
   /* 界面偏好：主题（亮·素笺默认/暗·漆）×密度，本机 localStorage（yutu2.ui）持久化、
      不入存档；先于首帧应用到 #app 的 data-theme/data-den，避免主题闪变。 */
@@ -128,7 +128,7 @@ export async function startApp(ctx: ShellCtx, dl: DeepLink, host: Host, libio: L
     if (!isFinite(req.lon) || !isFinite(req.lat)) return;
     const zoomIn = req.degPerPx != null && isFinite(req.degPerPx) && req.degPerPx > 0
       && (req.ifAbove == null || ctx.view.degPerPx > req.ifAbove);
-    setView({ lon0: req.lon, lat0: req.lat, degPerPx: zoomIn ? req.degPerPx! : undefined });
+    host.flyTo(req.lon, req.lat, zoomIn ? req.degPerPx! : undefined);
   });
   /* 商路线型仅战略图：战术图上是战略语汇噪音（chips 已藏）,残留选中态回落道路 */
   effect(() => { if (isTacSig.value && linkTypeSig.peek() === "trade") linkTypeSig.value = "road"; });
@@ -174,13 +174,7 @@ export async function startApp(ctx: ShellCtx, dl: DeepLink, host: Host, libio: L
   });
   $("btnAdopt").onclick = () => libActionsSig.peek()?.adoptShared();
   /* 顶栏「复位」（v0.14 btnReset；快捷键 0）：回世界初始视角 */
-  const resetView = (): void => {
-    const v = (ctx.meta || ({} as Meta)).view || { lon0: 108, lat0: 36, degPerPx0: 0.06 };
-    // 档内 view 不可信（NaN/超界，setView 先过 clampView）；缩放同 openplan.posDpp：负数能通过 `|| 0.06`，复位会把镜像拉伸的视角原样复位回去
-    setView({ lon0: v.lon0, lat0: v.lat0,
-      degPerPx: (typeof v.degPerPx0 === "number" && isFinite(v.degPerPx0) && v.degPerPx0 > 0) ? v.degPerPx0 : 0.06 });
-  };
-  $("btnReset").onclick = resetView;
+  $("btnReset").onclick = () => host.resetView();
   $("btnHome").onclick = () => goHome();
   $("btnSettings").onclick = () => openSettings("app");
   $("btnHelp").onclick = () => { helpOpenSig.value = !helpOpenSig.peek(); };
@@ -231,7 +225,7 @@ export async function startApp(ctx: ShellCtx, dl: DeepLink, host: Host, libio: L
   }
 
   /* 指针/键盘/滚轮交互接线；frame 经 ptr 读画线笔迹/框选/光标位 */
-  const ptr = wireInteractions(ctx, host, libio, { resetView, fieldDraft });
+  const ptr = wireInteractions(ctx, host, libio, { resetView: host.resetView, fieldDraft });
   addEventListener("resize", resize);
 
   /* 画布物理尺寸跟随（B2：分隔条退役——抽屉/检查器为定宽可收，收展动画与窗口变化经

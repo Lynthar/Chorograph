@@ -25,10 +25,13 @@ import type { TerrainRenderer } from "../render/renderer.ts";
 import { clampView, minDppFor, project, viewCosK, visibleWorldCopies, type Camera } from "../core/projection.ts";
 import { scaleProfile } from "../core/scale.ts";
 import { lonCos } from "../core/geo.ts";
-import { frameView } from "../core/frame.ts";
+import { frameCenter, frameView, mapFrame } from "../core/frame.ts";
 import { spanCrossed } from "../core/time.ts";
 import { unitPos } from "../core/units.ts";
 import type { BBox, HeightOverride, Meta, TerrainOverride, World } from "../core/types.ts";
+
+/** 写相机时怎么取景，见 Host.setView */
+export type Framing = "fit" | "center" | "hold";
 
 export interface Host {
   /** 可见区或 DPR 变了就重画；后备存储只增不减（换屏/缩放后重读 devicePixelRatio 才整个重分配） */
@@ -45,8 +48,13 @@ export interface Host {
   cam(): Camera;
   /** 写相机的唯一入口：clampView（坏值与球面折回）→ 图页取景（core/frame.frameView）。
       带 degPerPx＝设缩放，放大那头钳到 dppRange().min；缺＝只挪位置、不改缩放（可见区变了重新取景就走这一支）。
-      hold＝不按图幅取景，要哪里就停哪里（面板开合、出图后还原）：图廓可以暂时被可见区裁掉一截，下一次平移或缩放照常归位 */
-  setView(v: { lon0: number; lat0: number; degPerPx?: number }, hold?: boolean): void;
+      how 缺＝接着现在的视角挪动、缩放：只挡不推，现在已经在取景范围外的不拉回来；"fit"＝只按图幅的范围钳，不看现在在哪（换了图、整幅出图）；
+      "center"＝同 fit，图幅装得下的轴居中（没存过视角的开图、复位、改图幅）；"hold"＝不按图幅取景（面板开合、出图后还原） */
+  setView(v: { lon0: number; lat0: number; degPerPx?: number }, how?: Framing): void;
+  /** 跳到一个地方（缺 degPerPx＝不改缩放）。那里看得见就不挪图：在事件列表里一条条点过去，图面不该来回横移；看不见、贴着边或要改缩放才飞过去，落在可见区正中 */
+  flyTo(lon: number, lat: number, degPerPx?: number): void;
+  /** 回到这张图的缺省视角（档里的 meta.view，没有就是图幅正中）：图幅装得下就居中 */
+  resetView(): void;
   /** 缩放两头（度/像素）：min＝放大到底（core/projection.minDppFor），max＝缩小到底（全图整屏留一成余量，且不低于本图的开图缩放） */
   dppRange(): { min: number; max: number };
   /** 重建地形网格与高程场并上传渲染器（无世界=程序化兜底参数） */
@@ -72,6 +80,8 @@ export function createHost(ctx: ShellCtx): Host {
   const wrap = $("canvasWrap");
   /** 选中的对象被开着的面板盖住时，挪到离可见区边沿这么远（CSS px） */
   const COVER_PAD_PX = 48;
+  /** 跳转时离可见区边沿不到这么远的算看不见（CSS px）；比缩到底时图幅四边的空白窄，图廓上的地点才算看得见 */
+  const FLY_PAD_PX = 24;
   let seen = { l: 0, t: 0, w: 0, h: 0, win: "" };   // 上次 resize 见到的可见区（页面坐标与 CSS 尺寸）与窗口尺寸
   /** 图面看不见：帧循环还没起（深链正在选对象、展开时轨），或加载页、图库页盖着 */
   const hidden = (): boolean => !ctx.repaint || !!loadStageSig.peek() || ctx.libOpen;
@@ -89,7 +99,7 @@ export function createHost(ctx: ShellCtx): Host {
     const box = wrap.getBoundingClientRect(), was = seen;
     seen = { l: box.left, t: box.top, w: cw, h: ch, win: innerWidth + "x" + innerHeight };
     /* 窗口没变、可见区变了＝面板开合。图面看不见时照旧保持视中心：开新图时上一张图的检查器正在收起 */
-    const panel = was.w > 0 && was.win === seen.win && !settling && !hidden();
+    const win = was.win !== seen.win, opening = !was.w || hidden(), panel = !win && !settling && !opening;
     const w = Math.round(cw * dpr), h = Math.round(ch * dpr);
     if (dpr !== ctx.DPR || w > canvas.width || h > canvas.height) {
       const W = dpr !== ctx.DPR ? w : Math.max(w, canvas.width), H = dpr !== ctx.DPR ? h : Math.max(h, canvas.height);
@@ -99,26 +109,26 @@ export function createHost(ctx: ShellCtx): Host {
       canvas.style.width = ov.style.width = `${W / dpr}px`;
       canvas.style.height = ov.style.height = `${H / dpr}px`;
     }
-    /* 可见区变了取景就变（检查器滑开后图廓不许因视口变窄而越界）。开图前不钳：ctx.meta 还是占位图幅，
-       深链写进 ctx.view 的坐标会被拉到占位图幅上，等 setWorld 按真图幅取景。
+    /* 开着图时窗口变大变小，视中心不动、不重新取景。开图的版面还在铺开（图面看不见，或面板是那时开合的）才按新的可见区钳一次；
+       开图前不钳：ctx.meta 还是占位图幅，深链写进 ctx.view 的坐标会被拉到占位图幅上，等 setWorld 按真图幅取景。
        只递位置不递缩放：放大上限里的小图护栏随可见区变，递了＝检查器一滑开画面自己退一档 */
-    if (worldSig.peek()) { if (panel) holdView(was); else setView({ lon0: ctx.view.lon0, lat0: ctx.view.lat0 }); }
+    if (worldSig.peek()) { if (panel) holdView(was); else if (opening || !win) setView({ lon0: ctx.view.lon0, lat0: ctx.view.lat0 }, "fit"); }
     /* 立即同步补画：ResizeObserver 回调跑在当帧 rAF 之后——重分配后的空画布若等下一帧才画，空白帧会先被合成上屏；
-       没重分配时取景也已随可见区变，同帧画上免得地图慢一拍才归中。 */
+       没重分配时取景也已随可见区变，同帧画上免得地图慢一拍才跟上。 */
     if (ctx.repaint) ctx.repaint();
   }
   /* 面板（检查器、抽屉、时间坞的细轨）开合：图面在屏幕上不动，视中心按可见区左上角与尺寸的变化平移过去——保持视中心的话检查器一滑开
      图面就在光标下横移半个检查器宽，原地再点就点空。选中的那一个对象要被盖住时，图面只跟着面板挪到它露出来为止 */
   function holdView(was: typeof seen): void {
     const k = ctx.view.degPerPx, dl = seen.l - was.l, dr = dl + seen.w - was.w;
-    setView({ lon0: ctx.view.lon0 + (dl + dr) / 2 * k / cosk(), lat0: ctx.view.lat0 - (seen.t - was.t + (seen.h - was.h) / 2) * k }, true);
+    setView({ lon0: ctx.view.lon0 + (dl + dr) / 2 * k / cosk(), lat0: ctx.view.lat0 - (seen.t - was.t + (seen.h - was.h) / 2) * k }, "hold");
     const p = selPoint();
     if (!p) return;
     const r = seen.w - COVER_PAD_PX;
     for (const lonShift of visibleWorldCopies(cam(), ctx.meta)) {
       const x = project({ ...cam(), lonShift }, p.lon, p.lat)[0], x0 = x + dl;   // x0＝它在原来的可见区里的位置
       const over = x0 < 0 || x0 > was.w ? 0 : dr < 0 && x > r ? x - r : dl > 0 && x < COVER_PAD_PX ? x - COVER_PAD_PX : 0;
-      if (over) { setView({ lon0: ctx.view.lon0 + over * k / cosk(), lat0: ctx.view.lat0 }, true); return; }
+      if (over) { setView({ lon0: ctx.view.lon0 + over * k / cosk(), lat0: ctx.view.lat0 }, "hold"); return; }
     }
   }
   /** 选中的那一个对象在哪；连线、派系与框选的一组没有单个位置＝null */
@@ -181,6 +191,7 @@ export function createHost(ctx: ShellCtx): Host {
   let ehRef: HeightOverride[] | undefined, ehSig = "";   // 高程涂改的指纹按数组引用记（手动档才算）：涂改的数组只换不改
   let lastBuiltKey = "";   // 上次重建的几何键（换几何＝免防抖立即发单）
   let lastDraft = "";      // 上次重建的底图键
+  let lastFrame = "";      // 上次重建的图幅
   /** 底图从哪来：地形初稿与生成参数。它换了＝整张地形换了，屏上的旧解叠增量只会叠出一张谁也不是的图 */
   const draftKey = (m: Meta): string => JSON.stringify([m.terrain, m.genSeed, m.genStyle, m.genVer, m.genLand, m.genMtn, m.genIsl]);
   let builtYear = NaN;   // 上次重建的年份（离散换场查最近落地只在年份没变时）
@@ -630,6 +641,10 @@ export function createHost(ctx: ShellCtx): Host {
        撤销当场换得上最近那份的（下面 back 一支）不报 */
     const draft = draftKey(ctx.meta), reframe = ctx.builtFor !== null && !!lastBuiltKey && (key !== lastBuiltKey || draft !== lastDraft) && (gate || mesoHold);
     lastDraft = draft;
+    /* 开着的图换了图幅：装得下的在新图幅上居中，装不下的留在原地、钳进新图幅。开图的取景归 setWorld */
+    const frame = JSON.stringify(mapFrame(ctx.meta));
+    if (ctx.builtFor !== null && frame !== lastFrame) setView({ lon0: ctx.view.lon0, lat0: ctx.view.lat0 }, "center");
+    lastFrame = frame;
     const back = (recallOk || solved) && (sameYear || cross) && gate && !mesoHold && key === lastBuiltKey ? recall(r) : null;
     if (back) {   // 内容对上＝这就是该换上的工作档，不发单；精修沿用或取缓存、块全在内存时本调用内换上（撤销、重做同一帧见效）
       clearTimeout(erodeTimer);
@@ -666,11 +681,22 @@ export function createHost(ctx: ShellCtx): Host {
       ? Math.max((bb.lonMax - bb.lonMin) * lonCos(ctx.meta, (bb.latMin + bb.latMax) / 2) / w, (bb.latMax - bb.latMin) / h) * 1.1 : 0.5;
     return { min: minDppFor(ctx.meta, fit), max: Math.max(fit, ctx.meta.view?.degPerPx0 || 0) };
   }
-  function setView(v: { lon0: number; lat0: number; degPerPx?: number }, hold?: boolean): void {
+  function setView(v: { lon0: number; lat0: number; degPerPx?: number }, how?: Framing): void {
     const [w, h] = cssSize();
     const degPerPx = v.degPerPx == null ? ctx.view.degPerPx : Math.max(v.degPerPx, dppRange().min);
-    const p = clampView(v, ctx.meta), c = hold ? p : frameView({ ...p, degPerPx }, ctx.meta, w, h);
+    const p = clampView(v, ctx.meta), c = how === "hold" ? p : frameView({ ...p, degPerPx }, ctx.meta, w, h, { now: how ? undefined : ctx.view, center: how === "center" });
     ctx.view.lon0 = c.lon0; ctx.view.lat0 = c.lat0; ctx.view.degPerPx = degPerPx;
+  }
+  function flyTo(lon: number, lat: number, degPerPx?: number): void {
+    const c = cam(), P = FLY_PAD_PX, shown = (lonShift: number): boolean => { const [x, y] = project({ ...c, lonShift }, lon, lat); return x >= P && x <= c.w - P && y >= P && y <= c.h - P; };
+    if (degPerPx == null && visibleWorldCopies(c, ctx.meta).some(shown)) return;
+    setView({ lon0: lon, lat0: lat, degPerPx });
+  }
+  function resetView(): void {
+    const v = ctx.meta.view || { ...frameCenter(ctx.meta), degPerPx0: undefined };
+    // 档内 view 不可信（NaN/超界，setView 先过 clampView）；缩放同 openplan.posDpp：负数能通过 `|| 0.06`，复位会把镜像拉伸的视角原样复位回去
+    setView({ lon0: v.lon0, lat0: v.lat0,
+      degPerPx: (typeof v.degPerPx0 === "number" && isFinite(v.degPerPx0) && v.degPerPx0 > 0) ? v.degPerPx0 : 0.06 }, "center");
   }
   function syncTiles(): void { tiles.setView(viewBB(), ctx.view.degPerPx); }
   const settled = (): Promise<void> => unsettled || !ctx.R ? new Promise(r => { waiters.push(r); }) : Promise.resolve();
@@ -692,5 +718,5 @@ export function createHost(ctx: ShellCtx): Host {
     if (round !== r) return "busy";   // 等的这一会儿图又变了
     return f && { field: face!.show(f, r.o), grid: face!.grid, wsurf: face!.sf.wsurf };
   }
-  return { resize, cssSize, pxSize, viewBB, cosk, cam, setView, dppRange, rebuild: () => rebuild(), rebuildIfNeeded, syncTiles, settled, attachRenderer, snapSource };
+  return { resize, cssSize, pxSize, viewBB, cosk, cam, setView, flyTo, resetView, dppRange, rebuild: () => rebuild(), rebuildIfNeeded, syncTiles, settled, attachRenderer, snapSource };
 }

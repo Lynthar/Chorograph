@@ -298,20 +298,117 @@ describe("检查器滑开、抽屉开合：图面在屏幕上不动", () => {
     r.reflow({ w: 1000 }); near(r.ctx.view.lon0, v.lon0, 1e-12);
     r.reflow({ l: -264, w: 1264 }); near(r.xy(100.12, 30.12)[0] - 264, p[0], 1e-6, "页面上的横坐标");
   });
-  it("图幅装得下的各种大小：检查器开、合，时轨展开、收起，图面都不动、收起后回到原来的取景；接着平移一下才归中", () => {
+  it("图幅装得下的各种大小：检查器开、合，时轨展开、收起，图面都不动、收起后回到原来的取景；接着拖就跟手", () => {
     for (const [W, H, px] of [[1120, 780, 680], [1120, 780, 756], [1387, 840, 817], [1387, 840, 1050], [1046, 648, 560], [1600, 960, 844]] as const) {
       const r = bootPointer(tacWorld(), { degPerPx: 0.3 / px }), at = `${W}×${H} 图幅 ${px} px`;
       r.reflow({ w: W, h: H }, W + 1);
       const v = { ...r.ctx.view }, p = r.xy(100.12, 30.12), still = (): void => { const q = r.xy(100.12, 30.12); near(q[0], p[0], 1e-6, at); near(q[1], p[1], 1e-6, at); };
-      near(v.lon0, 100.15, 1e-9, "前提：原来居中");
+      near(p[0] - (100.12 - 100.15) / 0.3 * px, W / 2, 1e-6, "前提：原来居中");
       for (let k = 1; k <= 4; k++) { r.reflow({ w: W - INSP * k / 4 }); still(); }
       r.reflow({ h: H - 120 }); still(); r.reflow({ h: H }); still();
       for (let k = 3; k >= 0; k--) { r.reflow({ w: W - INSP * k / 4 }); still(); }
       near(r.ctx.view.lon0, v.lon0, 1e-9, at); near(r.ctx.view.lat0, v.lat0, 1e-9, at);
-      if (px > W - INSP) continue;
-      r.reflow({ w: W - INSP }); r.drag(200, 200, 210, 200);
-      near(r.ctx.view.lon0, 100.15, 1e-9, at + "：平移一下，在变窄的可见区里居中");
+      r.reflow({ w: W - INSP }); r.drag(200, 200, 210, 200); near(r.xy(100.12, 30.12)[0], p[0] + 10, 1e-6, at + "：拖 10 px");
+      r.reflow({ w: W }); r.drag(200, 200, 190, 200); near(r.xy(100.12, 30.12)[0], p[0], 1e-6, at + "：收起检查器再拖回来");
     }
+  });
+  it("装得下的图幅一路用下来都不跳：点选开检查器、拖、对着一点放大、收起检查器；按 0 才居中", () => {
+    const r = bootPointer(tacWorld({ units: [unit("u", 100.2, 30.15)] }, { view: { lon0: 100.05, lat0: 30.2, degPerPx0: 0.3 / 844 } })), W = 1600;
+    r.reflow({ w: W, h: 960 }, W); r.key("0");
+    const mid = (): [number, number] => { const a = r.xy(100, 30), b = r.xy(100.3, 30.3); return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; }, same = (a: [number, number], b: [number, number], m: string): void => { near(a[0], b[0], 1e-6, m); near(a[1], b[1], 1e-6, m); };
+    same(mid(), [800, 480], "图里存的缺省视角不在正中，整幅装得下就居中");
+    const u = r.xy(100.2, 30.15);
+    r.click(...u); assert.deepEqual(sel(), { kind: "unit", id: "u" });
+    for (let k = 1; k <= 4; k++) r.reflow({ w: W - INSP * k / 4 });
+    same(mid(), [800, 480], "检查器滑开");
+    r.drag(400, 300, 400 + 10, 300 - 6, {}, 5); same(mid(), [810, 474], "拖 10 px");
+    r.drag(400, 300, 400 - 30, 300, {}, 5); same(mid(), [780, 474], "往回拖");
+    const g = r.ll(...u); r.fire("wheel", ...u, { deltaY: -50 }); r.fire("wheel", ...u, { deltaY: -10 });
+    assert.ok(0.3 / r.ctx.view.degPerPx > 960, "前提：放大了"); same(r.xy(...g), u, "光标下那一点");
+    const m = mid(); for (let k = 3; k >= 0; k--) r.reflow({ w: W - INSP * k / 4 }); same(mid(), m, "检查器收起");
+    r.key("0"); same(mid(), [800, 480], "按 0");
+  });
+  it("对着部队连滚四格放大：光标下那一点一像素不挪，检查器开着收着都一样（部队在图幅两成到八成处）", () => {
+    for (const [W, H, px] of [[1120, 780, 680], [1387, 840, 735], [1600, 960, 844]] as const) for (const insp of [true, false]) for (const f of [0.2, 0.325, 0.5, 0.8]) {
+      const lon = 100 + 0.3 * f, r = bootPointer(tacWorld({ units: [unit("u", lon, 30.15)] }), { degPerPx: 0.3 / px });
+      r.reflow({ w: W, h: H }, W);
+      const u = r.xy(lon, 30.15); r.click(...u);
+      if (insp) for (let k = 1; k <= 4; k++) r.reflow({ w: W - INSP * k / 4 });
+      for (let i = 1; i <= 4; i++) { r.fire("wheel", ...u, { deltaY: -100 }); near(r.xy(lon, 30.15)[0], u[0], 1e-6, `${W}×${H} ${insp ? "开" : "收"} 部队在 ${f}，第 ${i} 格`); }
+      assert.ok(0.3 / r.ctx.view.degPerPx > W - INSP, "前提：放大到装不下了");
+    }
+  });
+  it("拖到头：四边都停在余量处——装得下时图幅至多出去四分之一，装不下时图廓边至多进来四分之一个可见区；窗口变窄变宽都不推、不归中", () => {
+    const far = (r: PointerRig, dx: number, dy: number): [number, number, number, number] => { r.drag(500, 350, 500 + dx, 350 + dy, {}, 9); return [...r.xy(100, 30.3), ...r.xy(100.3, 30)]; };
+    const box = (got: number[], want: (number | null)[], m: string): void => want.forEach((v, i) => { if (v != null) near(got[i], v, 1e-6, m); });   // 左、上、右、下
+    const s = bootPointer(tacWorld(), { degPerPx: 0.3 / 400 });   // 400 px 见方，可见区 1000 × 700
+    box(far(s, 9000, 0), [700, 150, null, null], "右"); box(far(s, 0, 9000), [700, 400, null, null], "下");
+    s.reflow({ w: 900 }, 900); near(s.xy(100, 30.15)[0], 650, 1e-6, "窗口变窄：保持视中心，出了范围也不推");
+    s.drag(500, 350, 520, 350); near(s.xy(100, 30.15)[0], 650, 1e-6, "往外拖不动");
+    s.drag(500, 350, 490, 350); near(s.xy(100, 30.15)[0], 640, 1e-6, "往里拖跟手");
+    s.drag(500, 350, 400, 350); near(s.xy(100, 30.15)[0], 540, 1e-6, "一路拖进范围");
+    s.drag(500, 350, 800, 350); near(s.xy(100, 30.15)[0], 600, 1e-6, "再往外拖停在余量处");
+    s.reflow({ w: 1000 }, 1000); near(s.xy(100, 30.15)[0], 650, 1e-6, "窗口变宽：照旧保持视中心");
+    box(far(s, -9000, 0), [-100, null, null, null], "左"); box(far(s, 0, -9000), [-100, -100, null, null], "上");
+    const b = bootPointer(tacWorld());   // 1500 px 见方
+    box(far(b, 9000, 9000), [250, 175, null, null], "右下"); box(far(b, -9000, -9000), [null, null, 750, 525], "左上");
+  });
+  it("图幅拖偏了再开面板：图面不动，接着拖、滚都不弹——往里跟手，往外不动，走进范围之后照常停在余量处", () => {
+    for (const [W, H, px] of [[1120, 748, 680], [1387, 806, 735], [1046, 616, 560], [1120, 748, 1500]] as const) for (const off of [120, 150, 300, 9000]) {
+      const at = `${W}×${H} 图幅 ${px} px 拖偏 ${off}`, r = bootPointer(tacWorld(), { degPerPx: 0.3 / px }), left = (): number => r.xy(100, 30.15)[0];
+      r.reflow({ w: W, h: H }, W + 1); r.drag(500, 350, 500 + off, 350, {}, 9);
+      const x0 = left(); for (let k = 1; k <= 4; k++) r.reflow({ w: W - INSP * k / 4 });
+      near(left(), x0, 1e-6, at + "：开检查器");
+      const max = (): number => { const s = 0.3 / r.ctx.view.degPerPx; return W - INSP - 0.75 * Math.min(s, W - INSP); };   // 西图廓至多进到这里
+      r.drag(500, 350, 505, 350); near(left(), Math.max(x0, Math.min(max(), x0 + 5)), 1e-6, at + "：往外 5 px");
+      const x1 = left(); r.drag(500, 350, 492, 350); near(left(), x1 - 8, 1e-6, at + "：往里 8 px");
+      const x = Math.max(left(), 0) + 60, lon = r.ll(x, 350)[0];
+      for (const dy of [-100, -100, -100, 100, 100, 100]) { r.fire("wheel", x, 350, { deltaY: dy }); near(r.xy(lon, 30.15)[0], x, 1e-6, at + "：滚一格"); }
+      r.drag(500, 350, -300, 350, {}, 9); r.drag(500, 350, 9000, 350, {}, 9); near(left(), max(), 1e-6, at + "：进了范围再往外");
+    }
+  });
+  it("左边的抽屉一样：收着时把图幅拖到最左，展开之后往右拖 8 px 就走 8 px", () => {
+    const r = bootPointer(tacWorld(), { degPerPx: 0.3 / 680 }), D = 264;
+    r.reflow({ l: 56, w: 1384, h: 780 }, 1440); r.drag(500, 350, -9000, 350, {}, 9);
+    const x0 = r.xy(100.3, 30.15)[0]; near(x0, 0.75 * 680, 1e-6, "前提：拖到头");
+    for (let k = 1; k <= 4; k++) r.reflow({ l: 56 + D * k / 4, w: 1384 - D * k / 4 });
+    near(r.xy(100.3, 30.15)[0], x0 - D, 1e-6, "展开：图面在页面上不动");
+    r.drag(500, 350, 495, 350); near(r.xy(100.3, 30.15)[0], x0 - D, 1e-6, "往外不动");
+    r.drag(500, 350, 508, 350); near(r.xy(100.3, 30.15)[0], x0 - D + 8, 1e-6);
+  });
+  it("换图与开图的取景不看刚才停在哪：上一张图拖在范围外，这一张照样钳进余量；加载页底下量到新尺寸也钳一次", () => {
+    const r = bootPointer(tacWorld(), { degPerPx: 0.3 / 680 }), left = (): number => r.xy(100, 30.15)[0], out = { lon0: 99.8, lat0: 30.15 };
+    r.reflow({ w: 1120, h: 748 }, 1440); r.drag(500, 350, 9000, 350, {}, 9); r.reflow({ w: 1120 - INSP }); near(left(), 610, 1e-6, "前提：拖到头又开了检查器");
+    r.host.setView(out); near(left(), 610, 1e-6); r.host.setView(out, "fit"); near(left(), 1120 - INSP - 510, 1e-6);
+    r.host.setView({ lon0: 100.1, lat0: 30.1 }, "center"); near(left(), (1120 - INSP - 680) / 2, 1e-6);
+    r.reflow({ w: 1120 }); r.host.setView(out, "fit"); near(left(), 610, 1e-6);
+    S.loadStageSig.value = { name: "图", step: 1 };
+    try { r.reflow({ w: 1120 - INSP }); } finally { S.loadStageSig.value = null; }
+    near(left(), 1120 - INSP - 510, 1e-6, "加载页底下");
+  });
+  it("跳到一个地方：看得见就不挪图，图幅装得下装不下都一样；看不见、贴着边的才飞过去，落在可见区正中", () => {
+    for (const px of [600, 1500]) {
+      const r = bootPointer(tacWorld(), { degPerPx: 0.3 / px }), k = r.ctx.view.degPerPx, go = (x: number, y: number): [number, number] => { const g = r.ll(x, y); r.host.flyTo(...g); return r.xy(...g); };
+      for (const [x, y] of [[230, 80], [500, 350], [770, 600], [470, 30]]) assert.deepEqual(go(x, y).map(Math.round), [x, y], `图幅 ${px} px，看得见的 (${x}, ${y})`);
+      const v = { ...r.ctx.view }; r.reflow({ w: 1000 - INSP });
+      const u = r.xy(100.15, 30.15); r.host.flyTo(100.15, 30.15); assert.deepEqual(r.xy(100.15, 30.15), u, "检查器开着、它还露着");
+      const g = r.ll(770, 350); r.host.flyTo(...g); near(r.xy(...g)[0], px > 1000 ? (1000 - INSP) / 2 : 420, 1e-6, "被检查器盖住的：飞到正中；整幅装得下时先守住图幅至多出去四分之一");
+      r.reflow({ w: 1000 }); Object.assign(r.ctx.view, v);
+      const edge = r.ll(995, 350); if (px > 1000) { r.host.flyTo(...edge); near(r.xy(...edge)[0], 500, 1e-6, "贴着边的"); }
+      near(r.ctx.view.degPerPx, k, 1e-15, "不改缩放");
+      r.host.flyTo(100.15, 30.15, 0.0001); near(r.xy(100.15, 30.15)[0], 500, 1e-6, "要放大的照样飞到正中"); near(r.ctx.view.degPerPx, 0.0001, 1e-12);
+    }
+    const r = bootPointer(tacWorld(), { degPerPx: 0.3 / 600 });
+    r.drag(500, 350, 9000, 350, {}, 9); assert.ok(r.xy(100.29, 30.15)[0] > 1000, "前提：东边那一角出了可见区");
+    r.host.flyTo(100.29, 30.15); near(r.xy(100.29, 30.15)[0], 500, 1e-6);
+  });
+  it("开着的图改了图幅：装得下的在新图幅上居中；没改图幅的重建不动相机", () => {
+    const r = bootPointer(tacWorld(), { degPerPx: 0.0006 });
+    r.host.setView({ lon0: 100.1, lat0: 30.12 });
+    S.mutateWorld(w => { w.terrainOverrides = [{ lon: 100.1, lat: 30.1, step: 0.01, type: "hills" }] as never; }, { grid: true }); r.host.rebuildIfNeeded();
+    near(r.ctx.view.lon0, 100.1, 1e-12);
+    S.mutateWorld(w => { w.meta.bbox = { lonMin: 100, lonMax: 100.4, latMin: 30, latMax: 30.38 }; }, { grid: true }); r.host.rebuildIfNeeded();
+    near(r.ctx.view.lon0, 100.2, 1e-9); near(r.ctx.view.lat0, 30.19, 1e-9);
   });
   it("球面图视野贴着 ±180°：图面不动，视心经度照旧折回一圈之内", () => {
     const r = bootPointer({ meta: { 名称: "球", worldModel: "sphere", terrain: "plain", mapKind: "strategic", relief: 0, erode: "none", bbox: { lonMin: -180, lonMax: 180, latMin: -60, latMax: 60 } }, nodes: [], factions: [], edges: [] }, { lon0: -179.9, lat0: 0, degPerPx: 0.05 });

@@ -34,27 +34,29 @@ describe("开图计划：年份", () => {
   });
 });
 
-describe("开图计划：视角三级回退（快照 → 档内 meta.view → 不动）", () => {
+describe("开图计划：视角三级回退（快照 → 档内 meta.view → 图幅正中）", () => {
   it("快照 view 优先；degPerPx 缺省 0.06", () => {
     const p = planOpen(raw(), { view: { lon0: 100, lat0: 30 } }, dl0);
-    assert.deepEqual(p.view, { lon0: 100, lat0: 30, degPerPx: 0.06 });
+    assert.deepEqual(p.view, { lon0: 100, lat0: 30, degPerPx: 0.06, home: false });
     const q = planOpen(raw(), { view: { lon0: 100, lat0: 30, degPerPx: 0.02 } }, dl0);
     assert.equal(q.view!.degPerPx, 0.02);
   });
   it("快照 lon0 坏 → 落到档内 meta.view；degPerPx0 缺省＝null（保持当前缩放）", () => {
     const p = planOpen(raw({ view: { lon0: 108, lat0: 36 } }), { view: { lon0: NaN, lat0: 0 } }, dl0);
-    assert.deepEqual(p.view, { lon0: 108, lat0: 36, degPerPx: null });
+    assert.deepEqual(p.view, { lon0: 108, lat0: 36, degPerPx: null, home: true }, "没存过视角：装得下就居中");
     const q = planOpen(raw({ view: { lon0: 108, lat0: 36, degPerPx0: 0.05 } }), null, dl0);
     assert.equal(q.view!.degPerPx, 0.05);
   });
-  it("两级都缺/都坏 → null（不动相机）", () => {
-    assert.equal(planOpen(raw(), null, dl0).view, null);
-    assert.equal(planOpen(raw({ view: { lon0: NaN, lat0: 1 } }), null, dl0).view, null);
+  it("两级都缺/都坏 → 图幅正中，缩放保持当前", () => {
+    const bbox = { lonMin: 150, lonMax: 170, latMin: -10, latMax: 30 }, mid = { lon0: 160, lat0: 10, degPerPx: null, home: true };
+    assert.deepEqual(planOpen(raw({ bbox }), null, dl0).view, mid);
+    assert.deepEqual(planOpen(raw({ bbox, view: { lon0: NaN, lat0: 1 } }), { year: 3050 }, dl0).view, mid);
   });
   it("深链 #lon/#lat/#z 抢开局 → 快照与档内一律不动", () => {
-    const p = planOpen(raw({ view: { lon0: 108, lat0: 36 } }),
-      { view: { lon0: 100, lat0: 30 } }, { urlYear: false, urlView: true });
-    assert.equal(p.view, null);
+    const bbox = { lonMin: 90, lonMax: 130, latMin: 20, latMax: 50 };
+    const v = (o: object) => planOpen(raw({ bbox, view: { lon0: 108, lat0: 36 } }), { view: { lon0: 100, lat0: 30 } }, { urlYear: false, urlView: true, ...o }).view;
+    assert.deepEqual(v({ lon: 95, lat: 0 }), { lon0: 95, lat0: 0, degPerPx: null, home: false }, "照链接给的停；0 是合法纬度");
+    assert.deepEqual(v({ lon: 95 }), { lon0: 95, lat0: 35, degPerPx: null, home: false }, "没给的那一半取图幅正中");
   });
   it("超界/病值经 clampView 钳制（与相机同一把尺；lat0=NaN 也不放行）", () => {
     const p = planOpen(raw(), { view: { lon0: 725, lat0: 99 } }, dl0);

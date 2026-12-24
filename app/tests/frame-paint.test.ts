@@ -189,7 +189,7 @@ describe("出图的等高距与屏上是同一档", () => {
   });
 
   it("「整幅」出图之后视角原样放回：检查器滑开让图幅偏在一边时也不归中", async () => {
-    host.setView({ lon0: 0.05, lat0: 0.03, degPerPx: 0.0011 }, true);
+    host.setView({ lon0: 0.05, lat0: 0.03, degPerPx: 0.0011 }, "hold");
     const v = { ...ctx.view };
     assert.equal(v.lon0, 0.05, "前提：停在图幅取景不会停的位置上");
     await exportPng(true, 1);

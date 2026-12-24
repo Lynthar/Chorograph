@@ -89,7 +89,7 @@ export function bootPointer(world: object, view: Partial<ViewState> = {}): Point
   host.rebuildIfNeeded();
   Object.assign(ctx.view, { lon0: (bb.lonMin + bb.lonMax) / 2, lat0: (bb.latMin + bb.latMax) / 2, degPerPx: 0.0002 }, view);
   host.resize();
-  const ptr = wireInteractions(ctx, host, { hideHome: noop } as unknown as LibraryIO, { resetView: noop, fieldDraft });
+  const ptr = wireInteractions(ctx, host, { hideHome: noop } as unknown as LibraryIO, { resetView: host.resetView, fieldDraft });
   let held = 0;
   const ev = (x: number, y: number, o: object): object => ({ offsetX: x, offsetY: y, clientX: x, clientY: y, button: 0, buttons: held, pointerId: 1,
     altKey: false, shiftKey: false, ctrlKey: false, metaKey: false, preventDefault: noop, ...o });
