@@ -2,17 +2,18 @@
    点击＝选中（检查器出卡）并飞到当前时刻位置。「＋ 新增部队」＝先入列表（未入场，track 空），
    在检查器改名设属性，再按住列表项拖到地图放置（HTML5 DnD→画布 drop 落首航点）；画布点击恒为选择。
    战略图（2026-07-31 起可摆基础部队）走同一套流程，只是时刻粒度为年/月、属性只到基础五项。
-   图上的超速红线与检查器卡的行程账只给选中的那支（orchestrate 的编排 effect 随改随算）；「核对行军」点了才把全图逐支算一遍
+   图上的超速红线、强行军黄线与检查器卡的行程账只给选中的那支（orchestrate 的编排 effect 随改随算）；「核对行军」点了才把全图逐支算一遍
    （shell/marchcheck），问题列在部队列表上方，有问题的部队副行挂 ⚠。两样都只在战术图。
    战术图另有「线」一节：防线、轨迹、补给线与开火线是独立的线（world.ops），在这里直接画；战略图的作战线挂在战役事件点上、在事件点表单里画。 */
 import { calOf, fmtWhenRange } from "../core/calendar.ts";
 import { OP_KIND } from "../core/constants.ts";
-import { fmtStrength, unitKind, unitMoraleAt, unitPos, unitSpeedAt, unitStrengthAt, unitFactionAt } from "../core/units.ts";
+import { fmtStrength, marchStamped, unitKind, unitMoraleAt, unitPos, unitSpeedAt, unitStrengthAt, unitFactionAt } from "../core/units.ts";
 import { addUnitUnplaced } from "../app/editops.ts";
 import { editVerSig, flyReqSig, isTacSig, marchCheckSig, marchReqSig, modeSig, mutateWorld, opDrawSig, opSelSig, selSig, selectOp, setMode, showToast, startOpDraw, worldSig, yearSig } from "../app/state.ts";
 import { activeAt } from "../core/time.ts";
 import { inkOn } from "../core/util.ts";
-import type { MarchIssue } from "../core/march.ts";
+import { RIVER_FREE, type MarchIssue } from "../core/march.ts";
+import { FORCED_BAR, hasFault, issueCount } from "./marchread.ts";
 import type { Op, Unit } from "../core/types.ts";
 
 /** 战术图的线：画线按钮 + 已有的线（点一下选中，编辑在地图上的悬浮框） */
@@ -70,18 +71,18 @@ function MarchCheckBox({ issues, byId }: { issues: MarchIssue[]; byId: Map<strin
     <>
       <div class="seg">
         <button type="button" class="tbtn" disabled={!!chk && chk.run} onClick={() => { marchReqSig.value = true; }}
-          title="把全图每支部队的每段行程算一遍账：超速、两个航点同一时刻、走不通、图上直线穿过走不了的地形。按当前时刻的道路与地形算，拨时间不重算">
+          title={`把全图每支部队的每段行程算一遍账：超速、${marchStamped(worldSig.value!.meta) ? "强行军、" : ""}两个航点同一时刻、走不通、图上直线穿过走不了的地形。按当前时刻的道路与地形算，拨时间不重算`}>
           🧾 {chk && chk.run ? `核对中 ${chk.done} / ${chk.total}` : stale ? "重新核对" : "核对行军"}</button>
       </div>
       {chk && !chk.run && <>
         {stale && <div class="hint">图改过了，下面的结果可能已过期</div>}
         {failed.length > 0 && <div class="err">有 {failed.length} 支没算出来：{failed.map(id => { const u = byId.get(id); return u ? unitName(u) : id; }).join("、")}</div>}
         {!issues.length && (chk.legs > 0
-          ? <div class="hint">{n} 支部队、{chk.legs} 段行程都对得上</div>
+          ? <div class="hint">{n} 支部队、{chk.legs} 段行程都对得上（{RIVER_FREE}）</div>
           : !failed.length && <div class="hint">没有行程可核对：还没有哪支部队有两个以上航点</div>)}
         {issues.length > 0 && (
           <details class="fgroup" open>
-            <summary>{issues.length} 段行程有问题<span class="cnt" title={`核对了 ${n} 支部队、${chk.legs} 段行程`}>{n}支 {chk.legs}段</span></summary>
+            <summary>{issueCount(issues)}<span class="cnt" title={`核对了 ${n} 支部队、${chk.legs} 段行程`}>{n}支 {chk.legs}段</span></summary>
             <div class="rows mc-list">
               {issues.map(q => {
                 const u = byId.get(q.uid)!;
@@ -89,7 +90,7 @@ function MarchCheckBox({ issues, byId }: { issues: MarchIssue[]; byId: Map<strin
                   <button key={q.uid + ":" + q.i} type="button" class="unit tr" title="选中这支部队，时间拨到这段行程的起点"
                     onClick={() => { yearSig.value = q.t0; goUnit(u, q.t0); }}>
                     <span class="un"><b>{unitName(u)}</b><span>{fmtWhenRange(cal, true, q.t0, q.t1)}</span>
-                      {q.faults.map(x => <span key={x.kind} class="bad">{x.text}</span>)}</span>
+                      {q.faults.map(x => x.kind === "forced" ? <span key={x.kind} style={FORCED_BAR}>{x.text}</span> : <span key={x.kind} class="bad">{x.text}</span>)}</span>
                   </button>
                 );
               })}
@@ -111,7 +112,7 @@ export function UnitsPane() {
   const byId = new Map(units.map(u => [u.id, u]));
   const issues = chk && !chk.run ? chk.issues.filter(q => byId.has(q.uid)) : [];
   const badLegs = new Map<string, number>();
-  for (const q of issues) badLegs.set(q.uid, (badLegs.get(q.uid) || 0) + 1);
+  for (const q of issues) if (hasFault(q)) badLegs.set(q.uid, (badLegs.get(q.uid) || 0) + 1);
   return (
     <>
       <div class="sec">部队<span class="cnt">{units.length}</span>

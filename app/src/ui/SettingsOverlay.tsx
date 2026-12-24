@@ -8,7 +8,7 @@
      物理在创建那一刻可见、可谈、然后定死，与「地势定形」同一个可读性哲学）。
    卡片以 token 为 key 整体重挂=每次打开重灌表单。 */
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { appForm, applyForm, carriedMeta, createForm, gen2Offered, newTerrain, newWorld, riverCount, sizeMeta, sizeReadout, snapBox, v2Style, type CreateCtx, type Form, type FormKey } from "../app/settingsform.ts";
+import { appForm, applyForm, carriedMeta, createForm, gen2Offered, newTerrain, newWorld, riverCount, sizeMeta, sizeReadout, snapBox, switchMarch, v2Style, type CreateCtx, type Form, type FormKey } from "../app/settingsform.ts";
 import { WORLD_KM_PER_DEG, WORLD_RADIUS_KM } from "../core/world.ts";
 import { lonRefLock, TAC_DIA_KM, tacDiaClamp, TPL_DIA_MAX_KM } from "../core/tactical.ts";
 import { TPL_NAME, TPL_ORDER, tplOf } from "../core/battlefield.ts";
@@ -20,10 +20,12 @@ import type { MarkShape, Meta } from "../core/types.ts";
 import { CLIMATE, CLIMATE_ORDER, MARK_PX, MARK_SHAPES, PERIOD_NAME } from "../core/constants.ts";
 import { SNOW_M, exagFor, exagSetOf } from "../render/material.ts";
 import { errText } from "../core/util.ts";
+import { marchStamped } from "../core/units.ts";
+import { shiftText } from "./marchread.ts";
 import { gridGeom, gridStepDeg } from "../core/grid.ts";
 import { frameLonRef, kmPerDeg, flatKmPerDeg, lonRefOf } from "../core/geo.ts";
 import { fmtBrushKm } from "../core/brush.ts";
-import { calOverlaySig, calSavedSig, calTemplatesSig, closeSettings, edgeSeaSig, isTacSig, libActionsSig, prefsOpenSig, rendererSig, setUiPrefs, settingsSig, showToast, uiPrefsSig, worldSig, readOnlySig, type SettingsMode } from "../app/state.ts";
+import { calOverlaySig, calSavedSig, calTemplatesSig, closeSettings, edgeSeaSig, isTacSig, libActionsSig, marchMoveReqSig, marchMoveSig, prefsOpenSig, rendererSig, setUiPrefs, settingsSig, showToast, uiPrefsSig, worldSig, readOnlySig, type SettingsMode } from "../app/state.ts";
 import { pickCalendarCfg } from "../data/calstore.ts";
 import { fmtBytes, requestPersist, storageState, type StorageState } from "../data/persist.ts";
 import { scrimProps, useModalFocus } from "./modal.ts";
@@ -97,6 +99,28 @@ function ErodeRow({ cur }: { cur: ErodeMode }) {
     <div class="setrow" role="group" aria-labelledby="sw_erode_lab"><label id="sw_erode_lab">侵蚀计算</label>
       {(Object.keys(ERODE_MODES) as ErodeMode[]).map(k => <label key={k}><input type="radio" name="sw_erode" value={k} defaultChecked={cur === k} /> {ERODE_MODES[k].名}</label>)}
       <span class="sub" title="自动＝每次涂改后整图重算，松笔后算完落地换成刻出沟谷的真形；手动＝笔落即最终，涂改叠在侵蚀过的地形上，在地形工具里点「侵蚀」才把它们收进底图重算；关闭＝不侵蚀，没有细分与沟谷（导入的高程或纯手工雕刻用）。从自动改成手动，已有的地形不变">手动＝笔落即最终，点「侵蚀」才重算；随时可改</span>
+    </div>
+  );
+}
+
+/** 行军耗时口径（没盖章的旧战术图才出）：立即执行，不走「应用」。换之前先由外壳逐支按两种口径各算一遍（marchMoveSig），报会有几段变色；关掉面板＝取消 */
+function MarchRow() {
+  const mv = marchMoveSig.value, drop = () => { marchMoveSig.value = null; };
+  useEffect(() => drop, []);
+  return (
+    <div class="setrow" role="group" aria-labelledby="sw_march_lab"><label id="sw_march_lab">行军耗时口径</label>
+      {!mv ? <>
+        <button key="ask" type="button" class="tbtn" title="先把全图的行程按两种口径各算一遍，报会有几段变色，再由你定换不换" onClick={() => { marchMoveReqSig.value = true; }}>换成新口径…</button>
+        <span class="sub">现在只按里程算；新口径把地形与官道算进耗时，多出强行军一档</span>
+      </> : mv.run ? <>
+        <progress aria-label="比对进度" value={mv.done} max={mv.total} />
+        <span class="sub">正在比对 {mv.done} / {mv.total} 支</span>
+        <button key="stop" type="button" class="tbtn" onClick={drop}>取消</button>
+      </> : <>
+        <button key="go" type="button" class="tbtn" onClick={switchMarch}>换成新口径</button>
+        <button key="no" type="button" class="tbtn" onClick={drop}>先不换</button>
+        <span class="sub" aria-live="polite">{shiftText(mv.shift)}{mv.failed.length ? `（有 ${mv.failed.length} 支没算出来，没数进去）` : ""}；换了可以撤销</span>
+      </>}
     </div>
   );
 }
@@ -474,6 +498,7 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
       {(create ? tacNew : m.mapKind === "tactical") && <PeriodRow modern={shown.period === "modern"} />}
 
       <h4>其它</h4>
+      {!create && m.mapKind === "tactical" && !marchStamped(m) && <MarchRow />}
       <div class="setrow"><label for="sw_vault">Obsidian 库名</label><input type="text" id="sw_vault" class="wide" defaultValue={shown.vault} /><span class="sub">双链直开用</span></div>
       </>}
       {!create && (

@@ -34,7 +34,11 @@ function needVsDays(need: number, days: number, hpd: number): string {
 /** 核对行军报「都对得上」时要带的前提：河是折线、不在地形格里，过河不加时间也不报 */
 export const RIVER_FREE = "河不算障碍，过河不另加时间";
 
-const VIA_NAME: Record<RouteVia, string> = { line: "", road: "沿路 ", detour: "绕行 ", none: "" };
+/** 两个航点同一时刻：账算不出来，只说这一句 */
+export const SAME_T = "两个航点在同一时刻，中间没有时间走";
+
+/** 新口径取的是哪条路线：直线与走不通的不写 */
+export const VIA_NAME: Record<RouteVia, string> = { line: "", road: "沿路 ", detour: "绕行 ", none: "" };
 /** 新口径里程的写法：不走直线的写明沿路还是绕行，折合里程与里程看得出差别才写 */
 export function fmtMarchKm(L: Pick<MarchLeg, "via" | "km" | "eff">): string {
   const km = fmtBrushKm(L.km), eff = fmtBrushKm(L.eff);
@@ -65,7 +69,7 @@ export function straightBlockedKm(meta: Meta | undefined, grid: Grid, a: Pick<Tr
 }
 
 function legFaults(meta: Meta | undefined, grid: Grid, arm: Arm, L: Leg, hpd: number): MarchFault[] {
-  if (L.days === 0) return [{ kind: "same", text: "两个航点在同一时刻，中间没有时间走" }];
+  if (L.days === 0) return [{ kind: "same", text: SAME_T }];
   const out: MarchFault[] = [], km = fmtBrushKm(L.km);
   if (!L.ok && L.days > 0) out.push({ kind: "slow", text: `超速：${km} ${needVsDays(L.need, L.days, hpd)}` });
   if (arm === "air" || (L.a.lon === L.b.lon && L.a.lat === L.b.lat)) return out;   // 飞行不看地形，原地不动没有路可走
@@ -86,7 +90,7 @@ function crossFault(meta: Meta | undefined, grid: Grid, arm: Arm, L: Leg, how: s
 
 /** 新口径的一段：多一种强行军；陆行涉水比绕开省时间的，账就按直穿算 */
 function marchFaults(meta: Meta | undefined, grid: Grid, arm: Arm, L: MarchLeg, hpd: number): MarchFault[] {
-  if (L.days === 0) return [{ kind: "same", text: "两个航点在同一时刻，中间没有时间走" }];
+  if (L.days === 0) return [{ kind: "same", text: SAME_T }];
   const out: MarchFault[] = [], text = L.days > 0 ? paceText(L, arm, hpd) : "";
   if (text) out.push({ kind: L.pace === "forced" ? "forced" : "slow", text });
   if (arm === "air" || L.km === 0) return out;

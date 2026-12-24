@@ -2,10 +2,11 @@
    控件的值就是这里的字符串；组件怎么渲染不在这里测。 */
 import { beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { appForm, applyForm, carriedMeta, createForm, newTerrain, newWorld, sizeMeta, sizeReadout, snapBox, type CreateCtx, type Form } from "../src/app/settingsform.ts";
+import { appForm, applyForm, carriedMeta, createForm, newTerrain, newWorld, sizeMeta, sizeReadout, snapBox, switchMarch, type CreateCtx, type Form } from "../src/app/settingsform.ts";
 import { blankWorld, normalizeWorld } from "../src/core/world.ts";
 import { blankTacticalWorld } from "../src/core/tactical.ts";
 import { gridVerSig, readOnlySig, selSig, setWorldState, toastSig, undoWorld, worldSig } from "../src/app/state.ts";
+import { MARCH_STAMP } from "../src/core/units.ts";
 import { validateWorld } from "../src/core/validate.ts";
 import type { Meta, TerrainSnap, World } from "../src/core/types.ts";
 
@@ -48,6 +49,28 @@ describe("打开设置什么都不改就点「应用」", () => {
     apply();
     assert.deepStrictEqual(now(), before);
     assert.strictEqual(gridVerSig.peek(), ver);
+  });
+});
+
+describe("旧战术图换行军耗时口径", () => {
+  const bare = (): World => { const w = template(); delete w.meta.marchVer; return w; };
+  it("立即执行、一步可撤销：只盖章，别的一个字不动，不重建地形；「应用」不会把章抹掉", () => {
+    open(bare());
+    const before = structuredClone(now()), ver = gridVerSig.peek();
+    switchMarch();
+    assert.match(toastSig.peek()!.text, /新口径/);
+    assert.deepStrictEqual(now(), { ...before, meta: { ...before.meta, marchVer: MARCH_STAMP } });
+    apply({ 名称: "改名" });
+    assert.strictEqual(now().meta.marchVer, MARCH_STAMP);
+    undoWorld(); undoWorld();
+    assert.ok(!("marchVer" in now().meta));
+    assert.strictEqual(gridVerSig.peek(), ver);
+  });
+  it("只读分享的图：不写，也不说换好了", () => {
+    open(bare()); readOnlySig.value = true;
+    switchMarch();
+    assert.ok(!("marchVer" in now().meta));
+    assert.doesNotMatch(toastSig.peek()!.text, /新口径/);
   });
 });
 

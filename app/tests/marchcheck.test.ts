@@ -1,14 +1,15 @@
-/* 核对行军编排（shell/marchcheck）：点了才算、逐支发单、进度、某一支失败不卡死、图改过后版本对不上、换图清空并作废在飞的那一趟。
-   fake routeClient 直调核心纯函数，发单的先后与落地的时机由用例掌握。 */
+/* 全图行程账编排（shell/marchcheck）：核对行军与换口径之前的比对——点了才算、逐支发单、进度、某一支失败不卡死、
+   图改过后核对的版本对不上、比对作废，换图清空并作废在飞的那一趟。fake routeClient 直调核心纯函数，发单的先后与落地的时机由用例掌握。 */
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { effect } from "@preact/signals-core";
 import { wireMarchCheck } from "../src/shell/marchcheck.ts";
 import { landWorld } from "../src/shell/orchestrate.ts";
 import { buildGridCells } from "../src/core/grid.ts";
-import { unitLegs, type Leg } from "../src/core/units.ts";
+import { MARCH_STAMP, marchLegs, unitLegs, type Leg } from "../src/core/units.ts";
+import { switchMarch } from "../src/app/settingsform.ts";
 import { normalizeWorld } from "../src/core/world.ts";
-import { editVerSig, marchCheckSig, marchReqSig, mutateWorld, undoWorld, worldSig, yearSig } from "../src/app/state.ts";
+import { editVerSig, marchCheckSig, marchMoveReqSig, marchMoveSig, marchReqSig, mutateWorld, undoWorld, worldSig, yearSig } from "../src/app/state.ts";
 import type { ShellCtx } from "../src/shell/ctx.ts";
 import type { Unit, World } from "../src/core/types.ts";
 
@@ -18,17 +19,17 @@ const finished = (): boolean => marchCheckSig.peek()?.run === false;
 interface Seen { sent: string[]; flying: number; most: number; fail: Set<string>; hang: Set<string>; wait: Promise<void> | null }
 function mkCtx(): { ctx: ShellCtx; seen: Seen } {
   const seen: Seen = { sent: [], flying: 0, most: 0, fail: new Set(), hang: new Set(), wait: null };
-  const ctx = { meta: {}, grid: null, mapId: null, builtFor: null, routeClient: {
-    legs: async (u: Unit): Promise<Leg[] | null> => {
-      seen.sent.push(u.id); seen.most = Math.max(seen.most, ++seen.flying);
-      if (seen.hang.has(u.id)) await new Promise(() => {});
-      if (seen.wait) await seen.wait;
-      await new Promise(r => setTimeout(r, 1));
-      seen.flying--;
-      if (seen.fail.has(u.id)) throw new Error("dead");
-      return unitLegs(ctx.meta, ctx.grid!, undefined, u);
-    }
-  } } as unknown as ShellCtx;
+  /** 发单记部队 id，按新口径算的那种后面带「新」 */
+  const ask = (tag: string, count: typeof unitLegs) => async (u: Unit): Promise<Leg[] | null> => {
+    seen.sent.push(u.id + tag); seen.most = Math.max(seen.most, ++seen.flying);
+    if (seen.hang.has(u.id)) await new Promise(() => {});
+    if (seen.wait) await seen.wait;
+    await new Promise(r => setTimeout(r, 1));
+    seen.flying--;
+    if (seen.fail.has(u.id)) throw new Error("dead");
+    return count(ctx.meta, ctx.grid!, undefined, u);
+  };
+  const ctx = { meta: {}, grid: null, mapId: null, builtFor: null, routeClient: { legs: ask("", unitLegs), march: ask("·新", marchLegs) } } as unknown as ShellCtx;
   return { ctx, seen };
 }
 /** 平原小战术图：hop＝航点（时刻, 经度），同一纬度上东西走 */
@@ -128,5 +129,73 @@ describe("核对行军编排", () => {
     await until(finished);
     assert.deepEqual([marchCheckSig.peek()!.total, marchCheckSig.peek()!.issues], [0, []]);
     assert.ok(worldSig.peek());
+  });
+});
+
+describe("盖了章的图：核对按新口径，条目带强行军", () => {
+  it("只发新口径的单", async () => {
+    const { ctx, seen } = mkCtx(), off = wireMarchCheck(ctx);
+    try {
+      landWorld(ctx, W([{ ...U("甲", [0, 100.02], [0.45, 100.18]), speed: 16 }], { marchVer: MARCH_STAMP, kmPerDeg: 120 }), "m", 0); ctx.grid = buildGridCells(ctx.meta, [], 0);
+      marchReqSig.value = true;
+      await until(finished);
+      assert.deepEqual([seen.sent, marchCheckSig.peek()!.issues.map(q => q.faults.map(f => f.kind))], [["甲·新"], [["forced"]]]);
+    } finally { off(); }
+  });
+});
+
+describe("旧图换口径之前的比对", () => {
+  let ctx: ShellCtx, seen: Seen, unwire: () => void;
+  const open = (w: World): void => { landWorld(ctx, w, "m", 0); ctx.grid = buildGridCells(ctx.meta, [], 0); };
+  const done = (): boolean => marchMoveSig.peek()?.run === false;
+  /* 约 19 km 的一段（格心折线再长一点）、日行程 18 km：旧账按整日算、超速；给足 11 时，新账强行军 */
+  const LONG = (id: string, days: number): object => ({ ...U(id, [0, 100.01], [days, 100.181]), speed: 18 });
+  beforeEach(() => { ({ ctx, seen } = mkCtx()); unwire = wireMarchCheck(ctx); });
+  afterEach(() => unwire());
+
+  it("逐支按两种口径各算一遍，报会有几段变状态；不写世界、不动核对结果", async () => {
+    open(W([LONG("甲", 0.45), U("只有一点", [0, 100.05]), LONG("乙", 5), LONG("丙", 0.01), LONG("丁", 0.45)]));
+    const w = worldSig.peek(), steps: string[] = [], off = effect(() => { const c = marchMoveSig.value; if (c) steps.push(`${c.run ? "算" : "完"} ${c.done}/${c.total}`); });
+    marchMoveReqSig.value = true;
+    await until(done);
+    off();
+    assert.deepEqual(steps, ["算 0/4", "算 1/4", "算 2/4", "算 3/4", "完 4/4"]);
+    assert.deepEqual([seen.sent, seen.most], [["甲", "甲·新", "乙", "乙·新", "丙", "丙·新", "丁", "丁·新"], 1]);
+    assert.deepEqual([marchMoveSig.peek()!.shift, marchMoveSig.peek()!.failed], [{ toOk: 0, toForced: 2, toOver: 0 }, []]);
+    assert.deepEqual([worldSig.peek() === w, marchCheckSig.peek()], [true, null]);
+  });
+  it("算到一半取消：不再发单、不出结果，马上能再来一遍", async () => {
+    open(W([LONG("甲", 0.45), LONG("乙", 0.45)]));
+    seen.hang.add("甲");                                     // 这一单永远不落地
+    marchMoveReqSig.value = true;
+    await until(() => seen.sent.length === 1);
+    marchMoveSig.value = null;
+    await new Promise(r => setTimeout(r, 20));
+    assert.deepEqual([seen.sent, marchMoveSig.peek()], [["甲"], null]);
+    seen.hang.clear(); seen.sent.length = 0;
+    marchMoveReqSig.value = true;
+    await until(done);
+    assert.deepEqual([seen.sent.length, marchMoveSig.peek()!.shift.toForced], [4, 2]);
+  });
+  it("图一改就作废，换过口径也算；换图清空", async () => {
+    open(W([LONG("甲", 0.45)]));
+    const ask = async (): Promise<void> => { marchMoveReqSig.value = true; await until(done); };
+    await ask();
+    mutateWorld(w => { w.units[0].speed = 20; });
+    assert.equal(marchMoveSig.peek(), null, "改过图：旧数不能再照着换");
+    await ask();
+    switchMarch();
+    assert.deepEqual([marchMoveSig.peek(), worldSig.peek()!.meta.marchVer], [null, MARCH_STAMP]);
+    undoWorld();
+    await ask();
+    open(W([LONG("乙", 0.45)]));
+    assert.equal(marchMoveSig.peek(), null);
+  });
+  it("某一支没算出来：记下来，其余照数", async () => {
+    open(W([LONG("坏", 0.45), LONG("甲", 0.45)]));
+    seen.fail.add("坏");
+    const warn0 = console.warn; console.warn = () => {};
+    try { marchMoveReqSig.value = true; await until(done); } finally { console.warn = warn0; }
+    assert.deepEqual([marchMoveSig.peek()!.failed, marchMoveSig.peek()!.shift.toForced], [["坏"], 1]);
   });
 });

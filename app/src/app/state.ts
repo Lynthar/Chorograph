@@ -19,7 +19,7 @@ import type { GeoMapping, GeoNewMap, GeoScan } from "../core/geojson.ts";
 import type { DemEstimate, DemFileInfo, DemImportReq, DemKind, DemProgress } from "../core/demimport.ts";
 import type { ComputedRoute, RoutePoint } from "../core/route.ts";
 import type { Leg } from "../core/units.ts";
-import type { MarchIssue } from "../core/march.ts";
+import type { MarchIssue, MarchShift } from "../core/march.ts";
 import { upliftOn, type RuleField } from "../core/elev.ts";
 import type { SpotTable } from "../core/spots.ts";
 import type { ErodeMode } from "../core/erode.ts";
@@ -89,6 +89,12 @@ export interface MarchCheck { run: boolean; done: number; total: number; legs: n
 export const marchCheckSig = signal<MarchCheck | null>(null);
 /** 核对行军请求桥（「军」面板→外壳）：置真即开始，外壳 effect 消费 */
 export const marchReqSig = signal(false);
+/** 旧图换行军耗时口径之前的比对（设置里点了才算，shell/marchcheck 逐支按两种口径各算一遍）：shift＝会有几段变状态，failed＝没算出来的部队 id。
+    置 null＝取消或收起；图一改就作废 */
+export interface MarchMove { run: boolean; done: number; total: number; failed: string[]; shift: MarchShift }
+export const marchMoveSig = signal<MarchMove | null>(null);
+/** 比对的请求桥（设置→外壳），同 marchReqSig */
+export const marchMoveReqSig = signal(false);
 /* —— 视域（视线掩膜；shell/viewshed 独写）：部队 / 地点各一张表，id → 各圈掩膜；无掩膜＝画整圆 —— */
 export const visMaskSig = signal<VisMasks>(noMasks());
 /** 飞行目标被谁看见（shell/viewshed 独写）：部队 id → 他派各观察圈的点对点视线结果 */
@@ -633,7 +639,7 @@ export function setWorldState(w: World, id: string | null = null): void {
     dropWorldRefs();
     hist.clear();
     syncHistFlags();
-    hoverSig.value = null; marchCheckSig.value = null;
+    hoverSig.value = null; marchCheckSig.value = null; marchMoveSig.value = null;
     spotTableSig.value = null;
     ruleFieldSig.value = null; ruleLanded = null;   // 新图的规则场还没落定：上一张图的场不留给新图的规则消费者
     worldSig.value = w;

@@ -3,7 +3,7 @@
    projectSeq 保证跨 ±180° 走短边。 */
 import { projectSeq, type Camera } from "../core/projection.ts";
 import { distKm } from "../core/geo.ts";
-import { fmtKm } from "../core/util.ts";
+import { fmtBrushKm } from "../core/brush.ts";
 import type { ComputedRoute, RoutePoint } from "../core/route.ts";
 import type { Meta } from "../core/types.ts";
 
@@ -23,7 +23,7 @@ export function drawAnalysis(ctx: CanvasRenderingContext2D, cam: Camera, meta: M
         const km = distKm(meta, pts[i - 1].lon, pts[i - 1].lat, pts[i].lon, pts[i].lat);
         const mx = (sp[i - 1][0] + sp[i][0]) / 2, my = (sp[i - 1][1] + sp[i][1]) / 2;
         ctx.font = "11.5px KaiTi,楷体,serif"; ctx.lineWidth = 3; ctx.strokeStyle = "rgba(255,255,255,.88)";
-        ctx.strokeText(fmtKm(km), mx + 4, my - 4); ctx.fillStyle = "#8a2b20"; ctx.fillText(fmtKm(km), mx + 4, my - 4);
+        ctx.strokeText(fmtBrushKm(km), mx + 4, my - 4); ctx.fillStyle = "#8a2b20"; ctx.fillText(fmtBrushKm(km), mx + 4, my - 4);
       }
     }
     sp.forEach((q, i) => {

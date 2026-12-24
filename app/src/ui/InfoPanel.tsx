@@ -7,10 +7,9 @@ import { ARM_NAME, ARR_L, ARR_W, CERTAINTY, DECOR, EDGE_STYLE, EVENT_TYPES, NODE
 import { TAC_DIA_KM, TAC_DIA_TIP } from "../core/tactical.ts";
 import { edgeLenKm, polylineKm } from "../core/geometry.ts";
 import { calOf, fmtT, fmtWhen, fmtWhenForm } from "../core/calendar.ts";
-import { arrowMul, fmtStrength, isModern, arcDegOf, nodeEyeM, nodeVisionKm, rangeDirect, unitAltAt, unitArm, unitEyeM, type TrackKey, unitFacingAt, unitFireDirect, unitFireKm, unitFootKm, unitInheritedAt, unitKind, unitMoraleAt, unitPos, radarKmOf, radarMOf, radarTgtMOf, unitSpeedAt, unitStateAt, unitStrengthAt, unitOrg, unitFactionAt, unitOrgAt, unitFireKmAt, unitVisionKmAt, unitRadarKmAt, unitFootKmAt, unitInheritedText } from "../core/units.ts";
+import { arrowMul, fmtStrength, isModern, arcDegOf, nodeEyeM, nodeVisionKm, rangeDirect, unitAltAt, unitArm, unitEyeM, type TrackKey, unitFacingAt, unitFireDirect, unitFireKm, unitFootKm, unitInheritedAt, unitKind, unitMoraleAt, unitPos, radarKmOf, radarMOf, radarTgtMOf, unitSpeedAt, unitStateAt, unitStrengthAt, unitOrg, unitFactionAt, unitOrgAt, unitFireKmAt, unitVisionKmAt, unitRadarKmAt, unitFootKmAt, unitInheritedText, marchStamped } from "../core/units.ts";
 import { activeAt, fmtPeriod, ownerAt, paintLayersAt } from "../core/time.ts";
 import { fmtKm, inkOn, tget } from "../core/util.ts";
-import { fmtDur } from "../core/march.ts";
 import type { Decor, Edge, Faction, TrackPt, Unit, World, WorldNode } from "../core/types.ts";
 import { detectedBy, type VisMask } from "../core/viewshed.ts";
 import type { SightRes } from "../worker/routeProto.ts";
@@ -25,6 +24,7 @@ import { UnitForm } from "./UnitForm.tsx";
 import { FactionOptions, Fold } from "./FormParts.tsx";
 import { useLiveForm } from "./liveform.ts";
 import { inheritPh, trackNumIssue, unitNowLine } from "./unitnow.ts";
+import { FORCED_BAR, dayNote, isForced, legText, marchKmh } from "./marchread.ts";
 
 /** 卡片标题行：✕＝清选中（检查器随之收起） */
 function CardHead({ title }: { title: string }) {
@@ -302,7 +302,7 @@ function TrackList({ u, editable }: { u: Unit; editable: boolean }) {
   const cal = calOf((world.meta || {}).calendar);
   const legs = unitLegsSig.value.get(u.id) || [];
   const track = u.track || [];
-  const air = unitArm(u) === "air";
+  const arm = unitArm(u), air = arm === "air", hourly = tac && arm === "land" && marchStamped(world.meta);   // 折成时速只对新口径的陆行成立
   const [open, setOpen] = useState<ReadonlySet<number>>(new Set());   // 展开着「更多」的航点，按时刻记（删掉前面的航点不串行）
   const toggle = (t: number): void => { const n = new Set(open); if (!n.delete(t)) n.add(t); setOpen(n); };
   const facName = (id: string): string => { const f = world.factions.find(x => x.id === id); return f ? f.名称 || f.id : id; };
@@ -371,6 +371,7 @@ function TrackList({ u, editable }: { u: Unit; editable: boolean }) {
         <input class="fld" type="number" min={0} step="any" id={`tk${i}_${key}`} aria-label={`航点 ${i + 1} · ${名} ${unit}`} style={cell("6.8em")}
           title={`${名}（${unit}）：自该航点起生效；留空＝沿用 ${cur ?? "—"}${none ? `，填 0＝${none}` : ""}`}
           placeholder={inheritPh(cur)} defaultValue={v != null ? String(v) : ""} />
+        {key === "speed" && hourly && track[i].speed! > 0 && <span title={dayNote(cal.hpd)}> {marchKmh(track[i].speed!, cal.hpd)}</span>}
       </span>
     );
   };
@@ -404,7 +405,7 @@ function TrackList({ u, editable }: { u: Unit; editable: boolean }) {
                 return sd ? <> <span class="tg" style={{ ...chip(sd.color), padding: "1px 6px" }}>{sd.名}</span></> : null; })()}
               {q.facing != null ? <> · 朝向 {+(+q.facing).toFixed(0)}°</> : null}
             </>}
-            {L && <span class="sub" style={L.ok ? undefined : { color: "var(--q-zhu)" }}> {Math.round(L.km)}km{L.route ? "" : "（直线）"}/{fmtDur(L.days, cal.hpd)}·需{fmtDur(L.need, cal.hpd)}{L.ok ? "" : " ⚠"}</span>}
+            {L && <>{" "}<span class="sub" style={isForced(L) ? FORCED_BAR : L.ok ? undefined : { color: "var(--q-zhu)" }}>{legText(L, arm, cal.hpd)}</span></>}
             {editable && <button type="button" class="link" style={{ color: "var(--q-zhu)" }} title="删此航点" aria-label={`删除航点 ${i + 1}`} onClick={() => { mutateWorld(w => { deleteUnitWaypoint(w, u.id, i); }); }}> ✕</button>}
             {full && <div class="sub" style={{ paddingLeft: "2px", marginTop: "2px" }}>
               <span style={GRP}>时刻{" "}
@@ -457,7 +458,7 @@ function UnitCard({ u, world }: { u: Unit; world: World }) {
   const fid = unitFactionAt(u, T), f = fid ? world.factions.find(x => x.id === fid) : null;
   const p = unitPos(u, T);
   const legs = unitLegsSig.value.get(u.id) || [];
-  const bad = legs.filter(L => !L.ok);
+  const bad = legs.filter(L => !L.ok), forced = legs.filter(isForced).length;
   const strength = fmtStrength(unitStrengthAt(u, T));
   const morale = unitMoraleAt(u, T);
   if (editingNow()) {
@@ -501,6 +502,7 @@ function UnitCard({ u, world }: { u: Unit; world: World }) {
           : null; })()}
       </div>
       {bad.length > 0 && <div class="err">⚠ {bad.length} 段行程超出速度上限——拉长间隔天数、绕开险地或调整速度（超速段在图上标红）</div>}
+      {forced > 0 && <div class="hint" style={FORCED_BAR}>{forced} 段行程要强行军才赶得到（图上标黄）</div>}
       <TrackList key={u.id} u={u} editable={false} />
       {typeof u.note === "string" && u.note && <div class="sub" style={{ lineHeight: 1.7 }}>{u.note}</div>}
       {tac && <div class="hint">切到「军」工具（4）后，图上拖<b>右手柄</b>调火力圈、<b>左手柄</b>调视野圈（一次拖动＝一步撤销）。视野圈与雷达只填<b>视线可达</b>的格，火力圈直射按视线、曲射按<b>射角弹道</b>裁，圈线是名义半径；看得见不等于打得到，各圈按自己的半径判</div>}

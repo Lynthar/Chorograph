@@ -10,6 +10,7 @@ import { CLIMATE, MARK_PX, MARK_SHAPES } from "../core/constants.ts";
 import { erodeMode } from "../core/erode.ts";
 import { kmPerDeg, kmPerDegXY, lonRefOf } from "../core/geo.ts";
 import { gridStepDeg } from "../core/grid.ts";
+import { MARCH_STAMP } from "../core/units.ts";
 import { brushActualKm, brushRadiusCells, fmtBrushKm, BRUSH_NOTCHES } from "../core/brush.ts";
 import { scaleProfile } from "../core/scale.ts";
 import { tget } from "../core/util.ts";
@@ -153,6 +154,11 @@ export function applyForm(v: Form, was: Form): void {
   if (!done) return;   // 只读：闸里已经说过
   if (done.redrawn && selSig.peek()?.kind === "edge") selSig.value = null;   // 连线按下标选中，换河之后下标指向别的线
   showToast("已应用到当前世界" + done.note, { undo: true });
+}
+
+/** 旧图换行军耗时口径：立即执行，不等「应用」。只盖章，地形与航点一个字不动 */
+export function switchMarch(): void {
+  if (mutateWorld(w => { w.meta.marchVer = MARCH_STAMP; })) showToast("行军耗时已换成新口径，按折合里程算", { undo: true });
 }
 
 /** 「以此参数新建」带过去的那份：当前图的 meta 加上面板里改了还没应用的。不动当前图 */

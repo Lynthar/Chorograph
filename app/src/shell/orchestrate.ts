@@ -10,6 +10,7 @@ import { worldSig, yearSig, selSig, hoverSig, editVerSig, gridVerSig, isTacSig, 
   modeSig, armSig, routePtsSig, routeResSig, routeBusySig, routeStaleSig, cellsVerSig } from "../app/state.ts";
 import { pace } from "./pace.ts";
 import { singleFlight } from "./singleflight.ts";
+import { marchStamped, type Leg } from "../core/units.ts";
 import type { ComputedRoute } from "../core/route.ts";
 import type { Unit, World } from "../core/types.ts";
 import type { ShellCtx } from "./ctx.ts";
@@ -33,6 +34,9 @@ export function landWorld(ctx: ShellCtx, w: World, id: string | null, year: numb
   });
 }
 
+/** 一支部队的行程账。两种口径在发单这里挑（meta.marchVer），读端按每一段带不带 pace 分 */
+export const askLegs = (ctx: ShellCtx, u: Unit): Promise<Leg[] | null> => marchStamped(ctx.meta) ? ctx.routeClient.march(u) : ctx.routeClient.legs(u);
+
 /** 接线编排 effect；返回解除函数（生产不解除，供测试隔离用例） */
 export function wireOrchestration(ctx: ShellCtx, host: Pick<Host, "rebuildIfNeeded">): () => void {
   /* 腿账下 Worker（2026-08 审查批）：unitLegs 原先在这个 effect 里**同步**跑 A*——尺度定形放开
@@ -46,7 +50,7 @@ export function wireOrchestration(ctx: ShellCtx, host: Pick<Host, "rebuildIfNeed
   let legsSeq = 0;
   const legsFlight = singleFlight((u: Unit) => {
     const my = ++legsSeq, uid = u.id;
-    return ctx.routeClient.legs(u).then(legs => {
+    return askLegs(ctx, u).then(legs => {
       const cur = selSig.peek();
       if (legs && legsSeq === my && cur && cur.kind === "unit" && cur.id === uid)
         unitLegsSig.value = new Map([[uid, legs]]);
@@ -89,12 +93,13 @@ export function wireRoute(ctx: ShellCtx): () => void {
   const live = (): boolean => modeSig.peek() === "route" && routePtsSig.peek().length === 2;
   const again = (): void => { if (live()) flight.fire(); };
   const flight = singleFlight(() => {
-    const my = ticket, at = changes, pts = routePtsSig.peek();
+    const my = ticket, at = changes, [A, B] = routePtsSig.peek(), arm = armSig.peek(), c = ctx.routeClient;
     const land = (res: ComputedRoute | null): void => {
       if (my !== ticket) return;
       batch(() => { routeResSig.value = res; routeBusySig.value = false; routeStaleSig.value = at !== changes; });
     };
-    return ctx.routeClient.route(pts[0], pts[1], armSig.peek()).then(land, e => {   // 拒绝也要放闸——busy 卡 true＝面板永远「计算中…」
+    const ask: Promise<ComputedRoute | null> = marchStamped(ctx.meta) ? c.marchRoute(A, B, arm) : c.route(A, B, arm);
+    return ask.then(land, e => {   // 拒绝也要放闸——busy 卡 true＝面板永远「计算中…」
       if (my === ticket) console.warn("行军计算失败：", e);
       land(null);
     });

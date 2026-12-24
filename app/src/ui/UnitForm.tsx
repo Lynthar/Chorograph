@@ -4,7 +4,7 @@
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import { ALL_KINDS, ARC_DEG, ARM_NAME, MARK_SHAPES, MODERN_KINDS, RADAR_M, RADAR_TGT_M, UNIT_KINDS, armOptional } from "../core/constants.ts";
-import { DEPTH_RATIO, isModern, unitArm, unitEyeM, unitFireDirect, unitFireKm, unitFootKm, unitOrg, unitShape } from "../core/units.ts";
+import { DEPTH_RATIO, isModern, marchStamped, unitArm, unitEyeM, unitFireDirect, unitFireKm, unitFootKm, unitOrg, unitShape, unitSpeed } from "../core/units.ts";
 import { applyUnitForm, type UnitFormValues } from "../app/editops.ts";
 import { commitEdit, deleteUnitAt, isTacSig, noteFormWarn, pickFaction, worldSig, yearSig } from "../app/state.ts";
 import type { Arm, MarkShape, Unit } from "../core/types.ts";
@@ -12,6 +12,8 @@ import { tget } from "../core/util.ts";
 import { FactionOptions, Fold, FormActions } from "./FormParts.tsx";
 import { useLiveForm } from "./liveform.ts";
 import { unitNow } from "./unitnow.ts";
+import { dayNote, marchKmh } from "./marchread.ts";
+import { calOf } from "../core/calendar.ts";
 
 /** 正数（或 allowZero 时的非负数）→ 框里的字；别的＝空 */
 const numText = (v: unknown, allowZero = false): string => typeof v === "number" && isFinite(v) && (allowZero ? v >= 0 : v > 0) ? String(v) : "";
@@ -24,7 +26,7 @@ export function UnitForm({ u, children }: { u: Unit; children?: ComponentChildre
   const fw = modern ? "防区" : "阵形";   // 现代图的正面·纵深叫防区（防御地段，不是战列），数据键不变
   const col = typeof u.color === "string" ? u.color : "";   // 空＝跟出场时的派系（拾色框里显示派系色）
   const facCol = world.factions.find(x => x.id === u.faction)?.color || "#a03030";
-  const names = world.meta.markNames || {};
+  const names = world.meta.markNames || {}, hpd = calOf(world.meta.calendar).hpd;
   /* 兵种下拉按时代给清单（古代表被平价基线锁着，现代另立一张）；查表仍走合表。
      当前兵种不在本代清单里时**必须另立一项**——否则改别的格时会把它静默换成清单第一项。 */
   const kindList = modern ? MODERN_KINDS : UNIT_KINDS;
@@ -130,7 +132,8 @@ export function UnitForm({ u, children }: { u: Unit; children?: ComponentChildre
           </div></div>
         <div class="frow"><label for="uf_speed">速度 km/日（留空＝兵种默认 {kd.v}）</label>{nowRow("speed")}
           <input class="fld" id="uf_speed" type="number" min={1} step="any" defaultValue={u.speed ? String(u.speed) : ""} placeholder={`自动 ${kd.v}`}
-            title={tac ? "行军可达性按它逐段校验（超速段在图上标红）" : "战略图只记不算：年尺度的行军账目不做逐段校验"} /></div>
+            title={tac ? "行军可达性按它逐段校验（超速段在图上标红）" : "战略图只记不算：年尺度的行军账目不做逐段校验"} />
+          {tac && arm === "land" && marchStamped(world.meta) && <div class="sub">{marchKmh(unitSpeed(u), hpd)}（{dayNote(hpd)}）</div>}</div>
         {tac && <>
           <div class="frow"><label for="uf_morale">士气 0–100（留空＝不记）</label>{nowRow("morale")}
             <input class="fld" id="uf_morale" type="number" min={0} max={100} step={1} defaultValue={numText(u.morale, true)} placeholder="如 70"

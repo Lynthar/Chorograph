@@ -8,9 +8,10 @@ import { batch, effect } from "@preact/signals";
 import { createHost, type Host } from "../src/shell/host.ts";
 import { landWorld, wireOrchestration, wireRoute } from "../src/shell/orchestrate.ts";
 import { normalizeWorld } from "../src/core/world.ts";
-import { unitLegs } from "../src/core/units.ts";
+import { MARCH_STAMP, marchLegs, unitLegs } from "../src/core/units.ts";
+import { switchMarch } from "../src/app/settingsform.ts";
 import { editVerSig, gridVerSig, hoverSig, landedRuleField, modeSig, mutateWorld, mutateWorldLive, routeBusySig, routePtsSig, routeResSig, routeStaleSig, ruleFieldSig,
-  selSig, unitLegsSig, worldSig, yearSig } from "../src/app/state.ts";
+  selSig, undoWorld, unitLegsSig, worldSig, yearSig } from "../src/app/state.ts";
 import type { RuleField } from "../src/core/elev.ts";
 import type { ComputedRoute } from "../src/core/route.ts";
 import type { ShellCtx } from "../src/shell/ctx.ts";
@@ -41,6 +42,7 @@ function mkCtx(): { ctx: ShellCtx; counts: { rebuilds: number } } {
   /* 腿账下 Worker 后编排走 routeClient.legs——fake 直调核心纯函数（微任务返回，同真 Worker 语义序） */
   (ctx.routeClient as { legs?: (u: Unit, roads?: Set<string>) => Promise<unknown> }).legs =
     (u, roads) => Promise.resolve(unitLegs(ctx.meta, ctx.grid!, roads, u));
+  (ctx.routeClient as { march?: (u: Unit) => Promise<unknown> }).march = u => Promise.resolve(marchLegs(ctx.meta, ctx.grid!, undefined, u));
   return { ctx, counts };
 }
 const W = (extra: object = {}): World => normalizeWorld({
@@ -157,6 +159,29 @@ describe("编排 effect × host 重建计数（开图批末恰建一次）", () 
       await settleLegs();
       assert.deepEqual([...unitLegsSig.peek().keys()], ["u1"], "拒绝放闸并补发 dirty ⇒ 重算落账");
     } finally { console.warn = warn0; }
+  });
+
+  it("行程账的口径看这张图盖没盖章：没盖的照旧口径，换过去当场重算，撤销又换回来", async () => {
+    const tac = (meta: object): World => W({
+      meta: { 名称: "战", worldModel: "flat", kmPerDeg: 100, terrain: "plain", mapKind: "tactical", bbox: { lonMin: 100, lonMax: 100.4, latMin: 30, latMax: 30.4 }, ...meta },
+      units: [{ id: "u1", kind: "linf", speed: 24, track: [{ t: 0, lon: 100.05, lat: 30.1 }, { t: 0.5, lon: 100.35, lat: 30.1 }] }]
+    });
+    const leg = () => unitLegsSig.peek().get("u1")![0], pace = (): unknown => (leg() as { pace?: string }).pace;
+    openLikeLibrary(ctx, host, tac({}), "t1", 0);
+    selSig.value = { kind: "unit", id: "u1" };
+    await settleLegs();
+    assert.deepEqual([pace(), leg().ok], [undefined, false], "旧口径：12 时走 30 km 超速");
+    switchMarch();
+    assert.deepEqual([pace(), leg().ok], [undefined, false], "新账到手之前旧账留着");
+    await settleLegs();
+    assert.deepEqual([pace(), leg().ok], ["forced", true]);
+    undoWorld();
+    await settleLegs();
+    assert.equal(pace(), undefined, "撤销：回旧口径");
+    openLikeLibrary(ctx, host, tac({ marchVer: MARCH_STAMP }), "t2", 0);
+    selSig.value = { kind: "unit", id: "u1" };
+    await settleLegs();
+    assert.equal(pace(), "forced", "盖了章的图一开就是新口径");
   });
 
   it("笔刷节流的重建（不涨 gridVer）换了类型网格 ⇒ 腿账按新网格重算", async () => {
@@ -278,6 +303,21 @@ describe("行军面板跟着年份与编辑重算（真 host、真编排）", ()
       land[3](res(4)); await tick();
       assert.deepEqual([routeResSig.peek()?.dist, routeStaleSig.peek()], [4, false]);
     } finally { offR(); offE(); offO(); batch(() => { modeSig.value = mode0; routePtsSig.value = []; routeResSig.value = null; routeBusySig.value = false; }); }
+  });
+  it("盖了章的图发折合里程的单，没盖的发旧单；面板开着时换口径会补一单新的", async () => {
+    const { ctx } = mkCtx(), host = createHost(ctx), mode0 = modeSig.peek(), sent: string[] = [];
+    const rc = ctx.routeClient as unknown as Record<"route" | "marchRoute", (A: unknown, B: unknown, arm: string) => Promise<ComputedRoute | null>>;
+    for (const k of ["route", "marchRoute"] as const) rc[k] = (_A, _B, arm) => { sent.push(`${k}:${arm}`); return Promise.resolve({ dist: sent.length } as unknown as ComputedRoute); };
+    const offO = wireOrchestration(ctx, host), offR = wireRoute(ctx);
+    try {
+      openLikeLibrary(ctx, host, W(), "r2", 3050);
+      batch(() => { modeSig.value = "route"; routePtsSig.value = [{ lon: 100.2, lat: 30.5 }, { lon: 100.8, lat: 30.5 }]; });
+      await settleLegs();
+      switchMarch();
+      assert.equal(routeStaleSig.peek(), true, "旧结果先标着");
+      await settleLegs();
+      assert.deepEqual([sent, routeStaleSig.peek(), routeResSig.peek()?.dist], [["route:land", "marchRoute:land"], false, 2]);
+    } finally { offR(); offO(); batch(() => { modeSig.value = mode0; routePtsSig.value = []; routeResSig.value = null; routeBusySig.value = false; }); }
   });
   it("没开行军面板时拨年不发单", async () => {
     const sent: number[] = [], ctx = { routeClient: { route: () => { sent.push(1); return Promise.resolve(null); } } } as unknown as ShellCtx, off = wireRoute(ctx);

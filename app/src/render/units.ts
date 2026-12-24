@@ -193,7 +193,10 @@ function strokeSeq(ctx: CanvasRenderingContext2D, cam: Camera, pts: { lon: numbe
   ctx.restore();
 }
 
-/** 选中部队的全程路线，一律细虚线：走过的深、还没走的淡，每个走过的航点一个小点；超行程的腿标红加 ⚠（legs 为外部预算缓存，不在帧内算路） */
+/** 强行军的黄：图上那一段与面板里那一条同色（取状态表里的琥珀，别另立一个黄） */
+export const FORCED_COLOR = UNIT_STATUS.standoff.color;
+
+/** 选中部队的全程路线，一律细虚线：走过的深、还没走的淡，每个走过的航点一个小点；超速的腿标红加 ⚠，要强行军的标黄（legs 为外部预算缓存，不在帧内算路） */
 function drawTrail(ctx: CanvasRenderingContext2D, cam: Camera, col: string, u: Unit, T: number,
   p: { lon: number; lat: number }, legs: Leg[] | undefined): void {
   const tr = u.track || []; if (tr.length < 2) return;
@@ -209,6 +212,10 @@ function drawTrail(ctx: CanvasRenderingContext2D, cam: Camera, col: string, u: U
     ctx.save(); ctx.beginPath(); ctx.arc(x, y, 1.8, 0, 7); ctx.fillStyle = dark; ctx.fill(); ctx.restore();
   });
   if (legs) legs.forEach(L => {
+    if ("pace" in L && L.pace === "forced") {   // 黄线贴着山地的土色看不见，先垫一道纸色
+      strokeSeq(ctx, cam, [L.a, L.b], "#fbf7ea", 4.4, .8); strokeSeq(ctx, cam, [L.a, L.b], FORCED_COLOR, 2.2, .95, [5, 3.5]);
+      return;
+    }
     if (L.ok) return;
     const a = project(cam, L.a.lon, L.a.lat), b = project(cam, L.b.lon, L.b.lat);
     ctx.save(); ctx.strokeStyle = "#c0392b"; ctx.lineWidth = 2.2; ctx.setLineDash([5, 3.5]); ctx.globalAlpha = .9;
