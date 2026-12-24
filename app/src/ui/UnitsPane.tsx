@@ -10,6 +10,7 @@ import { fmtStrength, unitKind, unitMoraleAt, unitPos, unitSpeedAt, unitStrength
 import { addUnitUnplaced } from "../app/editops.ts";
 import { editVerSig, flyReqSig, isTacSig, marchCheckSig, marchReqSig, modeSig, mutateWorld, opDrawSig, opSelSig, selSig, selectOp, setMode, showToast, startOpDraw, worldSig, yearSig } from "../app/state.ts";
 import { activeAt } from "../core/time.ts";
+import { inkOn } from "../core/util.ts";
 import type { MarchIssue } from "../core/march.ts";
 import type { Op, Unit } from "../core/types.ts";
 
@@ -138,6 +139,7 @@ export function UnitsPane() {
             const morale = unitMoraleAt(u, T);
             const unplaced = !(u.track || []).length;
             const bad = badLegs.get(u.id);
+            const own = (typeof u.color === "string" && u.color) || (f && f.color);   // 部队自己的颜色，没有就用派系色
             return (
               <button key={u.id} class={"unit tr" + (isSel ? " sel" : "")} draggable={unplaced}
                 title={unplaced ? "按住拖到地图上＝放置（落当前时刻首航点）" : undefined}
@@ -148,7 +150,7 @@ export function UnitsPane() {
                   selSig.value = { kind: "unit", id: u.id };
                 }}
                 onClick={() => goUnit(u, T)}>
-                <span class="bs" style={{ background: (typeof u.color === "string" && u.color) || (f && f.color) || "var(--tg-kind)" }}>{k ? k.glyph : "旅"}</span>
+                <span class="bs" style={own ? { background: own, color: inkOn(own) } : { background: "var(--tg-kind)" }}>{k ? k.glyph : "旅"}</span>
                 <span class="un"><b>{unitName(u)}</b>
                   <span>{strength ? strength + " · " : ""}{morale != null ? `士气 ${morale} · ` : ""}{unitSpeedAt(u, T)} km/日{unplaced ? " · 未入场·拖入地图放置" : ` · ${u.track.length} 航点`}{bad ? <i class="bad" title={`${bad} 段行程有问题，见上面的核对结果`}> ⚠</i> : null}</span></span>
               </button>

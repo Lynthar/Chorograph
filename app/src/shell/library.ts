@@ -11,7 +11,6 @@ import { isStaleError, staleError, type StaleInfo } from "../data/guard.ts";
 import { blankWorld, clampWorldBBox, countsOf, normalizeWorld, sampleWorld } from "../core/world.ts";
 import { convertGeoJSON, GEO_CAPS, padBBox, scanGeoJSON, type GeoMapping, type GeoNewMap, type GeoResult, type GeoScan } from "../core/geojson.ts";
 import { paintStep } from "../core/territory.ts";
-import { zoneField } from "../core/climzone.ts";
 import { frameBoxPx, frameFitView, mapFrame } from "../core/frame.ts";
 import { FAC_PALETTE, outsideCount, pullIntoFrame } from "../app/editops.ts";
 import { phasesOf } from "../core/time.ts";
@@ -21,7 +20,6 @@ import { demActions } from "./demimport.ts";
 import { tplOf } from "../core/battlefield.ts";
 import { gridGeom } from "../core/grid.ts";
 import type { ErodeMode } from "../core/erode.ts";
-import { contourStepOf, riverSet, terrainOpts } from "../render/renderer.ts";
 import { PAPER } from "../render/material.ts";
 import { safeName, errText, newId } from "../core/util.ts";
 import { exportScaleFit, pngSetDpi } from "../core/png.ts";
@@ -32,8 +30,8 @@ import { pickBootEntry, planOpen, wantsDeepStart, type OpenSnap } from "./openpl
 import { landWorld } from "./orchestrate.ts";
 import { calOf, fmtT, fmtWhen } from "../core/calendar.ts";
 import { worldSig, yearSig, selSig, layersSig, libViewSig, libActionsSig,
-  playingSig, togglePlay, stopPlay, closeSettings, mutateWorld, replaceWorld, uiPrefsSig, terrainStyleSig,
-  showToast, loadStageSig, saveConflictSig, readOnlySig, geoImportSig, ruleFieldSig, settingsSig, type LibActions }
+  playingSig, togglePlay, stopPlay, closeSettings, mutateWorld, replaceWorld, uiPrefsSig,
+  showToast, loadStageSig, saveConflictSig, readOnlySig, geoImportSig, settingsSig, type LibActions }
   from "../app/state.ts";
 import type { ShellCtx, FolderHandle } from "./ctx.ts";
 import { exclusive } from "./singleflight.ts";
@@ -684,7 +682,7 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
     catch (e) { console.warn("PNG 物理密度标记失败（按无标记导出）：", e); return b; }
   }
   /* 合成当前时刻一帧（地形+叠加层;战术图按偏好附图例）——「出图 PNG」与「分帧出图」共用。
-     地形层开＝先渲后同任务内读回;关＝垫恒定纸色底（产物不随主题变,既定裁决）。
+     地形层开＝取刚画好的地形画布;关＝垫恒定纸色底（产物不随主题变,既定裁决）。
      scale>1＝高清：CSS 尺寸不动（取景逐位一致），临时把 DPR 与画布像素放大重画、合成完
      同任务还原——浏览器在任务结束才合成上屏，屏上无闪烁；这是 host.resize 之外唯一的改尺寸点。
      出图取景「整幅」：同一任务里临时取景到恰好装下图廓、按图幅排图名与比例尺，合成后裁到图廓外扩 EXPORT_EDGE，收尾还原相机。 */
@@ -699,10 +697,9 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
         ov.width = w; ov.height = h;
       }
       const box = whole ? frameBoxPx(host.cam(), ctx.meta) : null;
-      if (ctx.repaint) ctx.repaint(true, box ?? undefined);   // 叠加层按当前 DPR 重画且涂域一次算全（屏上那帧可能还在分帧首算）；地形随即再渲一次，同帧幂等
+      if (ctx.repaint) ctx.repaint(true, box ?? undefined);   // 地形与叠加层一次画齐（同一档等高距），涂域一次算全——屏上那帧可能还在分帧首算
       const [vw, vh] = host.pxSize(), D = ctx.DPR, [cw, ch] = host.cssSize();
       const R = layersSig.peek().terrain ? ctx.R : null;
-      if (R) R.render(host.viewBB(), terrainOpts(ctx.meta, ctx.view.degPerPx, layersSig.peek(), uiPrefsSig.peek().relief, terrainStyleSig.peek(), ctx.DPR, [vw, vh], contourStepOf(ctx.meta, ctx.view.degPerPx, ctx.grid, ctx.wsurf, ruleFieldSig.peek(), ctx.ruleField, host.viewBB()).v, zoneField(worldSig.peek()), riverSet(ctx.meta, worldSig.peek(), yearSig.peek(), ctx.view.degPerPx)));
       /* 取哪一块（CSS px）：整幅＝图廓外扩 EXPORT_EDGE（带上双线图廓与一线纸边），否则整个可见区 */
       const cx0 = box ? Math.max(0, box.x0 - EXPORT_EDGE) : 0, cy0 = box ? Math.max(0, box.y0 - EXPORT_EDGE) : 0;
       const cx1 = box ? Math.min(cw, box.x1 + EXPORT_EDGE) : cw, cy1 = box ? Math.min(ch, box.y1 + EXPORT_EDGE) : ch;
@@ -940,12 +937,11 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
     addEventListener("pagehide", () => { if (!leaveWrite()) void autosave.flush(); snapView(); });
     document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") { autosave.flush(); snapView(); } });
   }
-  /* 画布快照缩略图（v0.14 captureThumb：280×175 jpeg；地形先补渲一帧保证 WebGL 缓冲有效，再叠加 overlay） */
+  /* 画布快照缩略图（280×175 jpeg）：取屏上最近画完的那一帧，地形与叠加层同一帧——画布留着内容（terrainGL 的 GL_ATTRS），不必补画 */
   function captureThumb(): string | null {
     try {
       const [vw, vh] = host.pxSize();   // 可见区（画布可更大）
       if (!vw || !vh) return null;
-      if (layersSig.peek().terrain && ctx.R) ctx.R.render(host.viewBB(), terrainOpts(ctx.meta, ctx.view.degPerPx, layersSig.peek(), uiPrefsSig.peek().relief, terrainStyleSig.peek(), ctx.DPR, [vw, vh], contourStepOf(ctx.meta, ctx.view.degPerPx, ctx.grid, ctx.wsurf, ruleFieldSig.peek(), ctx.ruleField, host.viewBB()).v, zoneField(worldSig.peek()), riverSet(ctx.meta, worldSig.peek(), yearSig.peek(), ctx.view.degPerPx)));
       const tw = 280, th = 175, off = document.createElement("canvas");
       off.width = tw; off.height = th;
       const g2 = off.getContext("2d")!;

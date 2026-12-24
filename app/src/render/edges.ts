@@ -216,7 +216,7 @@ function strokeRiver(ctx: CanvasRenderingContext2D, pts: [number, number][], wpx
    齿距 9px·齿长 4.5px；缺省齿在画线方向左侧，reverse 翻右（岸线惯例＝齿朝水）。
    渲染先行**寻路不吃**（route/grid 无 wall 分支，平价不动）；要吃只走战术分支另议。 —— */
 export interface WallTooth { x: number; y: number; tx: number; ty: number }
-/** 齿位（纯几何，node:test 锁）：与作战线防线齿同一走步——起步 0.6×gap、跨段累计弧长、短段跳过 */
+/** 齿位（纯几何，node:test 锁；工事线与作战线的防线共用）：起步 0.6×gap、跨段累计弧长、短段跳过 */
 export function wallTeeth(pts: [number, number][], gap: number, len: number, rev?: boolean): WallTooth[] {
   const out: WallTooth[] = [];
   let acc = 0, next = gap * 0.6;
@@ -499,22 +499,9 @@ function drawOpBody(ctx: CanvasRenderingContext2D, pts: [number, number][], op: 
     ctx.lineTo(n2[0] - ux * s + (-uy) * s * 0.55, n2[1] - uy * s + ux * s * 0.55);
     ctx.closePath(); ctx.fill();
   } else {
-    // 防线齿：沿线等距在"正面"画短齿（旧版翻转=倒转点序；新数据用 reverse 翻法线，同效）
-    const side = op.reverse ? -1 : 1;
-    const tooth = Math.max(5, w * 2), gap = 14;
-    let acc = 0, next = gap * 0.6;
+    // 防线齿：正面在画线方向左侧，reverse 翻面
     ctx.lineWidth = Math.max(1.4, w * 0.6);
-    for (let i = 1; i < pts.length; i++) {
-      const ax = pts[i - 1][0], ay = pts[i - 1][1], bx = pts[i][0], by = pts[i][1];
-      const seg = Math.hypot(bx - ax, by - ay); if (seg < 0.5) { acc += seg; continue; }
-      const ux = (bx - ax) / seg, uy = (by - ay) / seg, nx = side * uy, ny = -side * ux;   // 画线方向左侧
-      while (next <= acc + seg) {
-        const px = ax + ux * (next - acc), py = ay + uy * (next - acc);
-        ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(px + nx * tooth, py + ny * tooth); ctx.stroke();
-        next += gap;
-      }
-      acc += seg;
-    }
+    for (const t of wallTeeth(pts, 14, Math.max(5, w * 2), op.reverse)) { ctx.beginPath(); ctx.moveTo(t.x, t.y); ctx.lineTo(t.tx, t.ty); ctx.stroke(); }
   }
 }
 /** 画全部作战线：事件点上的按 opVisibleAt（选中事件＝回看它的全部线、淡一档），独立的线按自己的时段（缺省一直显示） */

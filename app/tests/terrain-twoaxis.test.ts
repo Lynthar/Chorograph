@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import {
   TERRAIN, TERRAIN_ORDER, TERRAIN_ECO, ELEV, TINT,
   LANDFORM, ECO, LEGACY_TO_COMPOSITE,
-  parseComposite, canonComposite, flattenTerrain, terrainProps, isValidTerrain, allComposites, compositeIndex, ECO_ORDER
+  parseComposite, canonComposite, flattenTerrain, terrainProps, isValidTerrain, allComposites, compositeIndex, ECO_ORDER, LANDFORM_ORDER
 } from "../src/core/constants.ts";
 import type { TerrainId } from "../src/core/types.ts";
 
@@ -72,6 +72,30 @@ describe("两轴地形 · 新组合按 LANDFORM×ECO 计算", () => {
     assert.equal(terrainProps("coast").water, true);
     assert.equal(terrainProps("mountain/marsh").water, true, "沼泽生态使水军可涉");
     assert.equal(terrainProps("hill/forest").water, false);
+  });
+});
+
+describe("两轴地形 · 推演底图的平色", () => {
+  const rgb = (cell: string): number[] => [1, 3, 5].map(i => parseInt(terrainProps(cell).color.slice(i, i + 2), 16));
+  const far = (a: number[], b: number[]): number => Math.max(...a.map((v, i) => Math.abs(v - b[i])));
+  it("每种复合各有一色：对着底图能分出是哪一格", () => {
+    const by = new Map<string, string>();
+    for (const c of allComposites()) {
+      const k = terrainProps(c).color;
+      assert.match(k, /^#[0-9a-f]{6}$/, c);
+      assert.ok(!by.has(k), `${c} 与 ${by.get(k)} 同为 ${k}`);
+      by.set(k, c);
+    }
+  });
+  it("同一种生态上换地貌，颜色差得和裸地上一样多", () => {
+    for (const eco of ECO_ORDER) for (const a of LANDFORM_ORDER) for (const b of LANDFORM_ORDER) {
+      if (a === b) continue;
+      const bare = far(rgb(a), rgb(b)), got = far(rgb(a + "/" + eco), rgb(b + "/" + eco));
+      assert.ok(got >= bare * 0.9, `${a} 与 ${b} 在${ECO[eco].名}上差 ${got}，裸地上差 ${bare}`);
+    }
+  });
+  it("水域带着什么生态都偏蓝，不会读成陆地", () => {
+    for (const eco of ECO_ORDER) { const [r, , b] = rgb("water/" + eco); assert.ok(b - r >= 20, `水域/${eco} ${terrainProps("water/" + eco).color}`); }
   });
 });
 

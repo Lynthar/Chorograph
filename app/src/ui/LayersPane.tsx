@@ -50,7 +50,7 @@ export function LayersPane() {
               <div class="seg2" role="group" aria-label="底图样式">
                 <button type="button" aria-pressed={!flat} title="观感底图：晕渲、材质与揉化的地类边界——看图作画用"
                   onClick={() => setTerrainStyle("shaded")}>观感底图</button>
-                <button type="button" aria-pressed={flat} title={`推演底图：每格按地貌平涂，不揉边界、不晕渲——图上每一格的颜色就是光标读数与寻路读到的那一格；配等高线与${kmGrid}用`}
+                <button type="button" aria-pressed={flat} title={`推演底图：每格按地貌与生态平涂，不揉边界、不晕渲——图上每一格的颜色就是光标读数与寻路读到的那一格；配等高线与${kmGrid}用`}
                   onClick={() => setTerrainStyle("flat")}>推演底图</button>
               </div>
             )}

@@ -9,7 +9,7 @@ import { edgeLenKm, polylineKm } from "../core/geometry.ts";
 import { calOf, fmtT, fmtWhen, fmtWhenRange } from "../core/calendar.ts";
 import { fmtStrength, isModern, arcDegOf, nodeEyeM, nodeVisionKm, rangeDirect, unitAltAt, unitArm, unitEyeM, type TrackKey, unitFacingAt, unitFireDirect, unitFireKm, unitFootKm, unitInheritedAt, unitKind, unitMoraleAt, unitPos, radarKmOf, radarMOf, radarTgtMOf, unitSpeedAt, unitStateAt, unitStrengthAt, unitOrg, unitFactionAt, unitOrgAt, unitFireKmAt, unitVisionKmAt, unitRadarKmAt, unitFootKmAt, unitInheritedText } from "../core/units.ts";
 import { activeAt, ownerAt, paintLayersAt } from "../core/time.ts";
-import { fmtKm, tget } from "../core/util.ts";
+import { fmtKm, inkOn, tget } from "../core/util.ts";
 import { fmtDur } from "../core/march.ts";
 import type { Decor, Edge, Faction, TrackPt, Unit, World, WorldNode } from "../core/types.ts";
 import { detectedBy, type VisMask } from "../core/viewshed.ts";
@@ -38,6 +38,9 @@ function CardHead({ title }: { title: string }) {
 const editingNow = () => !readOnlySig.value && (inspEditSig.value || modeSig.value === "edit");
 /** 卡片上的写入类动作（编辑/删除/生成战术图）：只读态整条不出现——分析类动作照旧 */
 const canWrite = () => !readOnlySig.value;
+
+/** 底色是数据色（派系、状态、线型）的胶囊：字色跟着底色换，数据色本身不动 */
+const chip = (c: string | undefined) => ({ background: c || "#888", color: inkOn(c || "#888") });
 
 /** 可靠性胶囊文案（柱B）：确证＝不出胶囊（缺省无须声明），推断/传说才标出 */
 const certLabel = (v: unknown): string | null =>
@@ -129,7 +132,7 @@ function NodeCard({ n, world }: { n: WorldNode; world: World }) {
       <div class="tags">
         <span class="tg" style={{ background: isEv ? "var(--tg-ev)" : "var(--tg-kind)" }}>{isEv ? `${et.sym} ${et.名}` : tget(NOTE_MARKS, n.mark)?.名 || s.名}</span>
         {!isEv && (f
-          ? <span class="tg" style={{ background: f.color || "#888" }}>{f.名称 || f.id}</span>
+          ? <span class="tg" style={chip(f.color)}>{f.名称 || f.id}</span>
           : <span class="tg" style={{ background: "var(--tg-neutral)" }}>中立</span>)}
         {certLabel(n.certainty) && <span class="tg" style={{ background: "var(--tg-neutral)" }}>{certLabel(n.certainty)}</span>}
       </div>
@@ -220,7 +223,7 @@ function FactionCard({ f, world }: { f: Faction; world: World }) {
     <>
       <CardHead title={f.名称 || f.id} />
       <div class="tags">
-        <span class="tg" style={{ background: f.color || "#888" }}>{f.阵营 || "派系"}</span>
+        <span class="tg" style={chip(f.color)}>{f.阵营 || "派系"}</span>
       </div>
       <div class="kv2">
         <b>存续</b><span class="num">{f.since != null ? fmtWhen(cal, tac, f.since, true) : "远古"} – {f.until == null || (!tac && f.until >= 9999) ? "至今" : fmtWhen(cal, tac, f.until, true)}</span>
@@ -257,8 +260,8 @@ function EdgeCard({ e, idx, world }: { e: Edge; idx: number; world: World }) {
     <>
       <CardHead title={e.名称 || (free ? st.名 : `${a ? a.名称 : e.from} — ${b ? b.名称 : e.to}`)} />
       <div class="tags">
-        <span class="tg" style={{ background: st.color }}>{st.名}</span>
-        {own && <span class="tg" style={{ background: own.color || "#888" }}>{own.名称 || own.id}</span>}
+        <span class="tg" style={chip(st.color)}>{st.名}</span>
+        {own && <span class="tg" style={chip(own.color)}>{own.名称 || own.id}</span>}
         {certLabel(e.certainty) && <span class="tg" style={{ background: "var(--tg-neutral)" }}>{certLabel(e.certainty)}</span>}
         {e.gen === true && e.type === "river" && <span class="tg" style={{ background: "var(--tg-neutral)" }} title="生成器按地形与降水画的河。改了名称、宽度等就归你，之后改生成参数重画时不再替换它">自动生成</span>}
       </div>
@@ -350,7 +353,7 @@ function TrackList({ u, editable }: { u: Unit; editable: boolean }) {
                 {q.st && !tget(UNIT_STATUS, q.st) && <option value={q.st} selected>{q.st}（未知）</option>}
               </select>
             </> : (() => { const sd = tget(UNIT_STATUS, q.st);
-              return sd ? <> <span class="tg" style={{ background: sd.color, padding: "1px 6px" }}>{sd.名}</span></> : null; })()}
+              return sd ? <> <span class="tg" style={{ ...chip(sd.color), padding: "1px 6px" }}>{sd.名}</span></> : null; })()}
             {/* 朝向：图上的朝向箭头照它画（留空＝行进方向） */}
             {full
               ? <>{" "}
@@ -455,10 +458,10 @@ function UnitCard({ u, world }: { u: Unit; world: World }) {
     <>
       <CardHead title={u.名称 || "未命名部队"} />
       <div class="tags">
-        {f && <span class="tg" style={{ background: f.color || "#888" }}>{f.名称 || f.id}</span>}
+        {f && <span class="tg" style={chip(f.color)}>{f.名称 || f.id}</span>}
         <span class="tg" style={{ background: "var(--tg-kind)" }}>{k ? `${k.glyph} ${k.名}` : (u.kind || "部队")}</span>
         {(() => { const st = p ? unitStateAt(u, T) : null; const sd = tget(UNIT_STATUS, st) || null;
-          return sd ? <span class="tg" style={{ background: sd.color }}>{sd.名}</span> : null; })()}
+          return sd ? <span class="tg" style={chip(sd.color)}>{sd.名}</span> : null; })()}
       </div>
       <div class="kv2">
         {unitOrgAt(u, T) && <><b>上级</b><span>{unitOrgAt(u, T)}</span></>}

@@ -1386,7 +1386,7 @@ export function ruleFieldTypeLocks(ctx: ShellCtx, meta: Meta, raw: ElevField): v
   // @ts-expect-error
   viewFieldOf(meta, ctx.elevField!, ctx.grid!);
   // @ts-expect-error
-  contourStepOf(meta, 1, ctx.grid, ctx.elevField, null, ctx.grid!.bb);
+  contourStepOf(meta, 1, ctx.grid, ctx.wsurf, ctx.elevField, null, ctx.grid!.bb, true);
   // @ts-expect-error 侵蚀产出没过工作档车道
   ruleFieldSig.value = raw;
   // @ts-expect-error 块层裁出来的场

@@ -4,7 +4,6 @@
 import { effect } from "@preact/signals-core";
 import { roadCellSet } from "../core/grid.ts";
 import { clampToFrame, mapFrame } from "../core/frame.ts";
-import { createTerrainRenderer } from "../render/renderer.ts";
 import { mountUI } from "../ui/mount.tsx";
 import { worldSig, yearSig, selSig, layersSig, applyPreset, layersOpenSig, initCalTemplates,
   modeSig, routePtsSig, setMode,
@@ -20,6 +19,7 @@ import { wireViewshed } from "./viewshed.ts";
 import { wireSpots } from "./spots.ts";
 import { wireMarchCheck } from "./marchcheck.ts";
 import { startFrameLoop } from "./frame.ts";
+import { startRenderer } from "./startrenderer.ts";
 import { $ } from "./dom.ts";
 import type { ShellCtx } from "./ctx.ts";
 import type { DeepLink } from "./deeplink.ts";
@@ -56,8 +56,8 @@ export async function startApp(ctx: ShellCtx, dl: DeepLink, host: Host, libio: L
   });
   resize();
   /* 后台建渲染器（无 WebGL2 或着色器编不过自动退 CPU 瓦片；#force=cpu 可强制验证）：冷缓存时编着色器要十几秒，
-     开始页先出、地形先算，开图的加载页等它（host.settled）。建不出（画布已被占又没编过）只能刷新重来：这时图还没显示，没有可丢的改动 */
-  void createTerrainRenderer(canvas, { force: dl.force }).then(R => { if (R) host.attachRenderer(R); else location.reload(); });
+     开始页先出、地形先算，开图的加载页等它（host.settled）。建不成的去路在 startrenderer */
+  void startRenderer(canvas, dl.force, host.attachRenderer);
   mountUI();
   bindLib();
   await boot();

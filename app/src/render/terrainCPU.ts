@@ -143,8 +143,11 @@ function elevRamp(e: number, ws: number, clim?: ClimLook, dl = 0): [number, numb
   return rampColor(e);   // 陆地分层设色（GL 同源）
 }
 
-export function createTerrainCPU(canvas: HTMLCanvasElement): TerrainRenderer {
-  const ctx = canvas.getContext("2d")!;
+/** @returns null＝canvas 已锁进 WebGL，取不到 2d 上下文 */
+export function createTerrainCPU(canvas: HTMLCanvasElement): TerrainRenderer | null {
+  const c2 = canvas.getContext("2d");
+  if (!c2) return null;
+  const ctx = c2;   // 收窄传不进下面的闭包，固化成非空
   let grid: Grid | null = null;
   let field: ElevField | null = null;   // 画面场含几何（粗格或侵蚀细分，精修档在此）
   let rule: RuleField | null = null;    // 规则场（粗格或工作档）：等高线与推演底图的高程取它＝与光标读数同源

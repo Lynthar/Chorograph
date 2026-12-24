@@ -405,7 +405,7 @@ export const LANDFORM: Record<Landform, { 名: string; land: number; color: stri
   alpine:   { 名: "高山", land: 5.0, color: "#d3cdc6", tint: [182, 178, 174], elev: 1.5 },
   water:    { 名: "水域", land: 9.0, color: "#a9c7de", tint: null,            elev: -0.35 }
 };
-/** 生态（eco≠none 覆盖 color/tint/scatter 并施 costMul/elevBias；none 时全回退地貌）。
+/** 生态（eco≠none 覆盖 tint/scatter、平色叠在地貌色上（flatColor），并施 costMul/elevBias；none 时全回退地貌）。
     高程只由地貌轴给，生态不抬不降——唯沼泽例外（低洼是其地貌含义）；森林/荒漠 elevBias=0 与上面 ELEV 同源。 */
 export const ECO: Record<Ecotype, { 名: string; color: string | null; tint: [number, number, number] | null; costMul: number; elevBias: number; scatter: EcoScatter[] }> = {
   none:      { 名: "无",   color: null,      tint: null,            costMul: 1.0,  elevBias: 0,     scatter: [] },
@@ -443,6 +443,14 @@ export function flattenTerrain(cell: string): TerrainId {
   return (tget(TERRAIN, lf) ? lf : "plain") as TerrainId;
 }
 
+/** 复合的平色（推演底图）：地貌色加上「生态色 − 平原色」——地貌与生态各占一份，换哪一样颜色都变。
+    平原上恰是生态色本身，与旧四表同值；两轴只取其一＝另一轴在推演底图上看不见 */
+function flatColor(lf: Landform, eco: Ecotype): string {
+  const L = LANDFORM[lf].color, E = ECO[eco].color, P = LANDFORM.plain.color;
+  if (!E) return L;
+  const ch = (h: string, i: number): number => parseInt(h.slice(i, i + 2), 16);
+  return "#" + [1, 3, 5].map(i => Math.max(0, Math.min(255, ch(L, i) + ch(E, i) - ch(P, i))).toString(16).padStart(2, "0")).join("");
+}
 export interface TerrainProps { lf: Landform; eco: Ecotype; 名: string; land: number; color: string; tint: [number, number, number] | null; elev: number; water: boolean; scatter: EcoScatter[] }
 const PROPS_CACHE = new Map<string, TerrainProps>();   // 按 cell 串记忆（distinct cell 极少；渲染/高程/寻路热路径免逐格分配）
 /** 解析复合地形的有效属性（记忆化，返回对象请只读）。**8 个 canonical 旧复合串回退旧四表＝逐位精确**
@@ -463,7 +471,7 @@ export function terrainProps(cell: string): TerrainProps {
   } else {
     const L = LANDFORM[lf], E = ECO[eco];
     p = { lf, eco, 名, land: L.land * E.costMul,
-      color: E.color ?? L.color, tint: E.tint ?? L.tint, elev: L.elev + E.elevBias,
+      color: flatColor(lf, eco), tint: E.tint ?? L.tint, elev: L.elev + E.elevBias,
       water: lf === "water" || lf === "coast" || eco === "marsh",
       scatter: eco === "none" ? (TERRAIN_ECO[lf as TerrainId] || []) : E.scatter };
   }

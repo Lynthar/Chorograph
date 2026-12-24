@@ -50,6 +50,14 @@ export function hexA(hex: string | undefined, a: number): string {
   return c ? `rgba(${c[0]},${c[1]},${c[2]},${a})` : hex || "#888";
 }
 
+/** 数据色底上写字用白还是黑：白字对比度够 4.5:1（WCAG AA）就白，否则黑——两者至少有一个够。底色读不出按白 */
+export function inkOn(hex: string | undefined): "#fff" | "#000" {
+  const c = hexRGB(hex);
+  if (!c) return "#fff";
+  const [r, g, b] = c.map(v => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+  return 1.05 / (0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05) >= 4.5 ? "#fff" : "#000";
+}
+
 /** 文件名净化：去非法字符/前导点/尾随点空格、限 60 字符，空白回退「未命名」（文件夹图库落盘用）。
     Windows 保留设备名（CON/NUL/COM1…）前缀下划线——否则 getFileHandle 在 Win 失败且报「权限」误导。 */
 export function safeName(base: unknown): string {

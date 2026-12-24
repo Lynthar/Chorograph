@@ -222,6 +222,15 @@ export function nodeVisibleAt(n: WorldNode, cam: Camera, meta: Meta | undefined,
   const s = tget(NODE_STYLE, n.type) || NODE_STYLE.city;
   return cam.degPerPx * kmPerDeg(meta) <= RANK_KM_PX[s.rank == null ? 2 : s.rank];
 }
+/** 屏外地点的余量（px）：记号连同它的名字整个落在视口外扩这么宽之外才不画——贴边的地名要让开屏外紧挨着的，
+    剪得太紧＝平移时屏边的地名来回换位 */
+const NODE_PAD_PX = 240;
+/** 名字的宽高都按「字数 × 字号」往大里估，不必量字。坐标缺了（NaN）不算屏外，照旧交给画布忽略 */
+function offscreenNode(cam: Camera, n: WorldNode): boolean {
+  const [x, y] = project(cam, n.lon, n.lat), fs = n.type === "label" ? NOTE_FS(n) : 13;
+  const m = (String(n.名称 || "").length + 1) * (fs + 3) + 24 + NODE_PAD_PX;
+  return x + m < 0 || x - m > cam.w || y + m < 0 || y - m > cam.h;
+}
 export function drawNodes(
   ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta | undefined, world: World, yearNow: number,
   opts: OverlayOpts, multiSet: Set<string>, fcolor: (id: string | null) => string,
@@ -233,10 +242,10 @@ export function drawNodes(
      部队标签在 drawUnits（同场、更后）——部队让地名（用户拍板：地点语义上固定不动，标签该稳）。 */
   const keyOf = (n: WorldNode): number => n.type === "label" ? -2
     : (n.type === "event" && evCurrentAt(n.year, yearNow) ? -1 : ((tget(NODE_STYLE, n.type) || NODE_STYLE.city).rank || 0));
-  const order = world.nodes.slice().sort((a, b) => keyOf(a) - keyOf(b));
+  const isSel = (n: WorldNode): boolean => n.id === opts.selId || multiSet.has(n.id);
+  const order = world.nodes.filter(n => !offscreenNode(cam, n) && (nodeVisible(n) || isSel(n))).sort((a, b) => keyOf(a) - keyOf(b));
   for (const n of order) {
-    const selected = n.id === opts.selId || multiSet.has(n.id);
-    if (!nodeVisible(n) && !selected) continue;
+    const selected = isSel(n);
     if (n.type === "label") {                            // 标注：最先画＝先占避让格局
       if (n.pin) continue;                               // 屏幕角标注在拷贝循环外画（drawPinnedNotes）
       const [lx, ly] = project(cam, n.lon, n.lat);

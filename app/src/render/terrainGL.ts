@@ -436,10 +436,9 @@ async function compileProgram(gl: WebGL2RenderingContext): Promise<WebGLProgram 
    跳过的那些帧里出图 / 缩略图 / 走查脚本 drawImage(#map) 拿到的是黑帧。代价是合成时多一次整幅拷贝。 */
 const GL_ATTRS: WebGLContextAttributes = { antialias: false, alpha: false, depth: false, stencil: false, preserveDrawingBuffer: true };
 
-/** 探针：一次性 canvas 上把同一份着色器编译+链接一遍，成功才让真 canvas 走 GL。
-    因 canvas 一旦 getContext("webgl2") 即永久锁进 GL 模式——若之后编译失败退 CPU，
-    terrainCPU 的 getContext("2d") 会返 null 令首帧崩（审计：救命兜底自毁）。探针在真
-    canvas 之前预判，用后即以 WEBGL_lose_context 释放。真 canvas 上再编同一份源码：Chromium 命中着色器缓存（十几毫秒），Firefox 没有这层缓存、要再编一遍（所以有下面 SHADER_OK_KEY 那个记号）。 */
+/** 探针：一次性 canvas 上把同一份着色器编译+链接一遍，成功才让真 canvas 走 GL——canvas 一旦 getContext("webgl2") 就锁死在 GL，
+    再编不过时 CPU 兜底取不到 2d、无处可画。用后即以 WEBGL_lose_context 释放。真 canvas 上再编同一份源码：Chromium 命中着色器缓存（十几毫秒），
+    Firefox 没有这层缓存、要再编一遍（所以有下面 SHADER_OK_KEY 那个记号）。 */
 async function probeGL(): Promise<boolean> {
   try {
     const gl = document.createElement("canvas").getContext("webgl2", GL_ATTRS);
@@ -462,10 +461,11 @@ function shaderTag(): string {
 
 /**
  * 创建渲染器。
- * @returns null＝环境无 WebGL2 或着色器建不出，canvas 没被占，调用方可以在它上面建 CPU 兜底；
- *   "stale"＝信了记号、跳过探针，真 canvas 上却没编过（换了显卡或驱动）：canvas 已锁进 GL、退不了 CPU，记号已清，调用方刷新页面走回探针那条路
+ * @param onRestoreFail 上下文恢复之后着色器没能重编成（此后地形恒空白）
+ * @returns null＝环境无 WebGL2 或着色器建不出。canvas 可能已锁进 GL（探针过了或信了记号、真 canvas 上却没编过：
+ *   换了显卡或驱动、编译期间丢了上下文），能不能在它上面建 CPU 兜底由 createTerrainCPU 自己看
  */
-export async function createTerrainGL(canvas: HTMLCanvasElement): Promise<TerrainRenderer | null | "stale"> {
+export async function createTerrainGL(canvas: HTMLCanvasElement, onRestoreFail: () => void): Promise<TerrainRenderer | null> {
   let tag = "", trusted = false;
   try { tag = shaderTag(); trusted = localStorage.getItem(SHADER_OK_KEY) === tag; } catch { /* 存储不可用：照旧跑探针 */ }
   if (!trusted && !(await probeGL())) return null;   // 探针先行：不过则不碰真 canvas，工厂安全退 CPU
@@ -706,9 +706,8 @@ export async function createTerrainGL(canvas: HTMLCanvasElement): Promise<Terrai
 
   const t0 = performance.now(), p0 = await compileProgram(gl);
   if (!p0) {
-    if (!trusted) return null;   // 探针过后此处基本必过；稳妥兜底
-    try { localStorage.removeItem(SHADER_OK_KEY); } catch { return null; }   // 清不掉就不让调用方刷新：刷新后还信这个记号，没完没了
-    return "stale";
+    if (trusted) try { localStorage.removeItem(SHADER_OK_KEY); } catch { /* 清不掉：下回还会信它一次 */ }
+    return null;
   }
   if (!trusted && tag && performance.now() - t0 > SHADER_SLOW_MS) try { localStorage.setItem(SHADER_OK_KEY, tag); } catch { /* 记不下：下次照旧探针 */ }
   initProgram(p0);
@@ -731,7 +730,8 @@ export async function createTerrainGL(canvas: HTMLCanvasElement): Promise<Terrai
     tex = null; fDisp = fRule = null; lastKey = null; zw0 = zw1 = zlook = null; atlas = page = null; rseg = ridx = null; rivFor = null; band = null; name = queryName();
     const my = ++restores;
     void compileProgram(gl).then(p => {
-      if (my !== restores || !p) return;
+      if (my !== restores) return;
+      if (!p) { if (!gl.isContextLost()) onRestoreFail(); return; }   // 编的时候又丢了：等下一次恢复
       initProgram(p);
       if (g && lastField && lastRule) doUpload(g, lastWS, lastField, lastRule);
     });

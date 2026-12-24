@@ -1,7 +1,7 @@
 /* rAF 帧循环：地形渲染 + overlay/分析/编辑 HUD 逐帧重绘 + fps（30 帧滑窗）
    + 底栏「数据」与隐藏 #hud 调试文本（仅变化时写 DOM）。
    相机/网格/图库态直读 ctx；画线笔迹/框选/光标位经 PointerView 只读。 */
-import { project, projectSeq, unproject, visibleWorldCopies } from "../core/projection.ts";
+import { project, projectSeq, unproject, visibleWorldCopies, type Camera } from "../core/projection.ts";
 import { EDGE_STYLE } from "../core/constants.ts";
 import { calOf, fmtWhen } from "../core/calendar.ts";
 import { hexA, errText } from "../core/util.ts";
@@ -41,6 +41,8 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
      有层没算完就 terrPass+1，它进指纹＝下一帧接着画；常规地图一帧算得完，与不限时逐位同 */
   const TERR_FRAME_MS = 40;
   let terrPass = 0, terrMs = TERR_FRAME_MS;
+  /** 视口里每份世界拷贝一台相机（同叠加层的拷贝循环）：锚在图上的示意与预览逐份画，只画本初那一份＝视野移过 ±180° 就落到屏外 */
+  const copies = (): Camera[] => { const c = cam(); return visibleWorldCopies(c, ctx.meta).map(lonShift => ({ ...c, lonShift })); };
   /* 画一帧（地形+叠加层+工具预览）：rAF 循环逐帧调用；host.resize 设完画布尺寸后同步补画共用——
      设 canvas 宽高即清屏，若等下一帧 rAF 补画，空白帧会先被合成上屏（检查器滑开/收起的 0.22s 过渡
      经 ResizeObserver 逐帧触发 resize，空白帧与画面帧交替＝整屏闪烁）。 */
@@ -50,7 +52,7 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
     const layers = layersSig.value, world = worldSig.value, yearNow = yearSig.value;
     const ruleLanded = landedRuleField();   // 标高点与等高线注记读的场：落定的规则场，演算中沿用上一份
     host.syncTiles();   // 分块精修：按本帧视口排先算哪几块（上屏由 host 在全图的块到齐时一起做）
-    const cstep = layers.terrain ? contourStepOf(ctx.meta, ctx.view.degPerPx, ctx.grid, ctx.wsurf, ruleLanded, ctx.ruleField, viewBB()).v : 0;   // 等距：渲染器与注记同吃一档
+    const cstep = layers.terrain ? contourStepOf(ctx.meta, ctx.view.degPerPx, ctx.grid, ctx.wsurf, ruleLanded, ctx.ruleField, viewBB(), !chrome).v : 0;   // 等距：渲染器与注记同吃一档；chrome 只有整幅出图的临时取景才给
     const to = layers.terrain ? terrainOpts(ctx.meta, ctx.view.degPerPx, layers, uiPrefsSig.value.relief, terrainStyleSig.value, ctx.DPR, pxSize(), cstep, zoneField(world), riverSet(ctx.meta, world, yearNow, ctx.view.degPerPx)) : null;
     if (to) ctx.R?.render(viewBB(), to);   // 渲染器没接上（着色器还在后台编）就只画叠加层
     if (world) {
@@ -71,25 +73,25 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
       if (loopBudget.skipped) terrPass++;
       terrMs = Math.max(TERR_FRAME_MS, performance.now() - tp - loopBudget.spent);
       const m = modeSig.value;
-      if (m === "measure" || m === "route") drawAnalysis(octx, cam(), ctx.meta, m, routePtsSig.value, routeResSig.value, ctx.DPR);
+      if (m === "measure" || m === "route") for (const c of copies()) drawAnalysis(octx, c, ctx.meta, m, routePtsSig.value, routeResSig.value, ctx.DPR);
       if (m === "edit" && editSubSig.value === "paint") {
         const pf = paintFactionSig.value;
         const f = pf ? world.factions.find(x => x.id === pf) : null;
         const L = f && f.paint && f.paint[paintLayerSig.value];
-        if (L) drawPaintCells(octx, cam(), L, f!.color || "#888", ctx.DPR, paintStep(ctx.meta), ctx.meta.bbox);
+        if (L) for (const c of copies()) drawPaintCells(octx, c, L, f!.color || "#888", ctx.DPR, paintStep(ctx.meta), ctx.meta.bbox);
         if (ptr.mxy) drawBrushRing(octx, cam(), ptr.mxy[0], ptr.mxy[1],
           (brushRadiusCells(ctx.meta, "paint", brushSizeSig.value) + 0.5) * paintStep(ctx.meta), brushEraseSig.value, ctx.DPR);
       }
       const climAxis = terrainAxisOf(terrainAxisSig.value, isTacSig.value) === "clim";
       if (m === "edit" && editSubSig.value === "terrain" && climAxis) {   // 气候页：分区示意（涂的与派生的）
         const zf = zoneField(world);
-        if (zf) drawClimZones(octx, cam(), zf, ctx.DPR);
+        if (zf) for (const c of copies()) drawClimZones(octx, c, zf, ctx.DPR);
       }
       /* 造山 / 造盆地两态：涂了还没应用的目标画成色块（地形在点「应用」之前不动，这层示意是唯一的回执） */
       if (m === "edit" && editSubSig.value === "terrain" && terrainAxisSig.value === "height" && upliftModeSig.value !== "sculpt" && ctx.grid && world.upliftDraft && upliftOn(ctx.meta)) {
         const g = ctx.grid, a = world.upliftOverrides, d = world.upliftDraft;
         if (!draftMemo || draftMemo.a !== a || draftMemo.d !== d || draftMemo.g !== g || draftMemo.y !== yearNow) draftMemo = { a, d, g, y: yearNow, m: upliftDraftMarks(ctx.meta, a, d, g, yearNow) };
-        if (draftMemo.m) drawUpliftDraft(octx, cam(), draftMemo.m, g, ctx.DPR);
+        if (draftMemo.m) for (const c of copies()) drawUpliftDraft(octx, c, draftMemo.m, g, ctx.DPR);
       }
       if (m === "edit" && editSubSig.value === "terrain" && ptr.mxy && ctx.grid) {   // 地形笔刷环（按 grid.step 定径；气候页按分区格）
         drawBrushRing(octx, cam(), ptr.mxy[0], ptr.mxy[1], climAxis ? (brushRadiusCells(ctx.meta, "clim", brushSizeSig.value) + 0.5) * zoneStep(ctx.meta)
@@ -101,7 +103,7 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
         if (ptr.mxy) { const ll = unproject(cam(), ptr.mxy[0], ptr.mxy[1]); pts.push([dataLon(ctx.meta, ll[0]), ll[1]]); }
         if (pts.length >= 2) {
           octx.save(); octx.globalAlpha = 0.85; octx.scale(ctx.DPR, ctx.DPR);
-          drawOp(octx, cam(), { kind: od.kind, pts: opPts(od.kind, pts), w: OP_W0[od.kind] }, world, false);
+          for (const c of copies()) drawOp(octx, c, { kind: od.kind, pts: opPts(od.kind, pts), w: OP_W0[od.kind] }, world, false);
           octx.restore();
         }
       }
@@ -111,8 +113,8 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
         if (pts.length >= 2) {
           const est = EDGE_STYLE[ptr.opStroke.free];
           octx.save(); octx.globalAlpha = 0.7; octx.scale(ctx.DPR, ctx.DPR);
-          const pp = projectSeq(cam(), pts);
-          octx.beginPath(); pp.forEach((p, i) => i ? octx.lineTo(p[0], p[1]) : octx.moveTo(p[0], p[1]));
+          octx.beginPath();
+          for (const c of copies()) projectSeq(c, pts).forEach((p, i) => i ? octx.lineTo(p[0], p[1]) : octx.moveTo(p[0], p[1]));
           octx.lineWidth = est.w; octx.strokeStyle = est.color; octx.lineJoin = "round"; octx.lineCap = "round"; octx.stroke();
           octx.restore();
         }
@@ -128,8 +130,8 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
         if (fn) {
           const st = EDGE_STYLE[linkTypeSig.value] || EDGE_STYLE.road;
           let p: [number, number] | null = null, bd = Infinity;
-          for (const shift of visibleWorldCopies(cam(), ctx.meta)) {   // 多拷贝取离光标最近的一份投影
-            const q = project({ ...cam(), lonShift: shift }, fn.lon, fn.lat);
+          for (const c of copies()) {   // 多拷贝取离光标最近的一份投影
+            const q = project(c, fn.lon, fn.lat);
             const dd = Math.hypot(q[0] - ptr.mxy[0], q[1] - ptr.mxy[1]);
             if (dd < bd) { bd = dd; p = q; }
           }

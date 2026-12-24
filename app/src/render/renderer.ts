@@ -32,7 +32,7 @@ export interface TerrainRenderOpts { flat?: boolean; contour?: boolean; wrap?: b
 /** 气候分区的渲染输入：wt 随分区栅格换代（CPU 按它补画变了的那片），looks 随 meta（key 进两端的跳帧指纹与瓦片键） */
 export interface TerrainZones { wt: ZoneWeights; looks: ZoneLooks }
 
-/** 渲染选项唯一装配点（帧循环 / 高清出图 / 缩略图三处共用）：等高距＝调用方经 contourStepOf 取的那一档（抽象单位）、纸色与雪线按 meta、气候分区＝core/climzone.zoneField、
+/** 渲染选项唯一装配点（只有帧绘制调它；出图与缩略图取帧绘制画好的画布，不另画地形）：等高距＝调用方经 contourStepOf 取的那一档（抽象单位）、纸色与雪线按 meta、气候分区＝core/climzone.zoneField、
     河＝rivers.riverSet（只给观感底图且河流层开着；叠加层按同一份跳过这些段，推演底图上宽河照旧是线）、
     增益＝shadeGain × 本机「山影深浅」、flat 按底图样式、dpr＝画布当前设备像素比、px＝可见区物理像素（host.pxSize）。等高线仍是独立图层，推演底图不替它做主。 */
 export function terrainOpts(meta: Meta, degPerPx: number, layers: Record<string, boolean>, relief: number, style: TerrainStyle, dpr: number, px: [number, number], cStep: number, zones: ZoneField | null, rivers: RiverSet | null): TerrainRenderOpts {
@@ -42,19 +42,20 @@ export function terrainOpts(meta: Meta, degPerPx: number, layers: Record<string,
     rivers: rivers && style === "shaded" && layers.river !== false ? { set: rivers, thr: riverThr(degPerPx) } : undefined,
     gain: shadeGain(meta, degPerPx) * relief, dpr, px };
 }
-/** 等距的取场与取档：三个渲染调用点与注记都经此，等距才不会「落笔即变、落地又变」，注记也才与线同一档。
+/** 等距的取场与取档：渲染器与注记吃同一次取的档，等距才不会「落笔即变、落地又变」，注记也才与线同一档。
     场＝落定的规则场优先（演算中沿用上一份），没有就用当前规则场；ws＝屏上粗格场所出的水面（与 grid 成对）；坡度按**视口窗**统计（放大进山不再按整图的 75 分位算＝线距不随放大变密），
-    高程范围按全场（「整幅至少四级」是整张图的承诺，不随视窗变）；上一档按 meta 记忆＝换档带迟滞（平移中统计量小幅漂移不来回跳）。没有网格＝无场手感。 */
+    高程范围按全场（「整幅至少四级」是整张图的承诺，不随视窗变）；上一档按 meta 记忆＝换档带迟滞（平移中统计量小幅漂移不来回跳）。没有网格＝无场手感。
+    @param onScreen 屏上的取景传 true；临时取景（整幅出图）传 false：不读不写那份记忆，否则还原相机之后屏上换了档 */
 const lastStep = new WeakMap<Meta, number>();
-export function contourStepOf(meta: Meta, degPerPx: number, grid: Grid | null, ws: Float32Array | null, landed: RuleField | null, current: RuleField | null, view: BBox): ContourStep {
+export function contourStepOf(meta: Meta, degPerPx: number, grid: Grid | null, ws: Float32Array | null, landed: RuleField | null, current: RuleField | null, view: BBox, onScreen: boolean): ContourStep {
   const f = landed || current;
   let stats = null;
   if (grid && ws && f) {
     const whole = contourStats(f, grid, ws, meta), win = statsWindow(f, view, meta.worldModel !== "flat");
     stats = win ? { slope75: contourStats(f, grid, ws, meta, win).slope75, rangeM: whole.rangeM } : whole;
   }
-  const cs = contourStepFor(degPerPx, meta, stats, lastStep.get(meta));
-  lastStep.set(meta, cs.m);
+  const cs = contourStepFor(degPerPx, meta, stats, onScreen ? lastStep.get(meta) : undefined);
+  if (onScreen) lastStep.set(meta, cs.m);
   return cs;
 }
 /** 视口 → 统计窗（场格半开矩形）：视口的边向外量化到「⅛ 视口边长的 2 的幂」格＝挪过约八分之一屏才换窗、窗至多比视口大四分之一——
@@ -93,15 +94,15 @@ export interface TerrainRenderer {
 
 /**
  * 着色器在后台编（冷缓存十几秒），编完或判定退 CPU 才兑现；期间主线程不等。
- * @returns null＝着色器没建成而 canvas 已锁进 GL（见 createTerrainGL 的 "stale"），在它上面建不了任何渲染器：调用方必须刷新页面，下一次会走探针、正常退 CPU
+ * @param opts.onRestoreFail 上下文丢失、恢复之后着色器没能重编成：地形从此空白，调用方要告诉用户刷新
+ * @returns null＝着色器没建成而 canvas 已锁进 GL，在它上面建不了任何渲染器：调用方只能刷新页面，并且要防着没完没了地刷
  */
 export async function createTerrainRenderer(
-  canvas: HTMLCanvasElement, opts?: { force?: "cpu" | "webgl2" }
+  canvas: HTMLCanvasElement, opts: { force?: "cpu" | "webgl2"; onRestoreFail: () => void }
 ): Promise<TerrainRenderer | null> {
-  if (opts?.force !== "cpu") {
+  if (opts.force !== "cpu") {
     try {
-      const gl = await createTerrainGL(canvas);
-      if (gl === "stale") return null;
+      const gl = await createTerrainGL(canvas, opts.onRestoreFail);
       if (gl) return gl;
     } catch (e) {
       console.warn("WebGL2 初始化失败，退回 CPU 瓦片：", e);

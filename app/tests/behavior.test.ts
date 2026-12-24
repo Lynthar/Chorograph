@@ -1830,12 +1830,12 @@ describe("拾取图层门（绘制与拾取同源，防隐形可选）", () => {
     const f = coarseField(grid, data);
     const west = { lonMin: 0.02, lonMax: 0.22, latMin: 0.02, latMax: 0.14 }, east = { lonMin: 0.40, lonMax: 0.60, latMin: 0.02, latMax: 0.14 };
     const whole = { lonMin: -0.1, lonMax: 0.8, latMin: -0.1, latMax: 0.3 };
-    assert.strictEqual(contourStepOf({ ...F }, 0.001, grid, waterSurface(F, grid), f, null, west).m, 10, "西半幅视口：缓坡＝地板");
-    assert.strictEqual(contourStepOf({ ...F }, 0.001, grid, waterSurface(F, grid), f, null, east).m, 1000, "东半幅视口：陡坡＝1000 m");
+    assert.strictEqual(contourStepOf({ ...F }, 0.001, grid, waterSurface(F, grid), f, null, west, true).m, 10, "西半幅视口：缓坡＝地板");
+    assert.strictEqual(contourStepOf({ ...F }, 0.001, grid, waterSurface(F, grid), f, null, east, true).m, 1000, "东半幅视口：陡坡＝1000 m");
     const M = { ...F };
-    assert.strictEqual(contourStepOf(M, 0.001, grid, waterSurface(F, grid), f, null, whole).m, contourStepFor(0.001, F, contourStats(f, grid, waterSurface(F, grid), F)).m, "整幅视角＝全场统计");
-    assert.strictEqual(contourStepOf(M, 0.001, grid, waterSurface(F, grid), f, null, east).m, 1000, "同一 meta 换视口照常换档（东半幅）");
-    assert.strictEqual(contourStepOf({ ...F }, 0.001, null, null, null, null, east).m, contourStepFor(0.001, F, null).m, "没有网格＝无场手感");
+    assert.strictEqual(contourStepOf(M, 0.001, grid, waterSurface(F, grid), f, null, whole, true).m, contourStepFor(0.001, F, contourStats(f, grid, waterSurface(F, grid), F)).m, "整幅视角＝全场统计");
+    assert.strictEqual(contourStepOf(M, 0.001, grid, waterSurface(F, grid), f, null, east, true).m, 1000, "同一 meta 换视口照常换档（东半幅）");
+    assert.strictEqual(contourStepOf({ ...F }, 0.001, null, null, null, null, east, true).m, contourStepFor(0.001, F, null).m, "没有网格＝无场手感");
   });
   it("pinnedStackH：屏幕角标注堆的占高（出图图例据此让开 se）", () => {
     const T = 3107;
