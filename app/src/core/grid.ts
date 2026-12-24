@@ -188,7 +188,7 @@ export function overrideDiff(a: TerrainOverride[] | undefined, b: TerrainOverrid
   return out;
 }
 
-/** 官道降低沿途寻路代价：当年生效的道路连线（连两个地点的直线，或自由折线逐段）标记所经格（"r,c"） */
+/** 官道降低沿途寻路代价：当年生效的道路连线（连两个地点的直线，或自由折线逐段）标记所经的图幅内的格（"r,c"） */
 export function roadCellSet(nodes: WorldNode[], edges: Edge[], yearNow: number, grid: Grid): Set<string> {
   /* ⚠ 建索引而非 `nodes.find`：本函数在**每次网格重建、拨年与编辑**后都跑（host 与 boot 两个调用点），
      原先每条 road 边查两次、每次 O(N)——几千地点 + 上千官道即每次拨年千万次字符串比较，拖时间轴直接卡住。
@@ -197,7 +197,12 @@ export function roadCellSet(nodes: WorldNode[], edges: Edge[], yearNow: number, 
   const idx = new Map<string, WorldNode>();
   for (const n of nodes) if (!idx.has(n.id)) idx.set(n.id, n);
   const byId = (id: string) => idx.get(id);
-  const s = new Set<string>();
+  const s = new Set<string>(), { bb, cols, rows } = grid, seen = new Uint8Array(cols * rows);
+  /* 图幅外的格没有人查，不记；先认位图再进集合，同一段路重复多少条都便宜 */
+  const put = (r: number, c: number): void => {
+    if (!(r >= 0 && c >= 0 && r < rows && c < cols) || seen[r * cols + c]) return;
+    seen[r * cols + c] = 1; s.add(r + "," + c);
+  };
   const mark = (a: { lon: number; lat: number }, b: { lon: number; lat: number }): void => {
     if (grid.step >= 1) {
       /* 1° 及更粗的网格：40 段定数采样（黄金基准逐位不变）。⚠ 判据是**格粗不粗**不是图种
@@ -206,16 +211,21 @@ export function roadCellSet(nodes: WorldNode[], edges: Edge[], yearNow: number, 
       const N = 40;
       for (let i = 0; i <= N; i++) {
         const lon = a.lon + (b.lon - a.lon) * i / N, lat = a.lat + (b.lat - a.lat) * i / N;
-        const c = Math.floor((lon - grid.bb.lonMin) / grid.step), r = Math.floor((lat - grid.bb.latMin) / grid.step);
-        s.add(r + "," + c);
+        put(Math.floor((lat - bb.latMin) / grid.step), Math.floor((lon - bb.lonMin) / grid.step));
       }
       return;
     }
+    /* 地点的坐标来自存档，一端在天边的线逐格走停不下来：先裁进四边各外扩一幅的范围。端点离图幅不到一幅的不动，落格逐位照旧 */
+    const W = bb.lonMax - bb.lonMin, H = bb.latMax - bb.latMin, x0 = +a.lon, y0 = +a.lat, x1 = +b.lon, y1 = +b.lat;
+    const t = segClipRect(x0, y0, x1, y1, bb.lonMin - W, bb.latMin - H, bb.lonMax + W, bb.latMax + H);
+    if (!t) return;
+    const at = (k: number): [number, number] => [x0 + (x1 - x0) * k, y0 + (y1 - y0) * k];
+    const [ax, ay] = t[0] > 0 ? at(t[0]) : [x0, y0], [bx, by] = t[1] < 1 ? at(t[1]) : [x1, y1];
     /* 细网格（2026-07 特化 P0，当时只有战术图会走到）：定数采样步距达 3 格/段＝官道减速带断续、A* 不认路,
        且对角线在格内的弦可任意短（近角掠过）,加密倍率关不死漏格——改精确走格
        （Amanatides-Woo：按与格线的交点次序逐格推进,含起讫格;角上取整偏向恒定,无漏无飞格）。 */
-    const ux0 = (a.lon - grid.bb.lonMin) / grid.step, uy0 = (a.lat - grid.bb.latMin) / grid.step;
-    const ux1 = (b.lon - grid.bb.lonMin) / grid.step, uy1 = (b.lat - grid.bb.latMin) / grid.step;
+    const ux0 = (ax - bb.lonMin) / grid.step, uy0 = (ay - bb.latMin) / grid.step;
+    const ux1 = (bx - bb.lonMin) / grid.step, uy1 = (by - bb.latMin) / grid.step;
     let cx = Math.floor(ux0), cy = Math.floor(uy0);
     const gx = Math.floor(ux1), gy = Math.floor(uy1);
     const dx = ux1 - ux0, dy = uy1 - uy0;
@@ -223,14 +233,13 @@ export function roadCellSet(nodes: WorldNode[], edges: Edge[], yearNow: number, 
     const tdx = dx === 0 ? Infinity : Math.abs(1 / dx), tdy = dy === 0 ? Infinity : Math.abs(1 / dy);
     let tmx = dx === 0 ? Infinity : (dx > 0 ? cx + 1 - ux0 : ux0 - cx) * tdx;
     let tmy = dy === 0 ? Infinity : (dy > 0 ? cy + 1 - uy0 : uy0 - cy) * tdy;
-    s.add(cy + "," + cx);
+    put(cy, cx);
     for (let i = Math.abs(gx - cx) + Math.abs(gy - cy); i > 0 && (cx !== gx || cy !== gy); i--) {
       if (tmx < tmy) { cx += sx; tmx += tdx; } else { cy += sy; tmy += tdy; }
-      s.add(cy + "," + cx);
+      put(cy, cx);
     }
-    s.add(gy + "," + gx);   // 端点恰落格线时浮点可致提前收尾——终点格（乙地所在格）恒补
+    put(gy, gx);   // 端点恰落格线时浮点可致提前收尾——终点格（乙地所在格）恒补
   };
-  const { bb } = grid;
   for (const e of edges) {
     if (e.type !== "road" || !activeAt(e, yearNow)) continue;
     if (Array.isArray(e.pts) && e.pts.length >= 2) {

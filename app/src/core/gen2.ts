@@ -19,6 +19,8 @@ export function landFrac(style: Gen2Style, t: number): number {
 }
 /** 宏观格封顶格数：生成在开图链上同步跑，稳态求解随格数超线性增长（128² 约 30–50 ms、256² 约 0.2–0.3 s） */
 export const MACRO_CAP = 16384;
+/** 宏观格一条边的上限：另一条边撞上 8 格的下限之后，总格数就只靠它封着。长宽比过了 4096 才碰得到 */
+const MACRO_AXIS_MAX = 8192;
 /** 随机种子的值域：v2 没有 v1 那样的相位周期，取用户好认的六位数以内 */
 export const GEN2_SEED_MAX = 999999;
 /** 板块骨架里按宏观格边取的三个量（格边的倍数）：构造带的宽度下限 · 射线走廊的半宽（0.6 格）的平方 · 中轴判据里相邻两格的最近对岸点至少相隔几格 */
@@ -390,22 +392,22 @@ function buildScene(p: Gen2Params, ks: number, G: MacroGeom): Scene {
 
   /* 7. 热点链：顺板块在热点处的运动方向排开，越老越低（同板块的链方向相同）；落在陆上的照样抬升 */
   const R7 = rs(7), chains = isl ? 3 + Math.floor(R7() * 4) : p.style === "multi" ? 1 + Math.floor(R7() * 3) : Math.floor(R7() * 3);
+  /* 节点按 x 排好，每个热点只查 x 够得着的那几个：点数随图幅的线尺度涨，逐点扫全部节点在很大的图上要几十秒 */
+  const byX = Array.from({ length: n }, (_, i) => i).sort((a, b) => P[a].x - P[b].x || a - b);
   for (let k = 0; k < chains; k++) {
     let h0 = -1;
     const Rs = rs(8, k), R = rs(9, k);   // 起点只在洋壳板块的深海上搜：陆壳板块上的海随陆地占比变，搜到别处整条链就换地方
     for (let t = 0; t < 40 && h0 < 0; t++) { const i = Math.floor(Rs() * n), r = (i / cols) | 0, q = i - r * cols; if (!plates[lab[i]].cont && c[i] < -0.5 && r > 2 && q > 2 && r < rows - 3 && q < cols - 3) h0 = i; }
     if (h0 < 0) continue;
     const H = P[h0], v = vel(lab[h0], H), vl = Math.sqrt(dot(v, v)) || 1, L = (700 + 1300 * R()) * ks, gap = 80 + 40 * R(), r0 = 55 + 30 * R();
-    const pts: { X: Pt; h: number; r: number }[] = [];
     const side = cross(nrmAt(H), { x: v.x / vl, y: v.y / vl, z: v.z / vl });   // 间距与横向都抖一抖：等距共线就成了一道虚线
     for (let s = 0; s <= L; s += gap * (0.6 + 0.8 * R())) {
       const h = 1 - s / L, o = (R() - 0.5) * 0.8 * r0;
-      pts.push({ X: onSurf({ x: H.x + v.x / vl * s + side.x * o, y: H.y + v.y / vl * s + side.y * o, z: H.z + v.z / vl * s + side.z * o }), h: h * (0.6 + 0.4 * R()), r: r0 * (0.6 + 0.7 * h) * (0.7 + 0.6 * R()) });
-    }
-    for (let i = 0; i < n; i++) {
-      const Pi = P[i];
-      for (const q of pts) {
-        const d = sub(Pi, q.X), b = q.h * bump(Math.sqrt(dot(d, d)) / q.r);
+      const X = onSurf({ x: H.x + v.x / vl * s + side.x * o, y: H.y + v.y / vl * s + side.y * o, z: H.z + v.z / vl * s + side.z * o }), qh = h * (0.6 + 0.4 * R()), qr = r0 * (0.6 + 0.7 * h) * (0.7 + 0.6 * R());
+      let lo = 0, hi = n;   // 头一个 x ≥ X.x − qr 的节点（两头各放宽 1 km，浮点的末位不会漏掉谁）
+      while (lo < hi) { const mid = Math.floor((lo + hi) / 2); if (P[byX[mid]].x < X.x - qr - 1) lo = mid + 1; else hi = mid; }
+      for (; lo < n && P[byX[lo]].x <= X.x + qr + 1; lo++) {
+        const i = byX[lo], d = sub(P[i], X), b = qh * bump(Math.sqrt(dot(d, d)) / qr);
         if (b > 0) { c[i] += (isl ? 1.4 : 1.2) * b; U[i] += 0.9 * b * mtnK; act[i] = Math.max(act[i], Math.min(1, 3 * b)); }
       }
     }
@@ -623,7 +625,7 @@ export interface Macro {
 export function buildMacro(p: Gen2Params): Macro {
   const { bb } = p, lonS = bb.lonMax - bb.lonMin, latS = bb.latMax - bb.latMin;
   const [Wk, Hk] = extentKm(p), cell = Math.sqrt(Wk * Hk / MACRO_CAP);
-  const cols = Math.max(8, Math.round(Wk / cell)), rows = Math.max(8, Math.round(Hk / cell)), n = cols * rows;
+  const nOf = (km: number): number => Math.max(8, Math.min(MACRO_AXIS_MAX, Math.round(km / cell))), cols = nOf(Wk), rows = nOf(Hk), n = cols * rows;
   const dlon = lonS / cols, dlat = latS / rows, dy = dlat * p.kmd;
   const dx = new Float64Array(rows);
   for (let r = 0; r < rows; r++) dx[r] = dlon * p.kmd * (p.sphere ? Math.max(0.05, cosD(bb.latMin + (r + 0.5) * dlat)) : 1);

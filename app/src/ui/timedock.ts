@@ -54,11 +54,12 @@ export function buildMarks(evs: EvMark[], min: number, max: number, now: number,
   return marks;
 }
 
+const HOUR_WIN_DAYS = 3;
 /** 战术「时」细轨窗口：当前日 ±1（V1 双层坞），钳在时间范围内；跨度 ≤3 日（范围更短则全范围）。
     返回 [w0,w1]，w1=末窗日次日零点（含作可拖上界）。 */
 export function hourWindow(now: number, min: number, max: number): { w0: number; w1: number } {
   const lo = Math.floor(min), hi = Math.floor(max) + 1;
-  const span = Math.max(1, Math.min(3, hi - lo));
+  const span = Math.max(1, Math.min(HOUR_WIN_DAYS, hi - lo));
   let w0 = Math.floor(now) - 1;
   if (w0 > hi - span) w0 = hi - span;
   if (w0 < lo) w0 = lo;
@@ -83,12 +84,13 @@ export function dockRead(s: TimeSlots, t: number, playing: boolean): { main: str
 }
 
 export interface SubTick { pct: number; kind: "day" | "noon" | "hour"; label?: string }
-/** 时轨刻度：整日大刻+日名标签、正午中刻+「午」、每 1/时数 日一道小刻。
+/** 时轨刻度：整日大刻+日名标签、正午中刻+「午」、每 1/时数 日一道小刻。按日数数过去、至多三日：拿日戳自己加一走，时刻极大时停不下来。
     ⚠ 时数由历法给（缺省 24＝与旧式逐位同）；奇数时制没有正中那一刻，「午」自然不出。 */
 export function subTicks(w0: number, w1: number, hpd: number, dayLabel: (d: number) => string): SubTick[] {
   const span = w1 - w0, out: SubTick[] = [];
-  const noon = hpd % 2 === 0 ? hpd / 2 : -1;
-  for (let d = w0; d < w1; d++) {
+  const noon = hpd % 2 === 0 ? hpd / 2 : -1, days = Math.min(HOUR_WIN_DAYS, Math.ceil(span));
+  for (let i = 0; i < days; i++) {
+    const d = w0 + i;
     out.push({ pct: ((d - w0) / span) * 100, kind: "day", label: dayLabel(d) });
     for (let k = 1; k < hpd; k++) {
       const pct = ((d + k / hpd - w0) / span) * 100;

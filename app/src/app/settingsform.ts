@@ -5,6 +5,7 @@ import { blankTacticalWorld, TAC_DIA_KM, type BlankTacSpec } from "../core/tacti
 import { TPL_NAME, tplOf } from "../core/battlefield.ts";
 import type { Gen2Style } from "../core/gen2.ts";
 import { calOf, parseYearForm } from "../core/calendar.ts";
+import { whenOver } from "../core/time.ts";
 import { CLIMATE, MARK_PX, MARK_SHAPES } from "../core/constants.ts";
 import { erodeMode } from "../core/erode.ts";
 import { kmPerDeg, kmPerDegXY, lonRefOf } from "../core/geo.ts";
@@ -207,9 +208,9 @@ function strategicSpec(v: Form, c: CreateCtx): BlankWorldSpec {
 
 /** 战场恒平面：每度里程不在面板上，照带来的那张图，没有就用 blankTacticalWorld 自己的缺省 */
 function tacticalSpec(v: Form, c: CreateCtx): BlankTacSpec {
-  const calendar = calendarPicked(v, c), tpl = v.terrain === "tpl" && tget(TPL_NAME, v.tpl) ? v.tpl as TplKind : undefined;
+  const calendar = calendarPicked(v, c), cal = calOf(calendar), year = parseYearForm(cal, v.byear) ?? 0, tpl = v.terrain === "tpl" && tget(TPL_NAME, v.tpl) ? v.tpl as TplKind : undefined;
   return { 名称: (v.名称 ?? "").trim() || "未命名世界", kmPerDeg: c.from?.kmPerDeg != null ? Math.max(1, +c.from.kmPerDeg || 111) : null,
-    lon: at(v, c, "clon"), lat: at(v, c, "clat"), diaKm: at(v, c, "dia"), battleYear: parseYearForm(calOf(calendar), v.byear) ?? 0, calendar,
+    lon: at(v, c, "clon"), lat: at(v, c, "clat"), diaKm: at(v, c, "dia"), battleYear: whenOver(cal, false, year) ? 0 : year, calendar,
     /* 战场模板不是一种 TerrainMode：换成模板键交给 blankTacticalWorld（它把地形初稿记成 snapshot） */
     terrain: v.terrain === "tpl" ? "plain" : (v.terrain || "auto") as TerrainMode, tpl, tplSeed: tpl ? seedAt(v, c, "tplSeed") : undefined,
     genSeed: seedAt(v, c, "genSeed"), genStyle: v1Style(v.genStyle), relief: num(v.relief, 0), contourM: positive(v.contourM), vault: (v.vault ?? "").trim() || undefined,

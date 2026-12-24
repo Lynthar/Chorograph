@@ -1,7 +1,16 @@
 /* 时间为基底：任意对象（地点/连线/布景/地形涂改/派系/涂域层）的存在时段判定。
    无 since/until = 全期存在（旧数据零迁移）。战略图 yr=年份，战术图 yr=日戳 T——同一套逻辑。 */
 import { GRID_EPS, calOf, fmtWhen, fmtWhenRange, fromT, monthsOf, quantT, yearMonthT, yearSpanT, type CalendarSpec } from "./calendar.ts";
+import { overMag } from "./util.ts";
 import type { Meta, Owner, PaintLayer, Phase, Timed, World, WorldNode } from "./types.ts";
+
+/** 存档里时刻（年份与日戳）的量级上限。历法至多 999 月 × 9999 日、表单的日期认六位年份，填得出的最大日戳约 9.99 万亿；
+    定小了＝自己建的航点导回来被剔除，上到 2^53（约 9 千万亿）加一天就等于没加 */
+export const TIME_MAX = 1e13;
+/** 这个时刻的量级离谱（数字串同判；不是数的不归它管） */
+export const timeOver = (t: unknown): boolean => overMag(t, TIME_MAX);
+/** 表单里填的时刻收不收：战略图的年份连同后一年折成日数也要在上限之内，从它生成的战术图日戳就有那么大 */
+export const whenOver = (cal: CalendarSpec, tac: boolean, t: number): boolean => timeOver(tac ? t : (Math.abs(t) + 2) * cal.dpy);
 
 /** 对象在某时刻是否存在：[since, until) 区间，缺省 ±∞ */
 export function activeAt(o: Timed, yr: number): boolean {
@@ -96,12 +105,17 @@ export const dragTo = (s: TimeSlots, t: number, r: Ends): number => within(slotT
 
 /* —— 相位（战术图分帧命名时刻,2026-07 特化）—— */
 
+/** 相位的时刻：数，或写成文本的数；别的（含空串与量级离谱的）＝NaN */
+export function phaseT(p: unknown): number {
+  const t = p && typeof p === "object" ? (p as Record<string, unknown>).t : null, v = typeof t === "number" ? t : typeof t === "string" && t.trim() ? +t : NaN;
+  return isFinite(v) && !timeOver(v) ? v : NaN;
+}
 /** 相位表：过滤坏项（非对象/t 非数）+ 按时刻升序。旧档/手编档 phases 可为任意垃圾——防御在此,
     消费端（时间坞的标记与相位浮层/分帧出图/PgUp·PgDn）一律经此读取。 */
 export function phasesOf(meta: Meta | undefined): Phase[] {
-  const raw = meta && Array.isArray(meta.phases) ? meta.phases : [];
-  return raw.filter((p): p is Phase => !!p && typeof p === "object" && isFinite(+(p as Phase).t))
-    .slice().sort((a, b) => a.t - b.t);
+  const raw: unknown[] = meta && Array.isArray(meta.phases) ? meta.phases : [];
+  return raw.flatMap(p => { const t = phaseT(p); return isFinite(t) ? [(p as Phase).t === t ? p as Phase : { ...(p as Phase), t }] : []; })
+    .sort((a, b) => a.t - b.t);
 }
 
 /** 时间轴范围内的相位：时间轴上的记号、播放的停点、分帧出图用的是同一批 */
@@ -213,9 +227,9 @@ export function strategicExtent(world: World): { lo: number; hi: number } | null
   return hi >= lo ? { lo, hi } : null;
 }
 
-/** 用户在时间轴上设的起止（meta.span）成不成形：两个有限数、起早于止。不成形的按没设 */
+/** 用户在时间轴上设的起止（meta.span）成不成形：两个有限数、量级不离谱、起早于止。不成形的按没设 */
 export const spanOk = (v: unknown): v is [number, number] =>
-  Array.isArray(v) && v.length === 2 && v.every(t => typeof t === "number" && isFinite(t)) && v[0] < v[1];
+  Array.isArray(v) && v.length === 2 && v.every(t => typeof t === "number" && isFinite(t) && !timeOver(t)) && v[0] < v[1];
 
 export interface YearRange extends Ends { year: number }
 

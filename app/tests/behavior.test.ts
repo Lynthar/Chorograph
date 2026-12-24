@@ -1356,20 +1356,41 @@ describe("战场表达（柱B）：微地物/工事线/主帅", () => {
     assert.ok(!("strength" in w.units[2]), "空串＝无兵力");
     assert.ok(!("note" in w.units[2]), "空串不该留下一条空说明");
   });
+  const VIEW = { w: 400, h: 300 };
   it("wallTeeth：直线等距布齿（起步 0.6×gap）、齿垂直于线、reverse 翻面", () => {
-    const teeth = wallTeeth([[0, 0], [100, 0]], 9, 4.5);
+    const teeth = wallTeeth([[0, 0], [100, 0]], 9, 4.5, VIEW);
     assert.strictEqual(teeth.length, 11, "5.4 起每 9px 一齿至 95.4");
     close(teeth[0].x, 5.4); close(teeth[0].y, 0);
     close(teeth[0].tx, 5.4); close(teeth[0].ty, -4.5);   // 行进向右,左侧=屏幕上方（y 向下）
-    const rev = wallTeeth([[0, 0], [100, 0]], 9, 4.5, true);
+    const rev = wallTeeth([[0, 0], [100, 0]], 9, 4.5, VIEW, true);
     close(rev[0].ty, 4.5, 6);                             // 翻面=下方
   });
   it("wallTeeth：跨段累计弧长（拐角不重置步进）、<0.5px 短段跳过不崩", () => {
-    const teeth = wallTeeth([[0, 0], [10, 0], [10, 0.1], [10, 40]], 9, 4.5);
+    const teeth = wallTeeth([[0, 0], [10, 0], [10, 0.1], [10, 40]], 9, 4.5, VIEW);
     assert.strictEqual(teeth.length, 5, "总弧长 50：5.4/14.4/23.4/32.4/41.4");
     const past = teeth.filter(t => t.y > 0.2);            // 拐角后落在竖段上的齿
     assert.strictEqual(past.length, 4);
     for (const t of past) { close(t.x, 10); close(t.tx, 14.5); }   // 行进向下,左侧=+x
+  });
+  it("wallTeeth：伸到屏外很远的线只布看得见的齿，齿位与从头走过来的一样", () => {
+    const seenIn = (ts: { x: number; y: number }[]) => ts.filter(t => t.x >= 0 && t.x <= 400 && t.y >= 0 && t.y <= 300);
+    /* 参照：整条线挪进一个装得下它的视口里走一遍，再挪回来 */
+    const S = 2e6, all = (pts: [number, number][]) => seenIn(wallTeeth(pts.map(p => [p[0] + S, p[1] + S]), 9, 4.5, { w: 2 * S, h: 2 * S }).map(t => ({ x: t.x - S, y: t.y - S })));
+    for (const pts of [[[0, 10], [1e6, 10]], [[-1e6, 10], [400, 10]], [[-90000, 20], [90, 20], [90, 200], [90000, 200]], [[5, 5], [300, 280]]] as [number, number][][]) {
+      const got = wallTeeth(pts, 9, 4.5, VIEW), want = all(pts), seen = seenIn(got);
+      assert.ok(got.length < 200, `布了 ${got.length} 个`);
+      assert.strictEqual(seen.length, want.length);
+      seen.forEach((t, i) => { close(t.x, want[i].x, 4); close(t.y, want[i].y, 4); });
+    }
+  });
+  it("带逐点宽、两头落在水里的河：一端在天边也只切看得见的那截", () => {
+    let calls = 0;
+    const cam: Camera = { lon0: 0, lat0: 0, degPerPx: 0.001, w: 400, h: 300, flat: true }, meta = { worldModel: "flat", kmPerDeg: 111, bbox: { lonMin: -1, lonMax: 1, latMin: -1, latMax: 1 }, terrain: "plain", gridN: 20 } as Meta;
+    const ctx = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, { set: (t, k, v) => { t[k as string] = v; return true; },
+      get: (t, k) => k in t ? t[k as string] : () => { if (++calls > 20000) throw new Error("沿整条线切段"); } });
+    const e = { type: "river", widthM: 80, ws: [80, 60, 60], pts: [[-0.1, 0], [0.1, 0.05], [1e4, 0.1]] }, grid = buildGridCells(meta, [{ lon: -0.1, lat: 0, t: "water" }], 0);
+    drawEdges(ctx as unknown as CanvasRenderingContext2D, cam, meta, { meta, factions: [], nodes: [], decor: [], units: [], edges: [e] } as unknown as World, 0, new Map(), {}, null, grid);
+    assert.ok(calls > 20);
   });
   it("validate：各线型都可用自由折线 pts；没有 pts 又没有两端的照旧警告", () => {
     for (const type of Object.keys(EDGE_STYLE)) {

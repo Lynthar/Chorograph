@@ -6,7 +6,7 @@ import { tget } from "../core/util.ts";
 import { activeAt, opVisibleAt } from "../core/time.ts";
 import { project, projectSeq, viewCosK, type Camera } from "../core/projection.ts";
 import { kmPerDeg } from "../core/geo.ts";
-import { meander } from "../core/geometry.ts";
+import { meander, segInView, strideTo } from "../core/geometry.ts";
 import { RIVER_WATER_PX, riverGeom, riverSD, riverWidest, type RiverGeom, type TerrainRivers } from "./rivers.ts";
 import { MEANDER_LAM_MAX, meanderFade, meanderLamM } from "./meander.ts";
 import { FP_CORE, FP_KW, RIV_WIDTH } from "../core/constants.ts";
@@ -139,7 +139,7 @@ const FADE_STEP = 6;
 /** 带逐点宽、宽到画成水面、或首尾落在水里的河。wet[k]＝第 k 段由地形渲染器当水画（null＝一段都不是）：这里跳过，选中时沿两岸描红晕；
     其余段按逐点宽画线（选中红晕、白衬底、河蓝），挨着水面段的那一头不补圆头——线头压在水面上会露出一截白衬底。
     fh / ft 是首 / 尾渐隐的弧长（px，0＝不渐隐），这段里的线淡到 0；th / tt 是首 / 尾收尖的弧长，这段里线宽从 0 长到满 */
-function drawRiverVar(ctx: CanvasRenderingContext2D, P0: [number, number][], px0: number[], wet: boolean[] | null, fh: number, ft: number, th: number, tt: number, selected: boolean): void {
+function drawRiverVar(ctx: CanvasRenderingContext2D, cam: Camera, P0: [number, number][], px0: number[], wet: boolean[] | null, fh: number, ft: number, th: number, tt: number, selected: boolean): void {
   /* 弧长、渐隐与收尖段细分、逐段透明度；par＝细分后的小段属于原折线的哪一段 */
   const S0 = [0];
   for (let k = 1; k < P0.length; k++) S0.push(S0[k - 1] + Math.hypot(P0[k][0] - P0[k - 1][0], P0[k][1] - P0[k - 1][1]));
@@ -148,8 +148,9 @@ function drawRiverVar(ctx: CanvasRenderingContext2D, P0: [number, number][], px0
   const P: [number, number][] = [P0[0]], px = [px0[0] * taper(0)], A: number[] = [], par: number[] = [];
   for (let k = 0; k < P0.length - 1; k++) {
     const s0 = S0[k], s1 = S0[k + 1], fade = (fh > 0 && s0 < fh) || (ft > 0 && s1 > L - ft), cut = fade || (th > 0 && s0 < th) || (tt > 0 && s1 > L - tt);
-    const m = cut ? Math.max(1, Math.ceil((s1 - s0) / FADE_STEP)) : 1;
+    const m = cut ? Math.max(1, Math.ceil((s1 - s0) / FADE_STEP)) : 1, v = m > 1 ? segInView(P0[k], P0[k + 1], cam, 32 + Math.max(px0[k], px0[k + 1])) : null;
     for (let t = 1; t <= m; t++) {
+      if (m > 1) { if (!v || t > Math.ceil(v[1] * m)) t = m; else t = Math.max(t, Math.floor(v[0] * m)); }   // 看不见的几小段合成一段
       const u = t / m, uh = (t - 0.5) / m;
       P.push(t === m ? P0[k + 1] : [P0[k][0] + (P0[k + 1][0] - P0[k][0]) * u, P0[k][1] + (P0[k + 1][1] - P0[k][1]) * u]);
       px.push((px0[k] + (px0[k + 1] - px0[k]) * u) * taper(s0 + (s1 - s0) * u));
@@ -216,24 +217,25 @@ function strokeRiver(ctx: CanvasRenderingContext2D, pts: [number, number][], wpx
    齿距 9px·齿长 4.5px；缺省齿在画线方向左侧，reverse 翻右（岸线惯例＝齿朝水）。
    渲染先行**寻路不吃**（route/grid 无 wall 分支，平价不动）；要吃只走战术分支另议。 —— */
 export interface WallTooth { x: number; y: number; tx: number; ty: number }
-/** 齿位（纯几何，node:test 锁；工事线与作战线的防线共用）：起步 0.6×gap、跨段累计弧长、短段跳过 */
-export function wallTeeth(pts: [number, number][], gap: number, len: number, rev?: boolean): WallTooth[] {
+/** 齿位（纯几何，node:test 锁；工事线与作战线的防线共用）：起步 0.6×gap、跨段累计弧长、短段跳过；只给视口里（外扩齿长）看得见的 */
+export function wallTeeth(pts: [number, number][], gap: number, len: number, view: { w: number; h: number }, rev?: boolean): WallTooth[] {
   const out: WallTooth[] = [];
   let acc = 0, next = gap * 0.6;
   for (let i = 1; i < pts.length; i++) {
     const ax = pts[i - 1][0], ay = pts[i - 1][1], bx = pts[i][0], by = pts[i][1];
     const seg = Math.hypot(bx - ax, by - ay); if (seg < 0.5) { acc += seg; continue; }
-    const ux = (bx - ax) / seg, uy = (by - ay) / seg, s = rev ? -1 : 1, nx = s * uy, ny = -s * ux;
-    while (next <= acc + seg) {
+    const ux = (bx - ax) / seg, uy = (by - ay) / seg, s = rev ? -1 : 1, nx = s * uy, ny = -s * ux, t = segInView(pts[i - 1], pts[i], view, len + 4);
+    if (t && t[0] > 0) next = strideTo(next, gap, acc + seg * t[0]);
+    while (t && next <= acc + seg * t[1]) {
       const px = ax + ux * (next - acc), py = ay + uy * (next - acc);
       out.push({ x: px, y: py, tx: px + nx * len, ty: py + ny * len });
       next += gap;
     }
-    acc += seg;
+    acc += seg; next = strideTo(next, gap, acc);
   }
   return out;
 }
-function strokeWall(ctx: CanvasRenderingContext2D, pts: [number, number][], selected: boolean, rev: boolean, dash?: number[] | null): void {
+function strokeWall(ctx: CanvasRenderingContext2D, cam: Camera, pts: [number, number][], selected: boolean, rev: boolean, dash?: number[] | null): void {
   const st = EDGE_STYLE.wall;
   const trace = () => { ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); ctx.stroke(); };
   ctx.lineJoin = "round"; ctx.lineCap = "round";
@@ -243,7 +245,7 @@ function strokeWall(ctx: CanvasRenderingContext2D, pts: [number, number][], sele
   ctx.strokeStyle = st.color; ctx.lineWidth = st.w; trace();
   ctx.setLineDash([]);
   ctx.lineWidth = 1.6;
-  for (const t of wallTeeth(pts, 9, 4.5, rev)) { ctx.beginPath(); ctx.moveTo(t.x, t.y); ctx.lineTo(t.tx, t.ty); ctx.stroke(); }
+  for (const t of wallTeeth(pts, 9, 4.5, cam, rev)) { ctx.beginPath(); ctx.moveTo(t.x, t.y); ctx.lineTo(t.tx, t.ty); ctx.stroke(); }
 }
 
 /** 轨道：深色线（归了派系的是派系色）里嵌一段段纸色，描当前路径。可靠性虚线时深色线断开，每一段正中留一小截纸色，仍认得出是轨道 */
@@ -280,12 +282,12 @@ function strokeEdge(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta | und
     const wseg = rv && !dash ? sh.g.slice(1).map((g, k) => Math.min(sh.g[k], g) >= rv.thr) : null;
     /* 没有逐点宽、窄于水面门槛、两头都不在水里的照旧三层描边（旧样式逐位不变）；有可靠性虚线的也照旧——水面与渐隐都表达不了虚线 */
     if (dash || (!Array.isArray(e.ws) && !fh && !ft && !sh.tp.some(v => v >= RIVER_WATER_PX))) { const wpx = riverWpx(meta, cam, e); if (riverDrawn(wpx)) strokeRiver(ctx, pp, wpx, selected, dash); }
-    else drawRiverVar(ctx, pp, sh.px, wseg && wseg.some(Boolean) ? wseg : null, fh, ft, head === 0 && !fh ? RIVER_HEAD_PX : 0, head === 1 && !ft ? RIVER_HEAD_PX : 0, selected);
+    else drawRiverVar(ctx, cam, pp, sh.px, wseg && wseg.some(Boolean) ? wseg : null, fh, ft, head === 0 && !fh ? RIVER_HEAD_PX : 0, head === 1 && !ft ? RIVER_HEAD_PX : 0, selected);
     return;
   }
   if (e.type === "wall" && Array.isArray(e.pts) && e.pts.length >= 2) {    // 自由画工事：原样折线（防线有棱角，不柔化）
     const pp = projectSeq(cam, e.pts);
-    if (!offscreenPts(pp, cam)) strokeWall(ctx, pp, selected, !!e.reverse, dash);
+    if (!offscreenPts(pp, cam)) strokeWall(ctx, cam, pp, selected, !!e.reverse, dash);
     return;
   }
   let pp: [number, number][];
@@ -307,7 +309,7 @@ function strokeEdge(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta | und
   }
   const path = (): void => { ctx.beginPath(); pp.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); };
   if (e.type === "wall") {           // 锚定工事（两端点直线；UI 只产自由画，此形态供手编数据）
-    strokeWall(ctx, pp, selected, !!e.reverse, dash);
+    strokeWall(ctx, cam, pp, selected, !!e.reverse, dash);
   } else if (e.type === "rail") {
     path(); strokeRail(ctx, st, selected, dash);
   } else if (e.type === "road") {    // 官道双线（可靠性虚线两层同步，否则亮线从缺口透出）
@@ -383,7 +385,7 @@ export function opLabelPos(pts: [number, number][], tw: number, field?: LabelFie
   return home;
 }
 /** 攻势线沿线的方向标：每 120 px 一个小箭头（离线头 40 px 以内不画），线头不在屏内也看得出往哪走 */
-function opChevrons(ctx: CanvasRenderingContext2D, pts: [number, number][], w: number, col: string): void {
+function opChevrons(ctx: CanvasRenderingContext2D, cam: Camera, pts: [number, number][], w: number, col: string): void {
   let total = 0;
   for (let i = 1; i < pts.length; i++) total += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
   const s = Math.max(6.5, w * 2), gap = 120;
@@ -391,15 +393,16 @@ function opChevrons(ctx: CanvasRenderingContext2D, pts: [number, number][], w: n
   ctx.save(); ctx.lineJoin = "round";
   for (let i = 1; i < pts.length; i++) {
     const a = pts[i - 1], b = pts[i], L = Math.hypot(b[0] - a[0], b[1] - a[1]); if (L < 1e-6) continue;
-    const ux = (b[0] - a[0]) / L, uy = (b[1] - a[1]) / L;
-    for (; acc < L; acc += gap) {
+    const ux = (b[0] - a[0]) / L, uy = (b[1] - a[1]) / L, t = segInView(a, b, cam, s + 4);
+    if (t && t[0] > 0) acc = strideTo(acc, gap, L * t[0]);
+    for (; t && acc < L && acc <= L * t[1]; acc += gap) {
       if (total - (run + acc) < 40) break;
       const x = a[0] + ux * acc, y = a[1] + uy * acc;
       ctx.beginPath(); ctx.moveTo(x + ux * s * .7, y + uy * s * .7);
       ctx.lineTo(x - ux * s * .5 + uy * s * .62, y - uy * s * .5 - ux * s * .62); ctx.lineTo(x - ux * s * .5 - uy * s * .62, y - uy * s * .5 + ux * s * .62); ctx.closePath();
       ctx.strokeStyle = OP_EDGE; ctx.lineWidth = 2.2; ctx.stroke(); ctx.fillStyle = col; ctx.fill();
     }
-    acc -= L; run += L;
+    acc = strideTo(acc, gap, L) - L; run += L;
   }
   ctx.restore();
 }
@@ -433,8 +436,8 @@ export function drawOp(ctx: CanvasRenderingContext2D, cam: Camera, op: Op, world
     if (selected) { ctx.strokeStyle = "rgba(202,164,90,.5)"; ctx.lineWidth = w + 9; trace(); }
     ctx.strokeStyle = "rgba(251,247,234,.8)"; ctx.lineWidth = w + 2; trace();
     ctx.setLineDash(supply ? SUPPLY_DASH : [5, 3.5]); ctx.strokeStyle = col; ctx.lineWidth = w; trace(); ctx.setLineDash([]);
-    if (supply) supplyArrows(ctx, op.reverse ? pts.slice().reverse() : pts, w, col);   // reverse＝掉头（同防线的翻面）
-  } else drawOpBody(ctx, pts, op, col, w, selected, trace);
+    if (supply) supplyArrows(ctx, cam, op.reverse ? pts.slice().reverse() : pts, w, col);   // reverse＝掉头（同防线的翻面）
+  } else drawOpBody(ctx, cam, pts, op, col, w, selected, trace);
   const txt = [op.troop, op.label].filter(Boolean).join("·");
   if (txt) {
     ctx.font = "11px KaiTi,楷体,serif"; ctx.lineWidth = 3; ctx.strokeStyle = "rgba(255,255,255,.88)";
@@ -449,9 +452,11 @@ export const SUPPLY_W = 2, SUPPLY_W_MAX = 2.6;
 const SUPPLY_DASH = [10, 3, 2.5, 3];
 /** 补给线小箭头的间距与离两头的最小距离（px） */
 const SUPPLY_GAP = 70, SUPPLY_END = 24;
+/** 箭头落在视口外这么远以内的照给（px）：箭头自己有宽度 */
+const SUPPLY_VIEW_PAD = 16;
 /** 补给线沿线小箭头的落点（屏幕 px）与朝向（单位向量，＝画线方向）：两头各让 SUPPLY_END、其间均匀，
-    短得放不下两头的也在正中给一个——方向就是这条线要说的事，不能因为短就不画 */
-export function supplyTicks(pts: [number, number][]): { x: number; y: number; ux: number; uy: number }[] {
+    短得放不下两头的也在正中给一个——方向就是这条线要说的事，不能因为短就不画。只给视口里看得见的 */
+export function supplyTicks(pts: [number, number][], view: { w: number; h: number }): { x: number; y: number; ux: number; uy: number }[] {
   const seg: number[] = [];
   let total = 0;
   for (let i = 1; i < pts.length; i++) { const L = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]); seg.push(L); total += L; }
@@ -461,16 +466,20 @@ export function supplyTicks(pts: [number, number][]): { x: number; y: number; ux
   for (let k = 0, i = 0, run = 0; k < n; k++) {
     const d = span > 0 ? SUPPLY_END + span * (k + 0.5) / n : total / 2;
     while (i < seg.length - 1 && (run + seg[i] < d || seg[i] < 1e-6)) run += seg[i++];
-    const a = pts[i], b = pts[i + 1], L = seg[i] || 1, t = Math.min(1, Math.max(0, (d - run) / L));
+    const a = pts[i], b = pts[i + 1], L = seg[i] || 1, t = Math.min(1, Math.max(0, (d - run) / L)), v = segInView(a, b, view, SUPPLY_VIEW_PAD);
+    if (!v || t < v[0] || t > v[1]) {   // 看不见：跳到这一段看得见的那头，没有就跳到段尾
+      if (n > 1) k = Math.max(k, Math.ceil((run + L * (v && t < v[0] ? v[0] : 1) - SUPPLY_END) * n / span - 0.5) - 1);
+      continue;
+    }
     out.push({ x: a[0] + (b[0] - a[0]) * t, y: a[1] + (b[1] - a[1]) * t, ux: (b[0] - a[0]) / L, uy: (b[1] - a[1]) / L });
   }
   return out;
 }
 /** 补给线的沿线小箭头：开口「›」，尖朝画线方向，垫纸色 */
-function supplyArrows(ctx: CanvasRenderingContext2D, pts: [number, number][], w: number, col: string): void {
+function supplyArrows(ctx: CanvasRenderingContext2D, cam: Camera, pts: [number, number][], w: number, col: string): void {
   const s = 3.5 + w * 1.2;
   ctx.save(); ctx.lineCap = "round"; ctx.lineJoin = "round";
-  for (const t of supplyTicks(pts)) {
+  for (const t of supplyTicks(pts, cam)) {
     const chev = () => {
       ctx.beginPath(); ctx.moveTo(t.x - t.ux * s - t.uy * s * 0.8, t.y - t.uy * s + t.ux * s * 0.8);
       ctx.lineTo(t.x, t.y); ctx.lineTo(t.x - t.ux * s + t.uy * s * 0.8, t.y - t.uy * s - t.ux * s * 0.8); ctx.stroke();
@@ -481,7 +490,7 @@ function supplyArrows(ctx: CanvasRenderingContext2D, pts: [number, number][], w:
   ctx.restore();
 }
 /** 攻势线与防线的线身（衬边、主线、箭头或齿） */
-function drawOpBody(ctx: CanvasRenderingContext2D, pts: [number, number][], op: Op, col: string, w: number, selected: boolean, trace: () => void): void {
+function drawOpBody(ctx: CanvasRenderingContext2D, cam: Camera, pts: [number, number][], op: Op, col: string, w: number, selected: boolean, trace: () => void): void {
   if (op.dash) ctx.setLineDash([Math.max(7, w * 2.2), Math.max(5, w * 1.8)]);   // 虚线（佯动/隐蔽/撤退）；箭头与防线齿保持实画
   if (selected) { ctx.strokeStyle = "rgba(202,164,90,.5)"; ctx.lineWidth = w + 9; trace(); }   // 泥金光晕
   const attack = op.kind === "attack";
@@ -489,7 +498,7 @@ function drawOpBody(ctx: CanvasRenderingContext2D, pts: [number, number][], op: 
   ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = w; trace();
   if (op.dash) ctx.setLineDash([]);
   if (attack) {
-    opChevrons(ctx, pts, w, col);
+    opChevrons(ctx, cam, pts, w, col);
     // 攻势线末端箭头（沿最后一段方向，对齐旧参数）
     const n1 = pts[pts.length - 2], n2 = pts[pts.length - 1];
     const dx = n2[0] - n1[0], dy = n2[1] - n1[1], L = Math.hypot(dx, dy) || 1, ux = dx / L, uy = dy / L;
@@ -501,7 +510,7 @@ function drawOpBody(ctx: CanvasRenderingContext2D, pts: [number, number][], op: 
   } else {
     // 防线齿：正面在画线方向左侧，reverse 翻面
     ctx.lineWidth = Math.max(1.4, w * 0.6);
-    for (const t of wallTeeth(pts, 14, Math.max(5, w * 2), op.reverse)) { ctx.beginPath(); ctx.moveTo(t.x, t.y); ctx.lineTo(t.tx, t.ty); ctx.stroke(); }
+    for (const t of wallTeeth(pts, 14, Math.max(5, w * 2), cam, op.reverse)) { ctx.beginPath(); ctx.moveTo(t.x, t.y); ctx.lineTo(t.tx, t.ty); ctx.stroke(); }
   }
 }
 /** 画全部作战线：事件点上的按 opVisibleAt（选中事件＝回看它的全部线、淡一档），独立的线按自己的时段（缺省一直显示） */

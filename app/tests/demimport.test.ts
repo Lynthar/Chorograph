@@ -1,7 +1,7 @@
 /* 导入高程栅格（core/demimport）：合成的栅格块直接喂累加器，建图、展开成快照、看屏上的场 */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { coverAcc, coverAdd, coverGroup, demAcc, demAdd, demAutoKind, demBlankWorld, demFinish, demGrid, demLandform, demLonIssue, demTacSide, lakeMask, type DemGrid, type LevelGeo } from "../src/core/demimport.ts";
+import { coverAcc, coverAdd, coverGroup, demAcc, demAdd, demAutoKind, demBlankWorld, demFinish, demGrid, demLandform, demLonIssue, demTacSide, lakeMask, lakeMaskOk, type DemGrid, type LevelGeo } from "../src/core/demimport.ts";
 import { createTacticalWorld, TAC_DIA_KM } from "../src/core/tactical.ts";
 import { GEO_CAPS } from "../src/core/geojson.ts";
 import { buildGridCells, gridGeom } from "../src/core/grid.ts";
@@ -67,6 +67,13 @@ describe("core/demimport：导入高程栅格", () => {
     assert.ok(Math.abs((m.bbox!.latMax - m.bbox!.latMin) * m.kmPerDeg! - a.side) < 0.05, "图幅范围存四位小数，差在十来米以内");
     const b = demTacSide({ lonMin: 8, lonMax: 9, latMin: 47, latMax: 48 });
     assert.ok(!b.grown && b.side === b.short);
+  });
+  it("水体在最大的战术图与最密的战略图上都画得出", () => {
+    const deg = (km: number): number => km / (6371 * Math.PI / 180), sq = (km: number): BBox => ({ lonMin: 10, lonMax: 10 + deg(km), latMin: 0, latMax: deg(km) });
+    for (const [ext, kind] of [[sq(150), "tactical"], [sq(165), "tactical"], [sq(TAC_DIA_KM[1]), "tactical"], [sq(9000), "strategic"], [{ lonMin: -180, lonMax: 180, latMin: -90, latMax: 90 }, "strategic"]] as const) {
+      const d = demGrid(demBlankWorld(ext, kind, "图", "2026-01-01"), 1e-6);
+      assert.ok(d.k === 1 && lakeMaskOk(d), `${d.cols}×${d.rows}`);
+    }
   });
   it("连到图幅边的低处是海、海底落在样点上；不连边的洼地是低于海面的干地；挨海的格只算陆上的样点", () => {
     const { w, st } = build(() => 380), v = validateWorld(w), s = screen(w);

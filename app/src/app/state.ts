@@ -8,7 +8,7 @@
 import { batch, computed, effect, signal } from "@preact/signals";
 import { EDGE_STYLE, LAYERS, OP_KIND, PRESETS } from "../core/constants.ts";
 import { calOf, fmtT, fmtWhenForm, fmtWhenRange, parseWhenForm, ymdOverflow, type CalendarSpec } from "../core/calendar.ts";
-import { dragTo, fineTimesOf, phasesOf, playLand, playPlan, playTick, startsFine, stepTo, yearRangeOf, type PlayPlan, type TimeSlots } from "../core/time.ts";
+import { dragTo, fineTimesOf, phasesOf, playLand, playPlan, playTick, startsFine, stepTo, whenOver, yearRangeOf, type PlayPlan, type TimeSlots } from "../core/time.ts";
 import { normalizeWorld, type SampleKind } from "../core/world.ts";
 import { objectIssues, type ObjKind } from "../core/validate.ts";
 import { createHistory, terrKey } from "./history.ts";
@@ -757,6 +757,7 @@ export function parseWhenInput(cal: CalendarSpec, tac: boolean, raw: unknown, lo
   const v = parseWhenForm(cal, tac, str);
   if (!str) return v;                                   // 主动清空＝合法操作，不打扰
   if (v == null) { noteWhen(`日期无法识别：${str}${lost}`, true); return v; }
+  if (whenOver(cal, tac, v)) { noteWhen(`时刻太大，记不下：${str}${lost}`, true); return null; }
   if (tac) { const norm = ymdOverflow(cal, str); if (norm) noteWhen(`日期越界，已归一为 ${norm}`, false); }
   return v;
 }

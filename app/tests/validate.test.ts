@@ -102,6 +102,69 @@ const CASES: Record<string, { w: unknown; fatal?: string[]; warnings?: string[] 
       "edges[4].faction|引用了不存在的派系「没有」"
     ]
   },
+  "坐标与公里量大得离谱、星球标定越出值域：各说各的，按边上算": {
+    w: { meta: { planetRadiusKm: 1e12, kmPerDeg: 1e-9 }, nodes: [{ id: "a", type: "city", 名称: "甲", lon: 1e20, lat: 1, radiusKm: 2e9, ranges: [{ km: 3 }, { km: 1e300 }] }, { id: "b", type: "event", lon: 1e6, lat: -1e6, radiusKm: 1e9,
+        ops: [{ kind: "attack", pts: [[1e7, 1], [2, -1e9], [3, 3]] }] }],
+      edges: [{ type: "wall", pts: [[1, 1], [2, 1e30]] }], units: [{ id: "u", kind: "linf", vision: 1e10, track: [{ t: 1, lon: -1e8, lat: 1, frontKm: 1e10 }] }] },
+    warnings: [
+      "meta.planetRadiusKm|星球半径须在 100–500000 km 之间（现为 1000000000000），按 500000 km 计",
+      "meta.kmPerDeg|每度里程须在 1–100000 km 之间（现为 1e-9），按 1 km 计",
+      "nodes[0]|经纬度超出 ±100 万度，打开时钳到边上",
+      "nodes[0].radiusKm|范围半径超出 10 亿 km，打开时按它计",
+      "nodes[0].ranges[1].km|圈的半径超出 10 亿 km，打开时按它计",
+      "nodes[1].ops[0].pts|有 2 个点的经纬度超出 ±100 万度，打开时钳到边上",
+      "edges[0].pts|有 1 个点的经纬度超出 ±100 万度，打开时钳到边上",
+      "units[0].vision|视野半径超出 10 亿 km，打开时按它计",
+      "units[0].track[0]|经纬度超出 ±100 万度，打开时钳到边上",
+      "units[0].track[0].frontKm|正面超出 10 亿 km，打开时按它计"
+    ]
+  },
+  "时刻大得离谱：时段钳到边上，别的当没写": {
+    w: { meta: { battleYear: -1e300, tacSpan: [0, 1e300], span: [0, 1e300], phases: [{ t: 1e300 }, { t: "10", 名称: "二" }, { t: null }, { t: "" }, 7, { t: 3 }] }, factions: [{ id: "f", paint: [{ cells: [], until: 1e300 }] }],
+      nodes: [{ id: "a", type: "event", lon: 1, lat: 1, year: 1e300, owners: [{ since: -1e300, until: 9999 }], ops: [{ kind: "attack", pts: [[1, 1], [2, 2]], since: 2e13 }] }], edges: [],
+      units: [{ id: "u", kind: "linf", track: [{ t: "1e300", lon: 1, lat: 1 }, { t: 1e13, lon: 1, lat: 1 }] }], heightOverrides: [{ lon: 1, lat: 1, dh: 1, until: 1e300 }],
+      baseOverrides: { terrain: [{ lon: 1, lat: 1, t: "hill", since: -2e13 }, { lon: 1, lat: 1, t: 3 }] } },
+    warnings: [
+      "meta.span|时间轴的起止超出 ±10 万亿，打开时将被丢弃，范围按内容定",
+      "meta.battleYear|战役年份超出 ±10 万亿，打开时将被丢弃",
+      "meta.tacSpan|时间轴范围超出 ±10 万亿，打开时将被丢弃",
+      "meta.phases[0]|相位的时刻超出 ±10 万亿，打开时将被剔除",
+      "meta.phases[1].t|相位的时刻存成了文本（现为 \"10\"），打开时转成数",
+      "meta.phases[2]|相位需要数字时刻 t，打开时将被剔除",
+      "meta.phases[3]|相位需要数字时刻 t，打开时将被剔除",
+      "meta.phases[4]|相位需要数字时刻 t，打开时将被剔除",
+      "factions[0].paint[0].until|时刻超出 ±10 万亿，打开时钳到边上",
+      "nodes[0].year|时刻超出 ±10 万亿，打开时将被丢弃",
+      "nodes[0].owners[0].since|时刻超出 ±10 万亿，打开时钳到边上",
+      "nodes[0].ops[0].since|时刻超出 ±10 万亿，打开时钳到边上",
+      "heightOverrides[0].until|时刻超出 ±10 万亿，打开时钳到边上",
+      "baseOverrides.terrain|有 2 项的地形不是文本或时刻超出 ±10 万亿，打开时剔除或钳到边上",
+      "units[0].track[0]|航点的时刻超出 ±10 万亿，打开时将被剔除"
+    ]
+  },
+  "该是文本的不是文本": {
+    w: { meta: { phases: {} }, factions: [{ id: "f", 名称: 3, link: {} }], nodes: [{ id: "a", type: "city", lon: 1, lat: 1, 名称: 1812, link: true }], edges: [{ type: "wall", pts: [[1, 1], [2, 2]], 名称: ["x"] }],
+      units: [{ id: "u", kind: "linf", 名称: 20 }], decor: [{ id: "d", lon: 1, lat: 1 }, { id: "e", kind: 7, lon: 1, lat: 1 }, { kind: "怪", lon: 1e20, lat: 1 }],
+      terrainOverrides: [{ lon: 1, lat: 1, t: 3 }, { lon: 1, lat: 1, t: ["hill"] }, { lon: 1, lat: 1 }] },
+    warnings: [
+      "meta.phases|相位不是数组，打开时将被丢弃",
+      "factions[0].名称|名称不是文本（现为 3），打开时转成文本",
+      "factions[0].link|笔记链接不是文本（现为 {}），打开时将被丢弃",
+      "nodes[0].名称|名称不是文本（现为 1812），打开时转成文本",
+      "nodes[0].link|笔记链接不是文本（现为 true），打开时将被丢弃",
+      "edges[0].名称|名称不是文本（现为 [\"x\"]），打开时将被丢弃",
+      "decor[0].kind|布景印章不是文本（现为 空），打开时将被剔除",
+      "decor[1].kind|布景印章不是文本（现为 7），打开时将被剔除",
+      "decor[2].kind|未知布景印章「怪」",
+      "decor[2]|经纬度超出 ±100 万度，打开时钳到边上",
+      "terrainOverrides[0].t|地形不是文本（现为 3），该项打开时将被剔除",
+      "terrainOverrides[1].t|地形不是文本（现为 [\"hill\"]），该项打开时将被剔除",
+      "terrainOverrides[2].t|未知地形「undefined」",
+      "units[0].名称|名称不是文本（现为 20），打开时转成文本"
+    ]
+  },
+  "认不得的地形初稿": { w: { meta: { terrain: "volcano", genVer: 3 }, nodes: [] }, warnings: ["meta.terrain|未知地形初稿 \"volcano\"（可能出自更新的版本），按示例大陆处理"] },
+  "认不得的生成器版本": { w: { meta: { terrain: "auto", genVer: 3 }, nodes: [] }, warnings: ["meta.genVer|未知生成器版本 3（可能出自更新的版本），按第一版生成，地形与原图不同"] },
   "标注的战场记号": {
     w: { meta: {}, nodes: [{ id: "a", type: "label", 名称: "", lon: 1, lat: 1, mark: "death" }, { id: "b", type: "label", 名称: "字", lon: 1, lat: 1, mark: "toString" }], edges: [] },
     warnings: ["nodes[1].mark|未知战场记号「toString」，只画文字"]

@@ -266,6 +266,7 @@ const NESTED_ANCHORS: Record<string, Anchor> = {
 };
 const GEN2_ANCHORS: Record<string, Anchor> = {
   MACRO_CAP: grid("宏观格数预算"),
+  MACRO_AXIS_MAX: grid("宏观格一条边的格数上限"),
   GEN2_SEED_MAX: none("种子值域"),
   BELT_MIN: extent("宏观格边的倍数（构造带的宽度下限）"),
   CORRIDOR_W2: extent("宏观格边平方的倍数（射线走廊半宽的平方）"),

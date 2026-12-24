@@ -1368,6 +1368,18 @@ describe("部队编辑内核（战术图）", () => {
     applyNodeForm(n, { ...base, vision: "", eyeM: "abc", radar: "0" });
     assert.ok(!("vision" in n) && !("eyeM" in n) && !("radar" in n));
   });
+  it("表单里填 1e999 当没填：地点、连线、部队的数值键都不存无穷大", () => {
+    const w = mkWorld({}), I = "1e999", n = addNode(w, "甲", 1, 1), u = addUnit(w, "部", 1, 1, 0, "u1"), e = { type: "river", pts: [[1, 1], [2, 2]] } as unknown as World["edges"][number];
+    applyNodeForm(n, { 名称: "", note: "", link: "", faction: "", radiusKm: I, since: "", until: "", kv: "", vision: I, eyeM: I, radar: I, radarM: I, radarTgtM: I, ranges: [{ 名称: "", km: I, fire: "arc", arcDeg: "" }] });
+    applyNodeForm(n, { 名称: "", note: "", link: "", kv: "", since: "", until: "", fs: I, pin: "" });
+    applyEdgeForm(e, { 名称: "", note: "", kv: "", since: "", until: "", widthM: I });
+    applyUnitForm(u, { 名称: "", faction: "", kind: "arch", strength: I, full: "1e305", strengthUnit: "10000", speed: I, morale: I, range: I, vision: I, radar: I, eyeM: I, altM: I, frontKm: I, depthKm: I, note: "" });
+    const walk = (o: unknown): void => { if (typeof o === "number") assert.ok(isFinite(o)); else if (o && typeof o === "object") Object.values(o).forEach(walk); };
+    walk(n); walk(e); walk(u);
+    for (const k of ["radiusKm", "vision", "ranges", "fs"]) assert.ok(!(k in n), k);
+    for (const k of ["strength", "full", "speed", "morale", "range", "vision", "frontKm"]) assert.ok(!(k in u), k);
+    assert.ok(!("widthM" in e));
+  });
   it("applyUnitForm：名称空则保留、兵种定默认移动方式、兵力×单位归一为人数、速度>0 才设否则删、火力单值+提交即归一旧多圈", () => {
     const w = mkWorld({ factions: [{ id: "f1", 名称: "东军" }] });
     const u = addUnit(w, "旧名", 1, 1, 0, "u1");

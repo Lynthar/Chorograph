@@ -179,6 +179,7 @@ describe("按面板建新图", () => {
     const child = structuredClone(m); delete child.tpl; delete child.tplSeed;
     assert.strictEqual(create(child, true).meta.terrain, "plain");
   });
+  it("战役年份六位数照收，大到折成日数记不下的按没填", () => assert.deepStrictEqual(["-999999", "1e300"].map(byear => create(null, true, { byear }).meta.battleYear), [-999999, 0]));
   it("战术战场选的气候建出来就有", () => assert.strictEqual(create(null, true, { climate: "polar" }).meta.climate, "polar"));
   it("清空了的框照打开面板时那个数建，读数报的就是建出来的那张", () => {
     const m = blankTacticalWorld({ 名称: "战场", lon: 114, lat: 38, diaKm: 60, battleYear: 5 }, TODAY).meta;

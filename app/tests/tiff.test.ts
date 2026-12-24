@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { deflateSync, inflateSync } from "node:zlib";
 import { openTiff, readBlock, TiffError, type TiffRead } from "../src/core/tiff.ts";
+import { openSource, runImport } from "../src/shell/demimport.ts";
 
 type Tag = [number, number, number[] | string];   // [标签, 类型, 值]
 const SZ: Record<number, number> = { 2: 1, 3: 2, 4: 4, 12: 8, 16: 8 };
@@ -154,5 +155,69 @@ describe("core/tiff：读 GeoTIFF", () => {
     assert.match(await why(one([...imgTags(2, 1, 16, 2, 7, 1, 1), ...geoTags(0, 0, 1)])), /压缩/);
     assert.match(await why(one(imgTags(2, 1, 16, 2, 1, 1, 1))), /地理参考/);
     assert.match(await why(Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8])), /不是 TIFF/);
+  });
+});
+
+describe("core/tiff：不完整与故意撑大的文件", () => {
+  const fails = async (p: Promise<unknown>, re: RegExp): Promise<void> => { await assert.rejects(p, (e: unknown) => e instanceof TiffError && re.test(e.message)); };
+  it("目录在哪里断都报中文的原因，不漏出读越界的英文报错", async () => {
+    const f = tiff([{ tags: [...imgTags(4, 4, 16, 2, 1, 1, 4), ...geoTags(0, 10, 1)], blocks: [new Uint8Array(32)], tiled: false }]);
+    for (let n = 0; n < f.length; n++) await fails(openTiff(reader(f.slice(0, n)), n), /[\u4e00-\u9fff]/);
+  });
+  it("块的数据比尺寸说的少：三种压缩都报出来；长度为 0 的是没写进文件的空块，整块没有数据", async () => {
+    const W = 8, H = 8, full = new Uint8Array(W * H * 2).fill(3), short = full.slice(0, 40);
+    for (const [comp, enc] of [[1, (b: Uint8Array) => b], [5, lzwEnc], [8, (b: Uint8Array) => new Uint8Array(deflateSync(b))]] as [number, (b: Uint8Array) => Uint8Array][]) {
+      const f = tiff([{ tags: [...imgTags(W, H, 16, 2, comp, 1, [8, 8]), ...geoTags(0, 10, 0.1)], blocks: [enc(short)], tiled: true }]);
+      await fails(readBlock((await openTiff(reader(f), f.length)).levels[0], 0, reader(f), inflate), /数据不够/);
+    }
+    const f = tiff([{ tags: [...imgTags(W, H, 16, 2, 8, 1, 4), ...geoTags(0, 10, 0.1)], blocks: [new Uint8Array(deflateSync(full.slice(0, 64))), new Uint8Array(0)], tiled: false }]), L = (await openTiff(reader(f), f.length)).levels[0];
+    assert.ok((await readBlock(L, 0, reader(f), inflate)).every(v => v === 771));
+    assert.ok((await readBlock(L, 1, reader(f), inflate)).every(Number.isNaN));
+  });
+  it("一块大得离谱的不开；不压缩、整幅一条的按行切开，读出来的样点不变", async () => {
+    const huge = tiff([{ tags: [...imgTags(14000, 14000, 16, 2, 8, 1, 14000), ...geoTags(0, 10, 0.001)], blocks: [new Uint8Array(8)], tiled: false }]);
+    await fails(openTiff(reader(huge), huge.length), /14000×14000 像素，太大/);
+    const W = 1500, H = 1501, v = Int16Array.from({ length: W * H }, (_, i) => i % 30011), f = tiff([{ tags: [...imgTags(W, H, 16, 2, 1, 1, H), ...geoTags(0, 10, 0.001)], blocks: [new Uint8Array(v.buffer)], tiled: false }]);
+    const L = (await openTiff(reader(f), f.length)).levels[0], got: number[] = [];
+    assert.ok(L.BY > 1);
+    for (let k = 0; k < L.BY; k++) for (const x of await readBlock(L, k, reader(f), inflate)) if (x === x) got.push(x);
+    assert.deepStrictEqual(Int16Array.from(got), v);
+  });
+  it("用不到的标签不读：挂多大的无关数据都碰不到；几十个目录指着同一张大块表时停下", async () => {
+    let asked = 0;
+    const junk: Tag[] = Array.from({ length: 40 }, (_, i) => [50000 + i, 4, new Array(1000).fill(7)] as Tag), f = tiff([{ tags: [...imgTags(2, 2, 16, 2, 1, 1, 2), ...geoTags(0, 10, 1), ...junk], blocks: [new Uint8Array(8)], tiled: false }]);
+    await openTiff(async (o, l) => { asked += l; return f.slice(o, o + l); }, f.length);
+    assert.ok(asked < 2000, `读了 ${asked} 字节`);
+    /* 假文件：每个目录只有一条 273，都声明三百万个块、指着同一处 */
+    const dir = (at: number): Uint8Array => { const b = new Uint8Array(18), d = new DataView(b.buffer); d.setUint16(0, 1, true); d.setUint16(2, 273, true); d.setUint16(4, 3, true); d.setUint32(6, 3e6, true); d.setUint32(10, 100, true); d.setUint32(14, at + 18, true); return b; };
+    let tables = 0;
+    const read: TiffRead = async (o, l) => { if (l > 1000) { tables++; return new Uint8Array(l); } if (o === 0) { const h = new Uint8Array(l); h[0] = h[1] = 0x49; h[2] = 42; new DataView(h.buffer).setUint32(4, 1e8, true); return h; } const b = dir(1e8 + Math.floor((o - 1e8) / 18) * 18); return b.slice((o - 1e8) % 18, (o - 1e8) % 18 + l); };
+    await fails(openTiff(read, 2e9), /块表太大/);
+    assert.ok(tables <= 6, `读了 ${tables} 张表`);
+  });
+});
+
+describe("shell/demimport：逐块读", () => {
+  const W = 64, H = 64, px = 0.01, rows = 4, strip = (k: number): Uint8Array => { const v = new Int16Array(W * rows).map((_, i) => 100 + k + i % 5); return new Uint8Array(deflateSync(new Uint8Array(v.buffer))); };
+  const file = (blocks: Uint8Array[]): Blob => new Blob([tiff([{ tags: [...imgTags(W, H, 16, 2, 8, 1, rows), ...geoTags(10, 45, px)], blocks, tiled: false }]) as Uint8Array<ArrayBuffer>]);
+  const run = async (b: Blob, on: () => void) => runImport({ dem: await openSource(b, "a.tif"), kind: "tactical", name: "图", today: "2026-01-01" }, on);
+  const good = Array.from({ length: H / rows }, (_, k) => strip(k));
+  it("浏览器的解压接口：解得对，条比要的长时只取要的，尾上的校验和坏了照报", async () => {
+    let n = 0;
+    assert.ok((await run(file(good), () => { n++; })).stats.cells > 0);
+    assert.ok(n > 1);
+    const bomb = new Uint8Array(deflateSync(new Uint8Array(50_000_000))), t = performance.now();
+    await run(file(good.map((b, k) => k === 3 ? bomb : b)), () => {});
+    assert.ok(performance.now() - t < 5000);
+    const bad = strip(5); bad[bad.length - 1] ^= 255;
+    await assert.rejects(run(file(good.map((b, k) => k === 5 ? bad : b)), () => {}), TiffError);
+  });
+  it("一块解坏：别的车道随即停下，报错之后进度不再走", async () => {
+    let n = 0;
+    await assert.rejects(run(file(good.map((b, k) => k < 4 ? Uint8Array.from([1, 2, 3]) : b)), () => { n++; }), TiffError);   // 头几条：战术图取较短边，最北那两条不在图里
+    const at = n;
+    await new Promise(r => setTimeout(r, 60));
+    assert.strictEqual(n, at);
+    assert.ok(n < good.length / 2, `报了 ${n} 块`);
   });
 });

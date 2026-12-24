@@ -9,7 +9,7 @@ import { MARK_MIN, MARK_R, layoutUnits, markAt, markPoly, markRadius, markTurn, 
 import { placeUnitLabels, type UnitLabel } from "../src/render/unitlabels.ts";
 import { createLabelField } from "../src/render/labels.ts";
 import { drawOp, opLabelPos, supplyTicks } from "../src/render/edges.ts";
-import { drawUnitUnder } from "../src/render/units.ts";
+import { drawUnitUnder, drawUnits } from "../src/render/units.ts";
 import { addOp, applyUnitForm, opsOf, removeFaction, removeOp, setUnitFacing, setUnitWaypointArrow } from "../src/app/editops.ts";
 import { normalizeWorld } from "../src/core/world.ts";
 import { validateWorld } from "../src/core/validate.ts";
@@ -378,20 +378,45 @@ describe("独立的线（战术图的防线、轨迹与补给线）", () => {
 });
 
 describe("补给线的沿线小箭头", () => {
-  const span = (t: { x: number }[]) => t.map(q => q.x);
+  const span = (t: { x: number }[]) => t.map(q => q.x), VIEW = { w: 400, h: 200 };
   it("两头各让一段、其间均匀，尖朝画线方向", () => {
-    const t = supplyTicks([[0, 0], [100, 0], [300, 0]]);
+    const t = supplyTicks([[0, 0], [100, 0], [300, 0]], VIEW);
     assert.ok(t.length >= 3);
     assert.ok(t[0].x >= 24 && t[t.length - 1].x <= 276, "不贴两头");
     const gaps = span(t).slice(1).map((x, i) => x - span(t)[i]);
     assert.ok(Math.max(...gaps) - Math.min(...gaps) < 1e-9, "间距相等");
     assert.ok(t.every(q => q.ux === 1 && q.uy === 0));
-    const r = supplyTicks([[300, 0], [100, 0], [0, 0]]);
+    const r = supplyTicks([[300, 0], [100, 0], [0, 0]], VIEW);
     assert.ok(r.every(q => q.ux === -1), "倒着画＝箭头倒过来");
   });
   it("短得放不下两头的也在正中给一个；退化的线不给", () => {
-    assert.deepEqual(supplyTicks([[0, 0], [20, 0]]), [{ x: 10, y: 0, ux: 1, uy: 0 }]);
-    assert.deepEqual(supplyTicks([[5, 5], [5, 5]]), []);
+    assert.deepEqual(supplyTicks([[0, 0], [20, 0]], VIEW), [{ x: 10, y: 0, ux: 1, uy: 0 }]);
+    assert.deepEqual(supplyTicks([[5, 5], [5, 5]], VIEW), []);
+  });
+  it("伸到屏外很远的线：只给看得见的，位置与从头数过来的一样", () => {
+    const inside = (t: { x: number; y: number }[]) => t.filter(q => q.x >= 0 && q.x <= 400 && q.y >= 0 && q.y <= 200);
+    for (const pts of [[[-1e6, 50], [1e6, 50]], [[-1e5, 30], [100, 30], [100, 150], [1e5, 150]], [[200, 1e6], [200, -10]]] as [number, number][][]) {
+      const S = 2e6, got = supplyTicks(pts, VIEW), want = inside(supplyTicks(pts.map(p => [p[0] + S, p[1] + S]), { w: 2 * S, h: 2 * S }).map(q => ({ ...q, x: q.x - S, y: q.y - S })));   // 参照：整条线挪进装得下它的视口里数
+      assert.ok(got.length < 40, `给了 ${got.length} 个`);
+      const seen = inside(got);
+      assert.ok(seen.length > 1);
+      assert.equal(seen.length, want.length);
+      seen.forEach((q, i) => assert.ok(Math.abs(want[i].x - q.x) < 1e-3 && Math.abs(want[i].y - q.y) < 1e-3, `${q.x},${q.y}`));
+    }
+  });
+  it("攻势线的方向标、防线的齿、部队正面的占位：一端在天边也只走看得见的那截", () => {
+    let calls = 0;
+    const ctx = new Proxy({ globalAlpha: 1, measureText: () => ({ width: 20 }) } as Record<string, unknown>, { set: (t, k, v) => { t[k as string] = v; return true; },
+      get: (t, k) => k in t ? t[k as string] : () => { if (++calls > 5000) throw new Error("沿整条线走"); } }) as unknown as CanvasRenderingContext2D;
+    const c: Camera = { lon0: 0, lat0: 0, degPerPx: 0.0001, w: 400, h: 200, flat: true }, w = { meta: {}, nodes: [], edges: [], factions: [], units: [] } as unknown as World;
+    for (const kind of ["attack", "defense", "supply"] as const) { calls = 0; drawOp(ctx, c, { kind, pts: [[-50, 0], [0.001, 0.001], [100, 0.002]] }, w); assert.ok(calls > 10, kind); }
+    const meta: Meta = { mapKind: "tactical", worldModel: "flat", kmPerDeg: 111, terrain: "plain", bbox: { lonMin: -1, lonMax: 1, latMin: -1, latMax: 1 } };
+    const uw = { ...mk([U("x", 0, { frontKm: 1e6, depthKm: 1, track: [{ t: 0, lon: 0, lat: 0, facing: 0 }] })]), meta }, f = createLabelField();
+    let claims = 0;
+    const field = { tryPlace: f.tryPlace, claim: (r: Parameters<typeof f.claim>[0]) => { if (++claims > 5000) throw new Error("沿整条前沿线占位"); f.claim(r); } };
+    calls = 0; drawUnits(ctx, c, meta, uw, 0, layoutUnits(c, meta, uw, 0), { labels: true, labelField: field });
+    assert.ok(claims > 10);
+    assert.equal(f.tryPlace({ x: 300, y: 53, w: 6, h: 4 }), false, "看得见的那截照样占着");
   });
   it("画出来的箭头尖朝画线方向，reverse 掉头", () => {
     /* 记下每个「起笔—尖—收笔」三点：箭头是开口折线，尖在中间那一点 */

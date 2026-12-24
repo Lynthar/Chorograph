@@ -7,9 +7,14 @@ import { GEO_CAPS, scanGeoJSON } from "../core/geojson.ts";
 import type { BBox, World } from "../core/types.ts";
 
 const readerOf = (b: Blob): TiffRead => async (o, l) => new Uint8Array(await b.slice(o, o + l).arrayBuffer());
-const inflate: TiffInflate = async b => {
-  const s = new Blob([b.slice() as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new DecompressionStream("deflate"));
-  return new Uint8Array(await new Response(s).arrayBuffer());
+const inflate: TiffInflate = async (b, need) => {
+  const r = new Blob([b.slice() as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new DecompressionStream("deflate")).getReader(), out = new Uint8Array(need);
+  for (let n = 0; ;) {
+    const { done, value } = await r.read();   // 刚好够了也再读一次：读到流的末尾，尾上的校验和才查过
+    if (done) return out.subarray(0, n);
+    out.set(value.subarray(0, need - n), n);
+    if ((n += value.length) > need) { await r.cancel(); return out; }
+  }
 };
 /** 同时在读、在解的块数 */
 const POOL = 4;
@@ -47,11 +52,15 @@ export const autoKind = (dem: DemSource): DemKind => demAutoKind(dem.ext);
 async function eachBlock(src: DemSource, plan: ReadPlan, fn: (v: Float64Array, L: TiffImage, k: number) => void,
                          stage: DemProgress["stage"], onProgress: (p: DemProgress) => void, signal?: AbortSignal): Promise<void> {
   const L = src.tiff.levels[plan.level], read = readerOf(src.blob), todo = plan.blocks.slice();
-  let done = 0;
+  let done = 0, failed = false;   // 一条车道出错，别的车道手上这块读完就停：不再累加、不再报进度
   const worker = async (): Promise<void> => {
-    for (let k = todo.shift(); k !== undefined; k = todo.shift()) {
-      signal?.throwIfAborted();
-      fn(await readBlock(L, k, read, inflate), L, k);
+    for (let k = todo.shift(); k !== undefined && !failed; k = todo.shift()) {
+      try {
+        signal?.throwIfAborted();
+        const v = await readBlock(L, k, read, inflate);
+        if (failed) return;
+        fn(v, L, k);
+      } catch (e) { failed = true; throw e; }
       onProgress({ stage, done: ++done, total: plan.blocks.length });
     }
   };

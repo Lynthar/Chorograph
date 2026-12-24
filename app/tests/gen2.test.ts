@@ -86,6 +86,15 @@ describe("生成器 v2：确定性", () => {
       assert.ok(col < 0.95 && row < 0.95, `${st} 种子 ${s}：列 ${col.toFixed(3)}、行 ${row.toFixed(3)}`);
     }
   });
+  it("新建面板建得出的极端图幅：极窄的那种宏观格两边都封得住，极大的那种几秒之内算完", () => {
+    for (const bbox of [{ lonMin: 0, lonMax: 3600, latMin: 0, latMax: 0.001 }, { lonMin: 0, lonMax: 0.001, latMin: 0, latMax: 1700 }]) {
+      const M = buildMacro(gen2Params(v2("mono", 6, { bbox, worldModel: "flat", kmPerDeg: 111 })));
+      assert.ok(M.cols * M.rows <= 65536, `${M.cols}×${M.rows}`);
+    }
+    const t = performance.now();
+    buildMacro(gen2Params(v2("isles", 6, { bbox: { lonMin: 0, lonMax: 360, latMin: 0, latMax: 170 }, worldModel: "flat", kmPerDeg: 100000 })));
+    assert.ok(performance.now() - t < 10000, `${Math.round(performance.now() - t)} ms`);
+  });
   it("v1 的种子周期在 v2 不存在：s 与 s + GEN_SEED_MAX 生成不同的图", () => {
     const a = buildMacro(gen2Params(v2("mono", 11))), b = buildMacro(gen2Params(v2("mono", 11 + GEN_SEED_MAX)));
     let diff = 0; for (let i = 0; i < a.s.length; i++) if ((a.s[i] >= 0) !== (b.s[i] >= 0)) diff++;

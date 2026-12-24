@@ -5,11 +5,17 @@ import { ALL_KINDS, ARR_L, ARR_W, LEGACY_KIND, LEGACY_TYPE, ERODE_STAMP, EVENT_T
 import { autoGridN, gridGeom } from "./grid.ts";
 import { gen2Params, gen2Rivers, isGen2, type GenRiver } from "./gen2.ts";
 import { MARCH_STAMP, parseStrength } from "./units.ts";
-import { spanOk } from "./time.ts";
-import { HEX6, hexRGB, tget } from "./util.ts";
+import { phasesOf, spanOk, timeOver, TIME_MAX } from "./time.ts";
+import { HEX6, hexRGB, overMag, tget } from "./util.ts";
 import { DEFAULT_BBOX, type BBox, type CalendarCfg, type Climate, type Edge, type GenStyle, type Meta, type TerrainMode, type World, type WorldModel } from "./types.ts";
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- 入参是任意外部 JSON，宽松索引即语义 */
+
+/** 存档里的坐标（度）与公里量最大认到这里：再大的数，叠加层按格、按像素数过去的循环停不下来。坐标与平面图幅同一条线；
+    公里量盖得住建得出来的最大的图（3600° × 每度 10 万 km） */
+export const COORD_ABS = 1e6, KM_ABS = 1e9;
+/** 过量级闸的键：对象的位置，与地点、部队、航点上的公里量（core/validate 同读，报的与钳的是同一批；圈的 km 另点名） */
+export const POS_KEYS = ["lon", "lat"] as const, KM_KEYS = ["radiusKm", "range", "vision", "radar", "frontKm", "depthKm"] as const;
 
 /** 数据规范化：缺字段补齐 + 旧格式就地迁移（与旧实现一致：原地修改并返回同一对象）。
     另附防御性过滤（净新，合法世界零影响）：剔除各数组里非对象/畸形的成员——
@@ -24,6 +30,20 @@ export function normalizeWorld(w: unknown): World {
   const isRec = (m: any) => !!m && typeof m === "object" && !Array.isArray(m);
   ["factions", "nodes", "edges", "decor", "terrainOverrides", "units"].forEach(k => {
     o[k] = Array.isArray(o[k]) ? o[k].filter(isRec) : [];
+  });
+  /* 当文本用的键（名称要取短写、搜索要转小写）：数字转成文本，别的类型删键——留着就每帧抛，且说不出是哪个对象 */
+  const text = (m: any, keys: readonly string[]): void => {
+    for (const k of keys) if (m[k] != null && typeof m[k] !== "string") { if (typeof m[k] === "number") m[k] = String(m[k]); else delete m[k]; }
+  };
+  const okTerr = (m: any): boolean => !m.t || typeof m.t === "string";   // 地貌涂改的 t 要拆串；没写的照旧读作平原
+  o.terrainOverrides = o.terrainOverrides.filter(okTerr);
+  /* 布景的形状与散布都从 kind、id 的字符取：没有印章的画不出，剔除；没有 id 的按次序补一个（同一份档每次打开都一样） */
+  o.decor = o.decor.filter((d: any) => typeof d.kind === "string");
+  const decorIds = new Set(o.decor.map((d: any) => d.id));
+  let floor = 0;   // 只进不退：从次序 i 到它之前的号都已占用，往后的不必再从头找
+  o.decor.forEach((d: any, i: number) => {
+    text(d, ["id"]);
+    if (!d.id) { let k = Math.max(i, floor); while (decorIds.has("d_m" + k)) k++; d.id = "d_m" + k; decorIds.add(d.id); floor = k + 1; }
   });
   /* 嵌套集合的形状守卫（2026-08-31 审查）：顶层数组早有此门，嵌套的没有——消费端却一律直接
      .filter/.map/.forEach（paintLayersAt / drawFactions 的 territory / drawRanges），一个字符串
@@ -46,6 +66,16 @@ export function normalizeWorld(w: unknown): World {
   // 侵蚀的版本章只收认得的值：别的删键＝按没盖章的旧图处理
   if (o.meta.erodeVer != null && o.meta.erodeVer !== ERODE_STAMP) delete o.meta.erodeVer;
   if (o.meta.marchVer != null && o.meta.marchVer !== MARCH_STAMP) delete o.meta.marchVer;   // 行程账的版本章同理
+  // 半径与每度里程再钳进新建面板的值域：每度里程极小时按公里定的模糊半径有几亿格，极大时公里网有几亿条线
+  for (const [k, [lo, hi]] of [["planetRadiusKm", WORLD_RADIUS_KM], ["kmPerDeg", WORLD_KM_PER_DEG]] as const) {
+    const v = o.meta[k];
+    if (v != null && !(+v >= lo && +v <= hi)) o.meta[k] = cl(+v, lo, hi);
+  }
+  const capAbs = (v: unknown, cap: number): number => Math.max(-cap, Math.min(cap, +(v as number)));
+  const capKeys = (m: any, keys: readonly string[], cap: number): void => { for (const k of keys) if (overMag(m[k], cap)) m[k] = capAbs(m[k], cap); };
+  /* 时段钳到边上：意思不变（自古就有、一直都在） */
+  const capSpans = (arr: unknown): void => { if (Array.isArray(arr)) for (const m of arr) if (isRec(m)) capKeys(m, ["since", "until"], TIME_MAX); };
+  const capPts = (q: any): [number, number] => [capAbs(q[0], COORD_ABS), capAbs(q[1], COORD_ABS)];
   // heightOverrides / upliftOverrides 保持「缺键不落盘」（旧档形状不变）：仅当存在时清理，非数组则删键
   for (const k of ["heightOverrides", "upliftOverrides", "upliftDraft"]) if (o[k] != null) {
     if (Array.isArray(o[k])) o[k] = o[k].filter(isRec);
@@ -57,8 +87,17 @@ export function normalizeWorld(w: unknown): World {
     else for (const k of ["terrain", "height", "uplift"]) {
       const a = o.baseOverrides[k];
       if (a == null) continue;
-      if (Array.isArray(a)) o.baseOverrides[k] = a.filter(isRec); else delete o.baseOverrides[k];
+      if (Array.isArray(a)) o.baseOverrides[k] = a.filter(k === "terrain" ? (m: any) => isRec(m) && okTerr(m) : isRec); else delete o.baseOverrides[k];
     }
+  }
+  for (const a of [o.factions, o.nodes, o.edges, o.decor, o.units, o.ops, o.terrainOverrides, o.heightOverrides, o.upliftOverrides, o.upliftDraft, ...Object.values(o.baseOverrides || {})]) capSpans(a);
+  for (const d of o.decor) capKeys(d, POS_KEYS, COORD_ABS);
+  /* 别的时刻量级离谱就当没写：钳到边上的话，时间轴会被它拉到天边 */
+  for (const k of ["battleYear", "tacSpan"]) if ([o.meta[k]].flat().some(timeOver)) delete o.meta[k];
+  if (o.meta.phases != null) {
+    o.meta.phases = phasesOf(o.meta);
+    for (const p of o.meta.phases) text(p, ["名称"]);
+    if (!o.meta.phases.length) delete o.meta.phases;
   }
   // climateZones（气候分区）同「缺键不落盘」：非数组删键、剔非对象成员（档名与 runs 的坏值由解码端跳过）
   if (o.climateZones != null) {
@@ -73,7 +112,11 @@ export function normalizeWorld(w: unknown): World {
   // v0.14 部队（战术图兵棋）：航点数组补齐、剔除非对象航点（防 sort 对 null 崩）、按日戳排序
   o.units.forEach((u: any) => {
     dropIfNotArray(u, ["ranges"]);
-    u.track = Array.isArray(u.track) ? u.track.filter(isRec) : [];
+    text(u, ["名称"]);
+    u.track = Array.isArray(u.track) ? u.track.filter((q: any) => isRec(q) && !timeOver(q.t)) : [];
+    capKeys(u, KM_KEYS, KM_ABS);
+    if (u.ranges) for (const r of u.ranges) if (isRec(r)) capKeys(r, ["km"], KM_ABS);
+    for (const q of u.track) { capKeys(q, POS_KEYS, COORD_ABS); capKeys(q, KM_KEYS, KM_ABS); }
     u.track.sort((a: any, b: any) => a.t - b.t);
     /* 旧兵种键就地升级（2026-07-30 整表换代，同上面 LEGACY_TYPE 之例）：旧速度/军种与新键不同者
        落成显式 speed/arm——否则旧档的行军里程账会因换表凭空变快变慢。 */
@@ -108,7 +151,9 @@ export function normalizeWorld(w: unknown): World {
   o.factions.forEach((f: any) => {
     /* 派系色会写进界面的 CSS background：别的写法一律删，url(…) 会让打开别人的图时向外发请求 */
     if (f.color != null && !(typeof f.color === "string" && hexRGB(f.color))) delete f.color;
+    text(f, ["名称", "link"]);
     dropIfNotArray(f, ["paint", "territory"]);
+    capSpans(f.paint);
     if (Array.isArray(f.territory)) f.territory = f.territory.filter((t: any) => typeof t === "string" && t);
     if (Array.isArray(f.paint)) f.paint = f.paint.filter(isRec).map((L: any) => {
       dropIfNotArray(L, ["cells"]);   // 非数组的 cells（如 {}）让涂域解码 for-of 抛异常，每帧红条
@@ -119,12 +164,17 @@ export function normalizeWorld(w: unknown): World {
   /** 作战线折线净化（同 edges.pts；渲染/拾取对 null 成员会崩）：op 无 from/to 可回退，有效点不足 2 剔整条 */
   const okOp = (op: any): boolean => {
     if (!isRec(op) || !Array.isArray(op.pts)) return false;
-    op.pts = op.pts.filter((q: any) => Array.isArray(q) && isFinite(+q[0]) && isFinite(+q[1])).map((q: any) => [+q[0], +q[1]]);
+    op.pts = op.pts.filter((q: any) => Array.isArray(q) && isFinite(+q[0]) && isFinite(+q[1])).map(capPts);
     return op.pts.length >= 2;
   };
   o.nodes.forEach((n: any) => {
+    text(n, ["名称", "link"]);
     dropIfNotArray(n, ["owners", "ops", "ranges"]);
+    capSpans(n.owners); capSpans(n.ops);
+    if (timeOver(n.year)) delete n.year;
     if (Array.isArray(n.ranges)) n.ranges = n.ranges.filter(isRec);   // 含 null 的防御圈会让 drawRanges 读 null.km 抛
+    capKeys(n, POS_KEYS, COORD_ABS); capKeys(n, KM_KEYS, KM_ABS);
+    if (n.ranges) for (const r of n.ranges) capKeys(r, ["km"], KM_ABS);
     const lt = tget(LEGACY_TYPE, n.type); if (lt) n.type = lt;                  // 旧地点类型自动升级
     if (n.type === "event" && !tget(EVENT_TYPES, n.evtype)) n.evtype = "battle";   // v0.11：旧事件点默认=战役
     if (Array.isArray(n.owners)) n.owners = n.owners.filter(isRec);
@@ -146,6 +196,7 @@ export function normalizeWorld(w: unknown): World {
   /* 旧档里带 branch 的生成河（河口分汊线）生成器已不再产，载入即丢：只读分享不重抽河，留着会画在海上 */
   o.edges = o.edges.filter((e: any) => !(isRec(e) && e.gen === true && e.branch === true));
   o.edges.forEach((e: any) => {   // 自由画河道折线 pts 净化（同 ops.pts 防御）：剔非法坐标、不足 2 点删键；旧 from/to 边无 pts 零影响
+    text(e, ["名称"]);
     if (e.pts == null) { delete e.ws; delete e.mz; return; }
     /* 逐点河宽与曲流强度随 pts 一起剔；长度对不上或有坏值就删键（整条退回 widthM、不弯）——留着错位的值，渲染与拾取会读到别的点。
        曲流强度钳成 0..MZ_MAX 的整数 */
@@ -157,7 +208,7 @@ export function normalizeWorld(w: unknown): World {
           if (ok && ws) kept.push(+ws[k]);
           if (ok && mz) keptZ.push(typeof mz[k] === "number" ? mz[k] : NaN);
           return ok;
-        }).map((p: any) => [+p[0], +p[1]])
+        }).map(capPts)
       : null;
     if (!Array.isArray(e.pts) || e.pts.length < 2) { delete e.pts; delete e.ws; delete e.mz; return; }
     if (ws && kept.every(v => isFinite(v) && v > 0)) e.ws = kept; else delete e.ws;
@@ -177,7 +228,7 @@ export function normalizeWorld(w: unknown): World {
       const base = at ? [at.lon, at.lat] : [106 + (k % 5), 38];
       const nd: any = { id: ev.id || ("ev_m" + k), 名称: ev.名称 || "事件",
         lon: +((base[0] + 0.4)).toFixed(3), lat: +((base[1] + 0.3)).toFixed(3),
-        type: "event", year: ev.year, note: ev.note };
+        type: "event", year: timeOver(ev.year) ? undefined : ev.year, note: ev.note };
       if (ev.sides) nd.sides = ev.sides;
       if (ev.result) nd.result = ev.result;
       if (Array.isArray(ev.arrows)) {
@@ -224,22 +275,22 @@ export interface BlankWorldSpec {
    ⚠ 战术战场另有自己的红线 core/tactical.tacDiaClamp（边长范围 TAC_DIA_KM），两处各管一个图种。 */
 export const WORLD_RADIUS_KM: readonly [number, number] = [100, 500_000];
 export const WORLD_KM_PER_DEG: readonly [number, number] = [1, 100_000];
-/** 平面世界的度是自由标尺，只收到 validate 的致命线上（同 core/validate 的 3600/1700 与 |坐标|≤1e6） */
-const FLAT_SPAN: readonly [number, number] = [3600, 1700], FLAT_ABS = 1e6;
+/** 平面世界的度是自由标尺，只收到 validate 的致命线上（同 core/validate 的 3600/1700 与 COORD_ABS） */
+const FLAT_SPAN: readonly [number, number] = [3600, 1700];
 const cl = (v: number, lo: number, hi: number): number => v < lo ? lo : (v > hi ? hi : v);
 
 export function clampWorldBBox(model: WorldModel | undefined, bb: BBox): BBox {
   /* 球面的经度收在 ±180° 之内：对象的经度存进去时折回 ±180（editops.dataLon），跨线的图幅有一半笔没反应、地点点不中、里程算错 */
   if (model !== "flat") bb = { ...bb, lonMin: cl(+bb.lonMin || 0, -180, 179), lonMax: cl(+bb.lonMax || 0, -179, 180) };
   const sphere = model !== "flat";
-  const [aLon, aLat] = sphere ? [360, 90] : [FLAT_ABS, FLAT_ABS];
+  const [aLon, aLat] = sphere ? [360, 90] : [COORD_ABS, COORD_ABS];
   const [sLon, sLat] = sphere ? [360, 180] : FLAT_SPAN;
   let lonMin = cl(+bb.lonMin || 0, -aLon, aLon), latMin = cl(+bb.latMin || 0, -aLat, aLat);
   if (sphere) latMin = cl(latMin, -90, 90);
   let lonMax = cl(+bb.lonMax || 0, -aLon, aLon), latMax = cl(+bb.latMax || 0, -aLat, aLat);
   /* 退化/倒置留一条最小跨度：网格构造与投影都不吃零跨度的图幅 */
-  if (!(lonMax > lonMin)) lonMax = Math.min(sphere ? aLon : FLAT_ABS, lonMin + 1);
-  if (!(latMax > latMin)) latMax = Math.min(sphere ? 90 : FLAT_ABS, latMin + 1);
+  if (!(lonMax > lonMin)) lonMax = Math.min(sphere ? aLon : COORD_ABS, lonMin + 1);
+  if (!(latMax > latMin)) latMax = Math.min(sphere ? 90 : COORD_ABS, latMin + 1);
   if (lonMax - lonMin > sLon) lonMax = lonMin + sLon;
   if (latMax - latMin > sLat) latMax = latMin + sLat;
   return { lonMin, lonMax, latMin, latMax };

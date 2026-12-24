@@ -3,8 +3,8 @@
 
 /** 读文件的一段：[off, off + len) */
 export type TiffRead = (off: number, len: number) => Promise<Uint8Array>;
-/** 解 deflate（zlib 封装）的一段 */
-export type TiffInflate = (b: Uint8Array) => Promise<Uint8Array>;
+/** 解 deflate（zlib 封装）的一段：至多给 need 字节，多出来的不解；数据坏了就拒绝 */
+export type TiffInflate = (b: Uint8Array, need: number) => Promise<Uint8Array>;
 
 /** 一层影像（全分辨率或一层概览） */
 export interface TiffImage {
@@ -14,6 +14,8 @@ export interface TiffImage {
   comp: number; pred: number; le: boolean;
   /** 块宽高（分条时块宽＝W、块高＝每条行数）与块数 */
   BW: number; BH: number; BX: number; BY: number;
+  /** 分条（否则分块）：分条的末条只有剩下的几行，分块的边上那些块照样是满的 */
+  strips: boolean;
   offs: number[]; lens: number[];
 }
 export interface GeoTiff {
@@ -27,6 +29,12 @@ export interface GeoTiff {
 }
 
 const MAX_TAGS = 4096, MAX_BLOCKS = 4_000_000, MAX_DIM = 4_000_000;
+/** 全部目录里标签值的总个数上限（几十个目录可以指着同一张大块表）与一块的像素数上限（解出来按双精度存，八倍字节） */
+const MAX_VALUES = 4 * MAX_BLOCKS, MAX_BLOCK_PX = 1 << 25;
+/** 不压缩、整幅一条的影像切成每段约这么多像素 */
+const STRIP_PX = 1 << 20;
+/** 用得到的标签：别的不读，文件里挂多大的无关标签都不占内存 */
+const TAGS = new Set([254, 256, 257, 258, 259, 273, 277, 278, 279, 317, 322, 323, 324, 325, 339, 33550, 33922, 34264, 34735, 42113]);
 const TYPE_SIZE: Record<number, number> = { 1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8, 16: 8, 17: 8, 18: 8 };
 
 /** 读不了的文件：message 是给用户看的原因 */
@@ -44,6 +52,7 @@ async function readIfds(read: TiffRead, size: number): Promise<{ ifds: Ifd[]; le
   const u64 = (dv: DataView, o: number): number => Number(dv.getBigUint64(o, le));
   let next = big ? u64(dv0, 8) : dv0.getUint32(4, le);
   const ifds: Ifd[] = [], seen = new Set<number>();
+  let values = 0;
   while (next && ifds.length < 64) {
     if (seen.has(next) || next >= size) throw new TiffError("目录链坏了");
     seen.add(next);
@@ -55,7 +64,8 @@ async function readIfds(read: TiffRead, size: number): Promise<{ ifds: Ifd[]; le
     for (let i = 0; i < n; i++) {
       const o = i * es, tag = bv.getUint16(o, le), type = bv.getUint16(o + 2, le), cnt = big ? u64(bv, o + 4) : bv.getUint32(o + 4, le);
       const ts = TYPE_SIZE[type];
-      if (!ts || cnt > MAX_BLOCKS) continue;
+      if (!TAGS.has(tag) || !ts || cnt > MAX_BLOCKS) continue;
+      if ((values += cnt) > MAX_VALUES) throw new TiffError("块表太大，读不了");
       const vo = o + (big ? 12 : 8), sz = ts * cnt;
       let buf: Uint8Array;
       if (sz <= (big ? 8 : 4)) buf = body.subarray(vo, vo + sz);
@@ -86,12 +96,20 @@ function imageOf(t: Map<number, number[] | string>, le: boolean, size: number): 
   if (![8, 16, 32, 64].includes(bits) || (bits === 64 && fmt !== 3) || ![1, 2, 3].includes(fmt) || (fmt === 3 && bits < 32)) throw new TiffError(`不认的样点类型（${bits} 位、格式 ${fmt}）`);
   if (![1, 5, 8, 32946].includes(comp)) throw new TiffError(`不认的压缩方式（${comp}）：只认不压缩、LZW 与 deflate`);
   if (![1, 2, 3].includes(pred) || (pred === 3 && fmt !== 3)) throw new TiffError(`不认的预测器（${pred}）`);
-  const tiled = t.has(322), BW = tiled ? num(322) : W, BH = tiled ? num(323) : Math.min(H, num(278, H));
-  const offs = t.get(tiled ? 324 : 273), lens = t.get(tiled ? 325 : 279);
+  const tiled = t.has(322), BW = tiled ? num(322) : W;
+  let BH = tiled ? num(323) : Math.min(H, num(278, H)), offs = t.get(tiled ? 324 : 273), lens = t.get(tiled ? 325 : 279);
+  if (!tiled && comp === 1 && Array.isArray(offs) && Array.isArray(lens) && offs.length === 1 && lens[0] >= W * H * bits / 8) {   // 不压缩、整幅一条：按行切开读，不必一次搬进内存
+    const row = W * bits / 8, at = offs[0];
+    BH = Math.max(1, Math.min(H, Math.floor(STRIP_PX / W)));
+    const n = Math.ceil(H / BH);
+    offs = Array.from({ length: n }, (_, k) => at + k * BH * row);
+    lens = Array.from({ length: n }, (_, k) => Math.min(BH, H - k * BH) * row);
+  }
+  if (BW * BH > MAX_BLOCK_PX) throw new TiffError(`一块有 ${BW}×${BH} 像素，太大：先用 GDAL 重新分块（gdal_translate -co TILED=YES）`);
   const BX = Math.ceil(W / BW), BY = Math.ceil(H / BH);
   if (!Array.isArray(offs) || !Array.isArray(lens) || offs.length < BX * BY || lens.length < BX * BY || BX * BY > MAX_BLOCKS) throw new TiffError("块表对不上");
   for (let k = 0; k < BX * BY; k++) if (offs[k] + lens[k] > size) throw new TiffError("块越过文件末尾");
-  return { W, H, bps: bits / 8, fmt, comp, pred, le, BW, BH, BX, BY, offs, lens };
+  return { W, H, bps: bits / 8, fmt, comp, pred, le, BW, BH, BX, BY, strips: !tiled, offs, lens };
 }
 
 /**
@@ -99,7 +117,7 @@ function imageOf(t: Map<number, number[] | string>, le: boolean, size: number): 
  * @throws TiffError 不是 TIFF、格式不认、不是经纬度坐标、带旋转——message 直接给用户看
  */
 export async function openTiff(read: TiffRead, size: number): Promise<GeoTiff> {
-  const { ifds, le } = await readIfds(read, size);
+  const { ifds, le } = await readIfds(read, size).catch(e => { throw e instanceof RangeError ? new TiffError("文件不完整：目录读到一半就断了") : e; });
   const t0 = ifds[0].tags;
   const levels = [imageOf(t0, le, size)];
   for (const f of ifds.slice(1)) {
@@ -131,7 +149,7 @@ export async function openTiff(read: TiffRead, size: number): Promise<GeoTiff> {
   return { levels, lon0, lat0, dx, dy, nodata, guessed: model === undefined };
 }
 
-/* TIFF 的 LZW（高位在前、提早换宽）：前缀树表，写串时从尾往前走 */
+/* TIFF 的 LZW（高位在前、提早换宽）：前缀树表，写串时从尾往前走。解不满 outLen 就只给解出来的那些 */
 function lzw(src: Uint8Array, outLen: number): Uint8Array {
   const out = new Uint8Array(outLen), pre = new Int32Array(4096), suf = new Uint8Array(4096), len = new Int32Array(4096), fst = new Uint8Array(4096);
   for (let i = 0; i < 256; i++) { pre[i] = -1; suf[i] = i; len[i] = 1; fst[i] = i; }
@@ -159,22 +177,24 @@ function lzw(src: Uint8Array, outLen: number): Uint8Array {
     prev = code;
     if (next + 1 >= 1 << width && width < 12) width++;
   }
-  return out;
+  return op < outLen ? out.subarray(0, op) : out;
 }
 
 /**
- * 读一块，解成数值（行主序 BW×BH；分条的末条可能不满，缺的样点是 NaN）。
+ * 读一块，解成数值（行主序 BW×BH）。分条的末条只要影像里剩下的那几行，其余样点是 NaN；长度为 0 的块是没写进文件的空块，整块 NaN。
  * @throws TiffError 解压失败或数据不够
  */
 export async function readBlock(img: TiffImage, k: number, read: TiffRead, inflate: TiffInflate): Promise<Float64Array> {
   const { BW, BH, bps, fmt, comp, pred, le } = img;
-  const raw = await read(img.offs[k], img.lens[k]), need = BW * BH * bps;
+  const rows = img.strips ? Math.min(BH, img.H - k * BH) : BH, n = rows * BW, need = n * bps, blank = (): Float64Array => new Float64Array(BW * BH).fill(NaN);
+  if (!img.lens[k]) return blank();
+  const raw = await read(img.offs[k], comp === 1 ? Math.min(need, img.lens[k]) : img.lens[k]);
   let px: Uint8Array;
   if (comp === 1) px = raw;
   else if (comp === 5) px = lzw(raw, need);
-  else { try { px = await inflate(raw); } catch { throw new TiffError("deflate 数据坏了"); } }
-  const rows = Math.min(BH, Math.floor(px.length / (BW * bps))), n = rows * BW;
-  const out = new Float64Array(BW * BH).fill(NaN);
+  else { try { px = await inflate(raw, need); } catch { throw new TiffError("deflate 数据坏了"); } }
+  if (px.length < need) throw new TiffError(`第 ${k + 1} 块的数据不够（要 ${need} 字节，只有 ${px.length}）：文件不完整`);
+  const out = blank();
   if (pred === 3) {   // 浮点预测器：逐行先把字节差分加回去，几层字节高位在前，拼成大端样点再整行读
     const row = new Uint8Array(BW * bps), be = new Uint8Array(BW * bps), bv = new DataView(be.buffer);
     for (let y = 0; y < rows; y++) {

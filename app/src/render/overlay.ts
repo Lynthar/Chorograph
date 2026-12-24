@@ -157,6 +157,7 @@ function gridTicks(cam: Camera, meta: Meta | undefined): Ticks {
   const step = cam.degPerPx > 0.12 ? 10 : (cam.degPerPx > 0.045 ? 5 : 1);
   const flat = (meta || {}).worldModel === "flat";
   const out: Ticks = { xs: [], ys: [] };
+  if (cam.degPerPx > step) return out;   // 线比像素还密：画出来是一片灰，缩放大得离谱时（值来自存档或链接）逐条数也数不完
   for (let lon = Math.ceil(tl[0] / step) * step; lon <= br[0]; lon += step)
     out.xs.push({ p: project(cam, lon, cam.lat0)[0], t: Math.round(wrapLon(lon, flat)) + "°" });   // 环绕后标注归一经度
   for (let lat = Math.ceil(br[1] / step) * step; lat <= tl[1]; lat += step)
@@ -178,6 +179,7 @@ function kmTicks(cam: Camera, meta: Meta): Ticks {
   outer: for (let p = 0.001; p <= 1000; p *= 10) for (const m5 of [1, 2, 5]) {
     if (m5 * p / kmPerPx >= 64) { stepKm = m5 * p; break outer; }
   }
+  if (stepKm < kmPerPx) return out;   // 同上
   const lonStep = stepKm * dLon, latStep = stepKm * dLat;
   const tl = unproject(cam, 0, 0), br = unproject(cam, cam.w, cam.h);
   const lab = (k: number) => k === 0 ? "0" : fmtKm(k * stepKm);

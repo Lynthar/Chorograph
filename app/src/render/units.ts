@@ -5,7 +5,7 @@ import { project, projectSeq, visibleWorldCopies, type Camera } from "../core/pr
 import { kmPerDeg, lonCos } from "../core/geo.ts";
 import { fmtStrength, isCmd, isModern, arcDegOf, nodeVisionKm, rangeDirect, unitArrowAt, unitFacingAt, unitFillAt, unitFactionAt, unitFireDirect, unitFireKmAt, unitFull, unitLegAt, unitMoraleAt, unitPos, radarKmOf, unitRadarKmAt, unitShape, unitStateAt, unitStrengthAt, unitVisionKmAt, type Leg } from "../core/units.ts";
 import { maskCoverage, maskOutline } from "./maskraster.ts";
-import type { Pt } from "../core/geometry.ts";
+import { segInView, type Pt } from "../core/geometry.ts";
 import { simplifyLine } from "../core/geojson.ts";
 import { UNIT_STATUS } from "../core/constants.ts";
 import { flamePath } from "./notemarks.ts";
@@ -339,10 +339,10 @@ export function drawUnitUnder(ctx: CanvasRenderingContext2D, _cam: Camera, meta:
   for (const s of lay.singles) if (s.foot) drawBarBody(ctx, s.foot, boxColor(world, s.u, T), unitStateAt(s.u, T), isSel(s.u), !isModern(meta), moraleK(s.u, T));
 }
 
-/** 前沿线沿线切成小段各占一块：斜着的长线整块外接盒占位会吃掉一大片空地 */
-function claimEdge(f: LabelField, a: number[], b: number[]): void {
-  const n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 22));
-  for (let i = 0; i < n; i++) {
+/** 前沿线沿线切成小段各占一块：斜着的长线整块外接盒占位会吃掉一大片空地。离视口 400 px 开外的不占——标签没有那么长 */
+function claimEdge(f: LabelField, cam: Camera, a: number[], b: number[]): void {
+  const n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 22)), t = segInView(a, b, cam, 400);
+  if (t) for (let i = Math.floor(t[0] * n); i < Math.ceil(t[1] * n); i++) {
     const x0 = a[0] + (b[0] - a[0]) * i / n, y0 = a[1] + (b[1] - a[1]) * i / n, x1 = a[0] + (b[0] - a[0]) * (i + 1) / n, y1 = a[1] + (b[1] - a[1]) * (i + 1) / n;
     f.claim({ x: Math.min(x0, x1) - 3, y: Math.min(y0, y1) - 3, w: Math.abs(x1 - x0) + 6, h: Math.abs(y1 - y0) + 6 });
   }
@@ -371,7 +371,7 @@ export function drawUnits(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta
   const one = (s: UnitSpot, lifted: boolean): void => {
     const u = s.u, selMe = isSel(u), st = unitStateAt(u, T), col = boxColor(world, u, T), [mx, my] = markAt(s), r = s.r;
     if (selMe && !lifted) drawTrail(ctx, cam, col, u, T, s.p, opts.legs && opts.legs.get(u.id));
-    if (s.foot && f) claimEdge(f, s.foot[0], s.foot[1]);
+    if (s.foot && f) claimEdge(f, cam, s.foot[0], s.foot[1]);
     const handle = u.id === opts.handleUnit && faceHandleOn(meta), a = spotArrow(cam, meta, s, T, handle);
     if (a) drawFaceArrow(ctx, a, col, st, f, handle);
     drawMark(ctx, mx, my, r, { shape: unitShape(u), col, fill: unitFillAt(u, T), k: moraleK(u, T), st, sel: selMe, cmd: isCmd(u), turn: markTurn(s) });

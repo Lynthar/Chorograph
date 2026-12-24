@@ -58,6 +58,9 @@ export function inkOn(hex: string | undefined): "#fff" | "#000" {
   return 1.05 / (0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05) >= 4.5 ? "#fff" : "#000";
 }
 
+/** 存档里的数量级离谱：绝对值超过 cap（数字串同判；不是数的不归它管） */
+export const overMag = (v: unknown, cap: number): boolean => Math.abs(+(v as number)) > cap;
+
 /** 文件名净化：去非法字符/前导点/尾随点空格、限 60 字符，空白回退「未命名」（文件夹图库落盘用）。
     Windows 保留设备名（CON/NUL/COM1…）前缀下划线——否则 getFileHandle 在 Win 失败且报「权限」误导。 */
 export function safeName(base: unknown): string {

@@ -133,6 +133,22 @@ describe("寻路（战术尺度）", () => {
     for (let c = 0; c < grid.cols; c++) assert.ok(s.has(row + "," + c), `第 ${c} 列`);
     assert.ok([...s].every(k => { const [r, c] = k.split(",").map(Number); return r >= 0 && c >= 0 && r <= grid.rows && c <= grid.cols; }), "不标图幅外的格");
   });
+  it("roadCellSet：连着图幅外很远的地点——只标图幅里的格，重复多少条也立刻算完；图幅附近的端点走法不变", () => {
+    const meta: Meta = { mapKind: "tactical", terrain: "plain", gridN: 140, bbox: { lonMin: 0, lonMax: 0.28, latMin: 0, latMax: 0.2 } };
+    const grid = buildGridCells(meta, [], 3100), at = (id: string, lon: number, lat: number) => ({ id, type: "city", lon, lat }), row = Math.floor(0.101 / grid.step);
+    const inside = (k: string): boolean => { const [r, c] = k.split(",").map(Number); return r >= 0 && c >= 0 && r < grid.rows && c < grid.cols; };
+    const nodes = [at("a", 0.011, 0.101), at("far", 5000, 0.101), at("near", 0.4, 0.171), at("in", 0.131, 0.053)];
+    const t0 = performance.now(), s = roadCellSet(nodes, new Array(2000).fill({ from: "a", to: "far", type: "road" }), 3100, grid);
+    assert.ok(performance.now() - t0 < 2000, "没裁＝逐格走到天边");
+    assert.ok([...s].every(inside), "不标图幅外的格");
+    for (let c = Math.floor(0.011 / grid.step); c < grid.cols; c++) assert.ok(s.has(row + "," + c), `第 ${c} 列`);
+    /* 端点出图廓不到一幅：不裁，落格与把图幅外扩之后走同一条线的一样 */
+    const wide = { ...grid, bb: { lonMin: -0.28, lonMax: 0.56, latMin: -0.2, latMax: 0.4 }, cols: grid.cols * 3, rows: grid.rows * 3 };
+    const got = [...roadCellSet(nodes, [{ from: "in", to: "near", type: "road" }], 3100, grid)].sort();
+    const want = [...roadCellSet(nodes, [{ from: "in", to: "near", type: "road" }], 3100, wide)]
+      .map(k => { const [r, c] = k.split(",").map(Number); return (r - grid.rows) + "," + (c - grid.cols); }).filter(inside).sort();
+    assert.deepEqual(got, want);
+  });
   it("astar：战术网格启发式可采纳,官道绕行取真最优（Dijkstra 神谕比对）", () => {
     /* 手搭 30×30 细网格（step 0.01<1 触发战术分支）,官道走「凵」字绕行:
        直线全平原代价 25、绕行官道 ≈22.5——旧启发式高估剩余代价,判直线先到即返回次优 */

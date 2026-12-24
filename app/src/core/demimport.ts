@@ -3,6 +3,7 @@
 import { lonRefOf } from "./geo.ts";
 import { gridGeom } from "./grid.ts";
 import { rasterizeMask, type GeoCaps } from "./geojson.ts";
+import { SCALE_PROFILES } from "./scale.ts";
 import { packSnap } from "./snap.ts";
 import { blankTacticalWorld, TAC_DIA_KM } from "./tactical.ts";
 import { blankWorld } from "./world.ts";
@@ -30,8 +31,8 @@ const INLAND_RIM_Q = 0.1;
 /** 比这更高或更低的样点当无数据（−32768、−9999 这类没写进无数据标签的占位） */
 const DEM_VALID_M = 12000;
 const KM_PER_DEG = 6371 * Math.PI / 180;
-/** 水体掩膜的格数上限（子格）：再大就把子格数降下来 */
-const MASK_CAP = 40_000_000;
+/** 水体掩膜的格数上限（子格）：盖得住两种图自动开得出的最密的网格，否则大图上水体整个画不出、判海也退回按格 */
+const MASK_CAP = Math.max(SCALE_PROFILES.tactical.cellCap, SCALE_PROFILES.strategic.cellCap) * DEM_SUB * DEM_SUB;
 
 /** 一层影像的地理参考（全分辨率与概览按宽高比例换算） */
 export interface LevelGeo { lon0: number; lat0: number; dx: number; dy: number; W: number; H: number }

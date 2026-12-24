@@ -192,6 +192,9 @@ export function moveNode(w: World, id: string, lon: number, lat: number): void {
   [n.lon, n.lat] = placeLL(w.meta, lon, lat);
 }
 
+/** 表单里填的数。打不成有限数的（空串、文字、1e999）一律非数，各键照没填处理：无穷大存盘会变成 null */
+const formNum = (s: string): number => { const x = parseFloat(s); return isFinite(x) ? x : NaN; };
+
 /** 地点表单一次提交（旧 ef_save 语义：空值删键、字段 KV 过滤空值行） */
 export interface NodeFormValues {
   名称: string; note: string; link: string;
@@ -210,7 +213,7 @@ export function applyNodeForm(n: WorldNode, v: NodeFormValues): void {
   if (v.名称) n.名称 = v.名称;
   n.note = v.note; n.link = v.link;
   if (v.faction !== undefined) n.faction = v.faction || null;
-  if (v.radiusKm !== undefined) { const r = parseFloat(v.radiusKm); if (r > 0) n.radiusKm = r; else delete n.radiusKm; }
+  if (v.radiusKm !== undefined) { const r = formNum(v.radiusKm); if (r > 0) n.radiusKm = r; else delete n.radiusKm; }
   putSpan(n, v);
   const kv = parseKV(v.kv);
   Object.keys(kv).forEach(k => { if (!kv[k]) delete kv[k]; });   // 值留空的模板行不保存
@@ -230,7 +233,7 @@ export function applyNodeForm(n: WorldNode, v: NodeFormValues): void {
   if (n.type === "label") {
     const old = tget(NOTE_MARKS, n.mark);
     if (v.mark !== undefined) { if (tget(NOTE_MARKS, v.mark)) n.mark = v.mark as NoteMark; else delete n.mark; }
-    if (v.fs !== undefined) { const f = parseFloat(v.fs); if (f > 0 && f !== 13) n.fs = f; else delete n.fs; }   // 13=缺省不落盘
+    if (v.fs !== undefined) { const f = formNum(v.fs); if (f > 0 && f !== 13) n.fs = f; else delete n.fs; }   // 13=缺省不落盘
     if (v.pin !== undefined) { if (v.pin) n.pin = v.pin; else delete n.pin; }
     if (n.mark && !n.pin) n.名称 = v.名称;              // 画着记号的可以不写字
     else if (!n.名称) n.名称 = (tget(NOTE_MARKS, n.mark) || old)?.名 || "标注";   // 屏幕角上不画记号、去掉了记号：没有字就什么都不剩，落记号的名字
@@ -272,7 +275,7 @@ export function applyEdgeForm(e: Edge, v: EdgeFormValues): void {
   if (Object.keys(kv).length) e.字段 = kv; else delete e.字段;
   putSpan(e, v);
   if (v.widthM !== undefined) {   // 河宽改了就删逐点宽（用户填的是整条一个宽）；曲流强度与宽无关，留着
-    const w = parseFloat(v.widthM), nw = w > 0 ? w : undefined;
+    const w = formNum(v.widthM), nw = w > 0 ? w : undefined;
     if (nw !== e.widthM) delete e.ws;
     if (nw) e.widthM = nw; else delete e.widthM;
   }
@@ -883,7 +886,7 @@ export function draftOfRange(r: NodeRange): NodeRangeDraft {
 }
 /** 表单一行 → 火力圈：半径 >0 才成圈；两档都落键（同部队）；射角只收 (0,90)、直射不带 */
 function rangeOfDraft(d: NodeRangeDraft): NodeRange | null {
-  const km = parseFloat(d.km);
+  const km = formNum(d.km);
   if (!(km > 0)) return null;
   const name = d.名称.trim(), a = parseFloat(d.arcDeg);
   return { ...(name ? { 名称: name } : {}), km, fire: d.fire === "direct" ? "direct" : "arc",
@@ -893,13 +896,13 @@ function rangeOfDraft(d: NodeRangeDraft): NodeRange | null {
 /* 表单数值键（部队与地点共用）：缺席＝不动；putPos 只收正数、putNonNeg 收 0（伏地/贴地合法），其余删键回落缺省 */
 function putPos<K extends string>(o: { [P in K]?: number }, key: K, s: string | undefined): void {
   if (s === undefined) return;
-  const x = parseFloat(s);
+  const x = formNum(s);
   if (x > 0) o[key] = x; else delete o[key];
 }
 function putNonNeg<K extends string>(o: { [P in K]?: number }, key: K, s: string | undefined): void {
   if (s === undefined) return;
-  const x = parseFloat(s);
-  if (isFinite(x) && x >= 0) o[key] = x; else delete o[key];
+  const x = formNum(s);
+  if (x >= 0) o[key] = x; else delete o[key];
 }
 
 /** 部队表单一次提交（旧 uf_save 语义：名称空则保留、速度>0 才设否则删；火力/视野同机制：>0 才设否则删。
@@ -917,16 +920,16 @@ export function applyUnitForm(u: Unit, v: UnitFormValues): void {
   if (armOptional(u.kind)) u.arm = (v.arm === "land" || v.arm === "water" || v.arm === "air") ? v.arm : kindArm;
   else delete u.arm;
   /* 兵力＝「人」数值单值：输入 × 单位倍率（人/千/万）后取整（人数无小数），满一人才存否则删键 */
-  const sv = parseFloat(v.strength) * Math.max(1, parseFloat(v.strengthUnit || "1") || 1);
-  if (Math.round(sv) >= 1) u.strength = Math.round(sv); else delete u.strength;   // 不足一人取整成 0：当没填
+  const unit = Math.max(1, formNum(v.strengthUnit || "1") || 1), men = (s: string): number => { const x = Math.round(formNum(s) * unit); return x >= 1 && isFinite(x) ? x : 0; }, sv = men(v.strength);
+  if (sv) u.strength = sv; else delete u.strength;   // 不足一人取整成 0：当没填
   /* 记号三栏（缺席＝不动）：满编同兵力的单位与取整、空删；方块与认不得的形状删键；颜色空＝跟派系 */
   if (v.full !== undefined) {
-    const fv = parseFloat(v.full) * Math.max(1, parseFloat(v.strengthUnit || "1") || 1);
-    if (Math.round(fv) >= 1) u.full = Math.round(fv); else delete u.full;
+    const fv = men(v.full);
+    if (fv) u.full = fv; else delete u.full;
   }
   if (v.shape !== undefined) { if (v.shape === "ci" || v.shape === "tri") u.shape = v.shape; else delete u.shape; }
   if (v.color !== undefined) { if (HEX6.test(v.color)) u.color = v.color; else delete u.color; }
-  const spv = parseFloat(v.speed);
+  const spv = formNum(v.speed);
   if (spv > 0) u.speed = spv; else delete u.speed;
   /* 士气 0–100：0＝崩溃是有意义的值，故判据是 isFinite 而非 >0；空/非法＝删键（未记录） */
   if (v.morale !== undefined) {
@@ -936,7 +939,7 @@ export function applyUnitForm(u: Unit, v: UnitFormValues): void {
   /* 火力：无投射能力的兵种连表单行都不出，故提交即清键——否则换成步兵后留着个够不着又不生效的半径 */
   if ((tget(ALL_KINDS, u.kind) || {}).noFire) { delete u.range; delete u.ranges; delete u.fire; delete u.arcDeg; }
   else if (v.range !== undefined) {
-    const rk = parseFloat(v.range);
+    const rk = formNum(v.range);
     if (rk > 0) u.range = rk; else delete u.range;
     delete u.ranges;   // 表单保存即归一（旧多圈并入单值）
   }
@@ -948,8 +951,8 @@ export function applyUnitForm(u: Unit, v: UnitFormValues): void {
   putPos(u, "radar", v.radar); putNonNeg(u, "radarM", v.radarM); putNonNeg(u, "radarTgtM", v.radarTgtM);
   putNonNeg(u, "altM", v.altM);   // 飞行高度基线（海拔 0 合法）
   /* 阵形足印：>0 才存否则删键——无正面＝无足印＝只画记号 */
-  if (v.frontKm !== undefined) { const fk = parseFloat(v.frontKm); if (fk > 0) u.frontKm = fk; else delete u.frontKm; }
-  if (v.depthKm !== undefined) { const dk = parseFloat(v.depthKm); if (dk > 0) u.depthKm = dk; else delete u.depthKm; }
+  if (v.frontKm !== undefined) { const fk = formNum(v.frontKm); if (fk > 0) u.frontKm = fk; else delete u.frontKm; }
+  if (v.depthKm !== undefined) { const dk = formNum(v.depthKm); if (dk > 0) u.depthKm = dk; else delete u.depthKm; }
   u.note = v.note;
 }
 

@@ -5,14 +5,16 @@
    注意分级红线：凡旧版能打开的档，这里绝不能报 fatal（"旧档无损打开"是 验收）。 */
 import { ALL_KINDS, CERTAINTY, CLIMATE, DECOR, EDGE_STYLE, ERODE_STAMP, EVENT_TYPES, EXAG_RANGE, LEGACY_KIND, LEGACY_TYPE, MZ_MAX, NODE_STYLE, NOTE_MARKS, UNIT_KINDS, isValidTerrain } from "./constants.ts";
 import { MARCH_STAMP, parseStrength, TRACK_OK, type TrackKey } from "./units.ts";
-import { HEX6, hexRGB, tget } from "./util.ts";
+import { phaseT, spanOk, timeOver, TIME_MAX } from "./time.ts";
+import { HEX6, hexRGB, overMag, tget } from "./util.ts";
 import { ERODE_MODES } from "./erode.ts";
 import { MAX_RUN_DIM, runsDims } from "./territory.ts";
 import { DH_MAX_M, elevUnitM, upliftOn } from "./elev.ts";
-import { DEFAULT_BBOX, type BBox, type Meta, type PaintRuns, type World } from "./types.ts";
-import { snapOk } from "./snap.ts";
+import { DEFAULT_BBOX, type BBox, type Meta, type PaintRuns, type TerrainMode, type World } from "./types.ts";
+import { gridGeom } from "./grid.ts";
+import { snapOk, snapRivOk } from "./snap.ts";
 import { lonRefOf } from "./geo.ts";
-import { spanOk } from "./time.ts";
+import { COORD_ABS, KM_ABS, KM_KEYS, POS_KEYS, WORLD_KM_PER_DEG, WORLD_RADIUS_KM } from "./world.ts";
 
 export interface Issue { path: string; msg: string }
 export interface ValidateResult { ok: boolean; fatal: Issue[]; warnings: Issue[] }
@@ -39,6 +41,11 @@ export const spanIssue = (o: { since?: unknown; until?: unknown }, when: WhenTex
 
 /** 航点上各样存量的叫法（校验提示用） */
 const TRACK_NAME: Record<TrackKey, string> = { strength: "兵力", speed: "速度", morale: "士气", altM: "飞行高度", frontKm: "正面", depthKm: "纵深", range: "火力半径", vision: "视野半径", radar: "雷达半径" };
+const KM_NAME = { ...TRACK_NAME, radiusKm: "范围半径" };
+const FAR = `经纬度超出 ±${COORD_ABS / 1e4} 万度，打开时钳到边上`, HUGE_KM = `超出 ${KM_ABS / 1e8} 亿 km，打开时按它计`;
+const HUGE_T = `超出 ±${TIME_MAX / 1e12} 万亿`;
+/** 地形初稿认得的几种（同 core/types.TerrainMode：少写一种编译不过） */
+const TERRAIN_MODES: Record<TerrainMode, true> = { auto: true, plain: true, island: true, sample: true, snapshot: true };
 const label = (m: Rec) => (typeof m.名称 === "string" && m.名称 ? `「${m.名称}」` : "");
 const idsIn = (territory: unknown[]) => territory.filter((t): t is string => typeof t === "string" && !!t);
 
@@ -46,7 +53,10 @@ const idsIn = (territory: unknown[]) => territory.filter((t): t is string => typ
     要看整张表的（id 重复、范围地点表的悬空引用）不在这里，由 validateWorld 自己查 */
 function objectChecks(F: Report, W: Report, hasFaction: (id: string) => boolean, hasNode: (id: string) => boolean, bbox: BBox, when: WhenText) {
   const checkTimed = (path: string, m: Rec) => {
-    for (const k of ["since", "until"]) if (m[k] != null && !isNum(m[k])) W(`${path}.${k}`, "不是数字，时段过滤将失准");
+    for (const k of ["since", "until"]) {
+      if (timeOver(m[k])) W(`${path}.${k}`, `时刻${HUGE_T}，打开时钳到边上`);
+      else if (m[k] != null && !isNum(m[k])) W(`${path}.${k}`, "不是数字，时段过滤将失准");
+    }
     const span = spanIssue(m, when);
     if (span) W(path, span);
   };
@@ -54,6 +64,21 @@ function objectChecks(F: Report, W: Report, hasFaction: (id: string) => boolean,
   const checkCertainty = (path: string, m: Rec) => {
     if (m.certainty != null && !tget(CERTAINTY, String(m.certainty)))
       W(`${path}.certainty`, `未知可靠性档「${String(m.certainty)}」（将按确证渲染）`);
+  };
+  /** 当文本用的键：normalize 把数字转成文本、别的类型删键 */
+  const checkText = (path: string, m: Rec, keys: readonly string[]) => {
+    for (const k of keys) if (m[k] != null && typeof m[k] !== "string")
+      W(`${path}.${k}`, `${k === "link" ? "笔记链接" : k}不是文本（现为 ${JSON.stringify(m[k])}），打开时${typeof m[k] === "number" ? "转成文本" : "将被丢弃"}`);
+  };
+  /* 量级闸：与 core/world.normalizeWorld 同一批键、同一个判据（overMag），那边钳、这边说 */
+  const checkPos = (path: string, m: Rec) => { if (POS_KEYS.some(k => overMag(m[k], COORD_ABS))) W(path, FAR); };
+  const checkPts = (path: string, pts: unknown[]) => {
+    const n = pts.filter(q => Array.isArray(q) && (overMag(q[0], COORD_ABS) || overMag(q[1], COORD_ABS))).length;
+    if (n) W(path, `有 ${n} 个点的${FAR}`);
+  };
+  const checkKm = (path: string, m: Rec) => { for (const k of KM_KEYS) if (overMag(m[k], KM_ABS)) W(`${path}.${k}`, KM_NAME[k] + HUGE_KM); };
+  const checkRanges = (path: string, rs: unknown) => {
+    if (Array.isArray(rs)) rs.forEach((r, j) => { if (isObj(r) && overMag(r.km, KM_ABS)) W(`${path}.ranges[${j}].km`, "圈的半径" + HUGE_KM); });
   };
   const refFaction = (path: string, id: unknown) => {
     if (id != null && id !== "" && !hasFaction(String(id))) W(path, `引用了不存在的派系「${String(id)}」`);
@@ -65,10 +90,12 @@ function objectChecks(F: Report, W: Report, hasFaction: (id: string) => boolean,
     const usable = Array.isArray(op.pts)
       && (op.pts as unknown[]).filter(q => Array.isArray(q) && isFinite(Number(q[0])) && isFinite(Number(q[1]))).length >= 2;
     if (!usable) { W(p, "作战线需要至少 2 个有效 [经,纬] 坐标点，打开时将被剔除"); return; }
+    checkPts(`${p}.pts`, op.pts as unknown[]);
     refFaction(`${p}.side`, op.side);
     checkTimed(p, op);
   };
   const checkFaction = (p: string, f: Rec): void => {
+    checkText(p, f, ["名称", "link"]);
     if (f.color != null && !(typeof f.color === "string" && hexRGB(f.color)))
       W(`${p}.color`, `颜色 ${JSON.stringify(f.color)} 不是 #rgb/#rrggbb 格式，打开时改用缺省色`);
     checkTimed(p, f);
@@ -100,7 +127,11 @@ function objectChecks(F: Report, W: Report, hasFaction: (id: string) => boolean,
     });
   };
   const checkNode = (p: string, n: Rec): void => {
+    checkText(p, n, ["名称", "link"]);
+    if (timeOver(n.year)) W(`${p}.year`, `时刻${HUGE_T}，打开时将被丢弃`);
     if (!isNum(n.lon) || !isNum(n.lat)) W(p, `地点${label(n)}经纬度无效，将不可见`);
+    else checkPos(p, n);
+    checkKm(p, n); checkRanges(p, n.ranges);
     const t = tget(LEGACY_TYPE as Record<string, string>, n.type) ?? n.type;
     if (t != null && !tget(NODE_STYLE, t)) W(`${p}.type`, `未知地点类型「${String(n.type)}」`);
     if (t === "event" && n.evtype != null && !tget(EVENT_TYPES, String(n.evtype)))
@@ -123,8 +154,10 @@ function objectChecks(F: Report, W: Report, hasFaction: (id: string) => boolean,
     checkTimed(p, n);
   };
   const checkEdge = (p: string, e: Rec): void => {
+    checkText(p, e, ["名称"]);
     const free = Array.isArray(e.pts) && (e.pts as unknown[]).length >= 2;   // 自由折线：pts 折线、无端点
     if (Array.isArray(e.pts) && (e.pts as unknown[]).length > 100000) F(`${p}.pts`, "折线点数过多（疑损坏或恶意档）");   // 逐帧遍历的嵌套数组同吃量级闸
+    else if (free) checkPts(`${p}.pts`, e.pts as unknown[]);
     if (!free) for (const end of ["from", "to"]) if (!hasNode(String(e[end]))) W(`${p}.${end}`, `连线引用了不存在的地点「${String(e[end])}」`);
     if (e.ws != null) {   // 逐点河宽：normalize 同判（随 pts 一起剔，对不上就删键、按整条河宽画）
       if (Array.isArray(e.ws) && (e.ws as unknown[]).length > 100000) F(`${p}.ws`, "逐点河宽过长（疑损坏或恶意档）");
@@ -145,6 +178,7 @@ function objectChecks(F: Report, W: Report, hasFaction: (id: string) => boolean,
   };
   /** 部队（id 重复要看整张表，由 validateWorld 查） */
   const checkUnit = (p: string, u: Rec): void => {
+    checkText(p, u, ["名称"]);
     // 负速度会让 unitLegs 的 need 变负、再被「need <= days」判成不超速——负的行军耗时无意义
     if (u.speed != null && !(isFinite(+(u.speed as number)) && +(u.speed as number) > 0))
       W(`${p}.speed`, `行军速度须为正数（现为 ${JSON.stringify(u.speed)}），耗时账将失准`);
@@ -162,13 +196,16 @@ function objectChecks(F: Report, W: Report, hasFaction: (id: string) => boolean,
     if (u.shape != null && u.shape !== "ci" && u.shape !== "tri" && u.shape !== "sq") W(`${p}.shape`, `未知记号形状「${String(u.shape)}」，按方块画`);
     if (u.full != null && parseStrength(u.full) == null) W(`${p}.full`, "满编不是正数，将被忽略");
     if (u.color != null && !(typeof u.color === "string" && HEX6.test(u.color))) W(`${p}.color`, "部队颜色不是 #rrggbb，按派系色画");
+    checkKm(p, u); checkRanges(p, u.ranges);
     if (u.ranges != null && !Array.isArray(u.ranges)) W(`${p}.ranges`, "火力圈不是数组，打开时将被丢弃");
     if (u.track != null && !Array.isArray(u.track)) W(`${p}.track`, "航点不是数组，将被清空");
     if (Array.isArray(u.track) && u.track.length > 100000) F(`${p}.track`, "航点数过多（疑损坏或恶意档）");   // 位置插值逐帧遍历航点
     else if (Array.isArray(u.track)) {
       const seen = new Set<number>();
       u.track.forEach((pt, j) => {
+        if (isObj(pt) && timeOver(pt.t)) { W(`${p}.track[${j}]`, `航点的时刻${HUGE_T}，打开时将被剔除`); return; }
         if (!isObj(pt) || !isNum(pt.t) || !isNum(pt.lon) || !isNum(pt.lat)) { W(`${p}.track[${j}]`, "航点需要数字 t/lon/lat"); return; }
+        checkPos(`${p}.track[${j}]`, pt); checkKm(`${p}.track[${j}]`, pt);
         // 同刻两点＝位置不唯一：显示取末一个、编辑也取末一个（已同源），但写手多半不是有意的
         if (seen.has(pt.t as number)) W(`${p}.track[${j}]`, `时刻 ${pt.t} 上有多个航点，只有最后一个生效`);
         else seen.add(pt.t as number);
@@ -181,7 +218,7 @@ function objectChecks(F: Report, W: Report, hasFaction: (id: string) => boolean,
     }
     checkTimed(p, u);
   };
-  return { checkTimed, refFaction, checkOp, checkFaction, checkNode, checkEdge, checkUnit };
+  return { checkTimed, checkPos, refFaction, checkOp, checkFaction, checkNode, checkEdge, checkUnit };
 }
 
 /** 界面逐个提交的几类对象 */
@@ -240,6 +277,10 @@ export function validateWorld(w: unknown): ValidateResult {
   /* —— meta —— */
   if (meta.worldModel != null && meta.worldModel !== "sphere" && meta.worldModel !== "flat")
     W("meta.worldModel", `未知世界模型 ${JSON.stringify(meta.worldModel)}（按球面处理）`);
+  if (meta.terrain && !tget(TERRAIN_MODES, String(meta.terrain)))
+    W("meta.terrain", `未知地形初稿 ${JSON.stringify(meta.terrain)}（可能出自更新的版本），按示例大陆处理`);
+  if (meta.terrain === "auto" && meta.genVer != null && meta.genVer !== 1 && meta.genVer !== 2)
+    W("meta.genVer", `未知生成器版本 ${JSON.stringify(meta.genVer)}（可能出自更新的版本），按第一版生成，地形与原图不同`);
   if (meta.climate != null && !tget(CLIMATE, meta.climate as string))
     W("meta.climate", `未知气候档 ${JSON.stringify(meta.climate)}（按未设定处理：出厂配色与雪线、无林线、不随纬度）`);
   if (meta.erode != null && !tget(ERODE_MODES, meta.erode as string))
@@ -253,7 +294,7 @@ export function validateWorld(w: unknown): ValidateResult {
   if (meta.lonRef != null && !lonRefOf(meta as Meta))
     W("meta.lonRef", "经度换算无效（中心经度须在 ±360° 内、压缩比在 0.087–1 之间），读数与导入按图上经度处理");
   if (meta.span != null && !spanOk(meta.span))
-    W("meta.span", `时间轴的起止须是两个数、起早于止（现为 ${JSON.stringify(meta.span)}），打开时将被丢弃，范围按内容定`);
+    W("meta.span", [meta.span].flat().some(timeOver) ? `时间轴的起止${HUGE_T}，打开时将被丢弃，范围按内容定` : `时间轴的起止须是两个数、起早于止（现为 ${JSON.stringify(meta.span)}），打开时将被丢弃，范围按内容定`);
   if (meta.bbox != null) {
     const b = meta.bbox as Record<string, unknown>;
     if (!isObj(b) || !isNum(b.lonMin) || !isNum(b.lonMax) || !isNum(b.latMin) || !isNum(b.latMax)
@@ -261,9 +302,9 @@ export function validateWorld(w: unknown): ValidateResult {
       W("meta.bbox", "范围无效（需 lonMin<lonMax、latMin<latMax 的数字），将按默认范围处理");
     /* 跨度上界＝球面合法值（360/170）的 10 倍宽容：平面世界的「度」是自由标尺（kmPerDeg 自定），
        跨度合法域天然大于球面，收紧到 360/170 会误拒合法平面档；量级项防天文坐标（浮点在
-       1e300 处格心精度归零＝渲染乱码，同 deeplink |n|≤1e6 之规）。 */
+       1e300 处格心精度归零＝渲染乱码）。 */
     else if (b.lonMax - b.lonMin > 3600 || b.latMax - b.latMin > 1700
-      || Math.abs(+b.lonMin) > 1e6 || Math.abs(+b.lonMax) > 1e6 || Math.abs(+b.latMin) > 1e6 || Math.abs(+b.latMax) > 1e6)
+      || [b.lonMin, b.lonMax, b.latMin, b.latMax].some(v => overMag(v, COORD_ABS)))
       F("meta.bbox", "范围跨度或坐标量级过大，无法生成地形网格（疑损坏或恶意档）");
   }
   const bb = meta.bbox as Record<string, unknown> | null;   // 涂域行程编码的解码网格按它算；无效＝按默认范围（同消费端）
@@ -276,12 +317,27 @@ export function validateWorld(w: unknown): ValidateResult {
     if (v != null && !(isFinite(+(v as number)) && +(v as number) > 0))
       W(`meta.${k}`, `须为正数（现为 ${JSON.stringify(v)}），将按默认值处理`);
   }
+  for (const [k, 名, [lo, hi]] of [["planetRadiusKm", "星球半径", WORLD_RADIUS_KM], ["kmPerDeg", "每度里程", WORLD_KM_PER_DEG]] as const) {
+    const v = +(meta[k] as number);
+    if (v > 0 && isFinite(v) && (v < lo || v > hi)) W(`meta.${k}`, `${名}须在 ${lo}–${hi} km 之间（现为 ${JSON.stringify(meta[k])}），按 ${v < lo ? lo : hi} km 计`);
+  }
+
+  for (const [k, 名] of [["battleYear", "战役年份"], ["tacSpan", "时间轴范围"]] as const) if ([meta[k]].flat().some(timeOver)) W(`meta.${k}`, `${名}${HUGE_T}，打开时将被丢弃`);
+  if (meta.phases != null && !Array.isArray(meta.phases)) W("meta.phases", "相位不是数组，打开时将被丢弃");
+  else ((meta.phases as unknown[]) || []).forEach((q, i) => {
+    const p = `meta.phases[${i}]`, t = isObj(q) ? q.t : null;
+    if (timeOver(t)) W(p, `相位的时刻${HUGE_T}，打开时将被剔除`);
+    else if (!isFinite(phaseT(q))) W(p, "相位需要数字时刻 t，打开时将被剔除");
+    else if (typeof t === "string") W(`${p}.t`, `相位的时刻存成了文本（现为 ${JSON.stringify(t)}），打开时转成数`);
+  });
 
   if (o.terrainSnap != null && !snapOk(o.terrainSnap))
     W("terrainSnap", "母图快照的数据对不上（按没有处理：地形初稿是「母图快照」的图会变成整幅平原）");
+  else if (o.terrainSnap != null && !snapRivOk(o.terrainSnap, gridGeom(meta as Meta)))
+    W("terrainSnap.riv", "母图快照里的河道数据不合理（顶点隔得太远，或格边太小），这些河道不刻进地形");
 
   const factionIds = new Set<string>(), nodeIds = new Set<string>();
-  const { checkTimed, refFaction, checkOp, checkFaction, checkNode, checkEdge, checkUnit } = objectChecks(F, W, id => factionIds.has(id), id => nodeIds.has(id), bbox, String);
+  const { checkTimed, checkPos, refFaction, checkOp, checkFaction, checkNode, checkEdge, checkUnit } = objectChecks(F, W, id => factionIds.has(id), id => nodeIds.has(id), bbox, String);
 
   /* —— 派系 —— */
   const terrRefs: [string, string[]][] = [];
@@ -314,15 +370,18 @@ export function validateWorld(w: unknown): ValidateResult {
   });
   const decorIds = new Set<string>();
   (Array.isArray(o.decor) ? (o.decor as Record<string, unknown>[]) : []).forEach((d, i) => {
-    const k = String(d.kind);
+    if (typeof d.kind !== "string") { W(`decor[${i}].kind`, `布景印章不是文本（现为 ${JSON.stringify(d.kind) ?? "空"}），打开时将被剔除`); return; }
+    const k = d.kind;
     if (typeof d.id === "string" && d.id) { if (decorIds.has(d.id)) W(`decor[${i}]`, `布景 id「${d.id}」重复`); else decorIds.add(d.id); }
     if (k.startsWith("img:")) { if (!assetIds.has(k.slice(4))) W(`decor[${i}].kind`, `自定义印章缺资产「${k}」`); }   // 悬空引用
     else if (!tget(DECOR, k)) W(`decor[${i}].kind`, `未知布景印章「${k}」`);
+    checkPos(`decor[${i}]`, d);
     checkTimed(`decor[${i}]`, d);
   });
   (Array.isArray(o.terrainOverrides) ? (o.terrainOverrides as Record<string, unknown>[]) : []).forEach((t, i) => {
     const p = `terrainOverrides[${i}]`;
-    if (!isValidTerrain(String(t.t))) W(`${p}.t`, `未知地形「${String(t.t)}」`);
+    if (t.t && typeof t.t !== "string") W(`${p}.t`, `地形不是文本（现为 ${JSON.stringify(t.t)}），该项打开时将被剔除`);
+    else if (!isValidTerrain(String(t.t))) W(`${p}.t`, `未知地形「${String(t.t)}」`);
     if (!isNum(t.lon) || !isNum(t.lat)) W(p, "涂改块经纬度无效");
     checkTimed(p, t);
   });
@@ -353,6 +412,10 @@ export function validateWorld(w: unknown): ValidateResult {
       if (a == null) continue;
       if (!Array.isArray(a)) W(`baseOverrides.${k}`, "不是数组，打开时这一轴按现状处理");
       else if (a.length > worldCap(top)) F(`baseOverrides.${k}`, `含 ${a.length} 项，超出可处理上限（疑损坏或恶意档）`);
+      else {
+        const bad = a.filter(m => isObj(m) && ((k === "terrain" && m.t && typeof m.t !== "string") || timeOver(m.since) || timeOver(m.until))).length;
+        if (bad) W(`baseOverrides.${k}`, `有 ${bad} 项的地形不是文本或时刻${HUGE_T}，打开时剔除或钳到边上`);
+      }
     }
   }
 

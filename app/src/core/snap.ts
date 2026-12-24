@@ -17,6 +17,10 @@ export const SNAP_VALLEY_SLOPE = 0.15;
 const SNAP_VALLEY_REACH_M = 3000, SNAP_DISC_MAX = 256;
 /** 河道的条数与顶点总数上限：超了是坏档 */
 const SNAP_RIV_MAX_N = 4096, SNAP_RIV_MAX_PTS = 400_000;
+/** 河道自报的格边（米）至少这么大：最小的战场切到最密也有近十米一格 */
+const SNAP_RIV_MIN_CELL_M = 1;
+/** 刻谷的工作量上限：河道一共走多少步（每步半格）· 一共碰多少次格。生成出来的图最多 7 万步、4 千万次（网格手编到最密 1 亿次），超了是坏档 */
+const SNAP_RIV_MAX_STEPS = 1e7, SNAP_RIV_MAX_WORK = 1e9;
 /** 当地基准面：一个高程样点周围 SNAP_BASE_R 个样点之内（样点约 0.4 km 一个）高程的 SNAP_BASE_PCT 分位；隔 SNAP_BASE_STRIDE 个样点算一个，中间插值 */
 const SNAP_BASE_R = 8, SNAP_BASE_PCT = 0.25, SNAP_BASE_STRIDE = 2;
 
@@ -44,7 +48,7 @@ const posOk = (v: unknown): v is number => typeof v === "number" && isFinite(v) 
 const rivOk = (v: unknown): v is SnapRiv => {
   if (!v || typeof v !== "object") return false;
   const t = v as Record<string, unknown>;
-  if (!Array.isArray(t.n) || t.n.length > SNAP_RIV_MAX_N || !posOk(t.cellM) || !posOk(t.slope) || typeof t.d !== "string") return false;
+  if (!Array.isArray(t.n) || t.n.length > SNAP_RIV_MAX_N || !posOk(t.cellM) || t.cellM < SNAP_RIV_MIN_CELL_M || !posOk(t.slope) || typeof t.d !== "string") return false;
   let tot = 0;
   for (const k of t.n) { if (!Number.isInteger(k) || k < 2) return false; tot += k; }
   return tot <= SNAP_RIV_MAX_PTS && t.d.length === 4 * Math.ceil(tot * 16 / 3);
@@ -145,6 +149,8 @@ export function rimFloor(m: Float32Array, wat: Uint8Array, cols: number, rows: n
   return out;
 }
 
+/** 第 k 段（顶点 k−1 到 k）分几步走 */
+const segSteps = (V: Float32Array, k: number): number => { const dx = V[k * 4] - V[k * 4 - 4], dy = V[k * 4 + 1] - V[k * 4 - 3]; return Math.max(1, Math.ceil(Math.sqrt(dx * dx + dy * dy) * 2)); };
 /** 河道压过的格（自上游向下游，相邻两格不重复）与每格所在线段的终点顶点号；图幅外的不算 */
 export function chanCells(V: Float32Array, cols: number, rows: number): { i: number[]; k: number[] } {
   const ci: number[] = [], ck: number[] = [];
@@ -157,7 +163,7 @@ export function chanCells(V: Float32Array, cols: number, rows: number): { i: num
   };
   put(V[0], V[1], 0);
   for (let k = 1; k < V.length >> 2; k++) {
-    const ax = V[k * 4 - 4], ay = V[k * 4 - 3], dx = V[k * 4] - ax, dy = V[k * 4 + 1] - ay, m = Math.max(1, Math.ceil(Math.sqrt(dx * dx + dy * dy) * 2));
+    const ax = V[k * 4 - 4], ay = V[k * 4 - 3], dx = V[k * 4] - ax, dy = V[k * 4 + 1] - ay, m = segSteps(V, k);
     for (let t = 1; t <= m; t++) put(ax + dx * t / m, ay + dy * t / m, k);
   }
   return { i: ci, k: ck };
@@ -176,6 +182,9 @@ function disc(R: number): { dx: Int16Array; dy: Int16Array; d: Float32Array } {
   return t;
 }
 
+/** 刻谷的圆盘半径（格）：够得着 SNAP_VALLEY_REACH_M 米 */
+const discR = (cellM: number): number => Math.max(1, Math.min(SNAP_DISC_MAX, Math.ceil(SNAP_VALLEY_REACH_M / cellM)));
+
 /**
  * 沿一条河道刻谷，原地改 m。河道压过的格取谷底高程；离河道不到谷底半宽的格是谷底，取最近那个河道格的谷底高程（只降不升）；
  * 再往外按谷坡回到原地面（只降不升）。几条河道要按同一个次序逐条调，chan 与 near 在它们之间共用。
@@ -190,7 +199,7 @@ function disc(R: number): { dx: Int16Array; dy: Int16Array; d: Float32Array } {
 export function carveChannel(m: Float32Array, cols: number, rows: number, cellM: number, slope: number, V: Float32Array, skip: Uint8Array,
   rim: Float32Array | null, chan: Float32Array, near: Float32Array, zmax: number, ord: Int32Array | null = null, base = 0): void {
   if (V.length < 8) return;
-  const cs = chanCells(V, cols, rows), R = Math.max(1, Math.min(SNAP_DISC_MAX, Math.ceil(SNAP_VALLEY_REACH_M / cellM))), D = disc(R), nd = D.d.length;
+  const cs = chanCells(V, cols, rows), D = disc(discR(cellM)), nd = D.d.length;
   /* 一个河道格周围的格：fn(格号, 距离)，由近到远，到 lim 格为止 */
   const around = (i: number, lim: number, fn: (j: number, d: number) => void): void => {
     const r0 = (i / cols) | 0, c0 = i - r0 * cols;
@@ -220,6 +229,33 @@ export function carveChannel(m: Float32Array, cols: number, rows: number, cellM:
     if (d === 0 || chan[j] < m[j]) m[j] = chan[j]; else chan[j] = m[j];
   });
 }
+
+/** 解出基底高程样点（米）：坏样点（非数、离谱的值）按 0；第四版先留成 NaN，水样点的 NaN＝没有床面 */
+function heights(s: TerrainSnap): Float32Array {
+  const b = b64ToBytes(s.h), dv = new DataView(b.buffer, b.byteOffset, b.byteLength), R = new Float32Array(s.hcols * s.hrows);
+  for (let i = 0; i < R.length; i++) { const v = dv.getFloat32(i * 4, true); R[i] = v === v && v > -1e5 && v < 1e5 ? v : s.v === 4 ? NaN : 0; }
+  return R;
+}
+/** 快照的河道换到一张网格的格坐标（顶点同 carveChannel 的 V）。顶点隔得老远、格边或谷坡写得极小的坏档刻起来要几分钟到几十分钟，
+    工作量过了上限、或算不出个数来，就整份不要，返回 null */
+function gridRiv(s: TerrainSnap, g: { bb: BBox; step: number; cols: number; rows: number }, H: Float32Array): Float32Array[] | null {
+  const k = s.step / g.step, ox = (s.bb.lonMin - g.bb.lonMin) / g.step, oy = (s.bb.latMin - g.bb.latMin) / g.step, cellM = s.riv!.cellM / k;
+  if (!posOk(cellM)) return null;
+  const R = discR(cellM), V = unpackRiv(s.riv!);
+  let steps = 0, work = 0, zmax = -Infinity;
+  for (const z of H) if (z > zmax) zmax = z;
+  const area = (reachM: number): number => { const r = Math.max(1, Math.min(R, reachM / cellM)); return 3 * r * r; };
+  for (const t of V) {
+    for (let j = 0; j < t.length; j += 4) { t[j] = ox + t[j] * k; t[j + 1] = oy + t[j + 1] * k; }
+    for (let j = 1; j < t.length >> 2; j++) steps += segSteps(t, j);
+    if (!(steps <= SNAP_RIV_MAX_STEPS)) return null;
+    for (const q of chanCells(t, g.cols, g.rows).k) { const hw = t[q * 4 + 3]; work += 2 * area(hw) + area(hw + (zmax - t[q * 4 + 2]) / s.riv!.slope); }   // 谷底两趟、谷坡一趟
+    if (!(work <= SNAP_RIV_MAX_WORK)) return null;
+  }
+  return V;
+}
+/** 快照里的河道在这张网格上刻不刻得动（没有河道＝刻得动）；刻不动的展开时按没有河道处理 */
+export const snapRivOk = (s: TerrainSnap, g: { bb: BBox; step: number; cols: number; rows: number }): boolean => !s.riv || gridRiv(s, g, heights(s)) !== null;
 
 const cr = (p0: number, p1: number, p2: number, p3: number, t: number): number =>
   0.5 * (2 * p1 + (p2 - p0) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t + (3 * p1 - p0 - 3 * p2 + p3) * t * t * t);
@@ -311,9 +347,7 @@ export function snapField(s: TerrainSnap | undefined | null, g: { bb: BBox; step
   const names = s.names.map(canonComposite), wat = names.map(t => terrainProps(t).lf === "water");
   const cls = new Uint16Array(s.cols * s.rows);
   for (let i = 0, k = 0; i < s.runs.length; i += 2) { cls.fill(s.runs[i], k, k + s.runs[i + 1]); k += s.runs[i + 1]; }
-  const hb = b64ToBytes(s.h), hv = new DataView(hb.buffer, hb.byteOffset, hb.byteLength), R = new Float32Array(s.hcols * s.hrows);
-  for (let i = 0; i < R.length; i++) { const v = hv.getFloat32(i * 4, true); R[i] = v === v && v > -1e5 && v < 1e5 ? v : s.v === 4 ? NaN : 0; }   // 坏样点（非数、离谱的值）按 0；第四版先留着，水样点的 NaN＝没有床面
-  const { cols, rows } = g, n = cols * rows, has = new Uint8Array(n), m = new Float32Array(n), sea = new Uint8Array(n), isW = new Uint8Array(n), lvl = new Float32Array(n).fill(NaN), cells: string[][] = [];
+  const R = heights(s), { cols, rows } = g, n = cols * rows, has = new Uint8Array(n), m = new Float32Array(n), sea = new Uint8Array(n), isW = new Uint8Array(n), lvl = new Float32Array(n).fill(NaN), cells: string[][] = [];
   /* 样点所在的类别格（出界＝−1） */
   const sampleId = (c: number, r: number): number => {
     if (c < 0 || r < 0 || c >= s.hcols || r >= s.hrows) return -1;
@@ -371,9 +405,9 @@ export function snapField(s: TerrainSnap | undefined | null, g: { bb: BBox; step
     front = next;
   }
   let chan: Float32Array | null = null, ord: Int32Array | null = null, vz: Float32Array | null = null, vn: Int32Array | null = null, vj: Int32Array | null = null;
-  const V = s.riv ? unpackRiv(s.riv) : [];
-  if (V.length) {
-    const k = s.step / g.step, ox = (s.bb.lonMin - g.bb.lonMin) / g.step, oy = (s.bb.latMin - g.bb.latMin) / g.step, skip = new Uint8Array(n);
+  const V = s.riv ? gridRiv(s, g, H) : null;
+  if (V && V.length) {
+    const cellM = s.riv!.cellM / (s.step / g.step), skip = new Uint8Array(n);
     let zmax = -Infinity, any = false;
     for (let i = 0; i < n; i++) { if (isW[i] || !has[i]) skip[i] = 1; else if (m[i] > zmax) zmax = m[i]; }
     const rim = rimFloor(m, isW, cols, rows);
@@ -382,14 +416,14 @@ export function snapField(s: TerrainSnap | undefined | null, g: { bb: BBox; step
     if (v2) { ord = new Int32Array(n).fill(-1); vn = Int32Array.from(V, v => v.length / 4); vj = new Int32Array(V.length).fill(-1); vz = new Float32Array(vn.reduce((a, b) => a + b, 0)); }
     let base = 0;
     for (let q = 0; q < V.length; q++) {
-      const v = V[q], t = new Float32Array(v.length);
-      for (let j = 0; j < v.length; j += 4) { t[j] = ox + v[j] * k; t[j + 1] = oy + v[j + 1] * k; t[j + 2] = v[j + 2]; t[j + 3] = v[j + 3]; if (vz) vz[base + j / 4] = v[j + 2]; }
+      const t = V[q];
+      if (vz) for (let j = 0; j < t.length; j += 4) vz[base + j / 4] = t[j + 2];
       if (ord) {   // 末端落在先刻的河道的谷底上＝汇入它
-        const ex = Math.floor(t[v.length - 4]), ey = Math.floor(t[v.length - 3]);
+        const ex = Math.floor(t[t.length - 4]), ey = Math.floor(t[t.length - 3]);
         if (ex >= 0 && ey >= 0 && ex < cols && ey < rows) vj![q] = ord[ey * cols + ex];
       }
-      carveChannel(m, cols, rows, s.riv!.cellM / k, s.riv!.slope, t, skip, rim, chan, near, zmax, ord, base);
-      base += v.length / 4;
+      carveChannel(m, cols, rows, cellM, s.riv!.slope, t, skip, rim, chan, near, zmax, ord, base);
+      base += t.length / 4;
     }
     for (let i = 0; i < n && !any; i++) if (chan[i] < Infinity) any = true;
     if (!any) chan = ord = vz = vn = vj = null;

@@ -65,6 +65,13 @@ export function segIntersectsRect(x0: number, y0: number, x1: number, y1: number
   return segClipRect(x0, y0, x1, y1, xMin, yMin, xMax, yMax) !== null;
 }
 
+/** 屏幕线段看得见的那一截（参数区间；视口外扩 pad，看不见＝null）。沿线等距布点、分段的循环一律只走这一截：
+    端点坐标来自存档，一头在天边的线从头走到尾停不下来 */
+export const segInView = (a: ArrayLike<number>, b: ArrayLike<number>, view: { w: number; h: number }, pad: number): [number, number] | null =>
+  segClipRect(a[0], a[1], b[0], b[1], -pad, -pad, view.w + pad, view.h + pad);
+/** 从 next 起每步 gap，跳到第一个不小于 to 的那一步（已经不小于＝不动）：跳过看不见的那截，相位不变 */
+export const strideTo = (next: number, gap: number, to: number): number => next < to ? next + Math.ceil((to - next) / gap) * gap : next;
+
 /** 射线法：点是否在多边形内（向右的射线每穿一条边翻转一次） */
 export function pointInPoly(x: number, y: number, pts: Pt[]): boolean {
   let c = false;

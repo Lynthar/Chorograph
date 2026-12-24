@@ -68,6 +68,18 @@ describe("hourWindow：当前日 ±1、钳在范围内", () => {
   });
 });
 
+describe("时轨在极端的时刻上", () => {
+  it("时刻大到加一天等于没加、无穷、非数：窗口与刻度都立刻算完，刻度至多三日", () => {
+    for (const [now, min, max] of [[1e300, 0, 1e300], [1e300, 1e300, 1e300], [2 ** 53, 2 ** 53, 2 ** 53 + 8], [0, -1e300, 1e300], [0, -Infinity, Infinity], [NaN, 0, 5], [5, NaN, NaN]]) {
+      const w = hourWindow(now, min, max);
+      assert.ok(subTicks(w.w0, w.w1, 24, String).length <= 72);
+    }
+    for (const [a, b] of [[0, 1e300], [1e300, 1e300], [-Infinity, Infinity], [0, NaN], [5, 1]]) assert.ok(subTicks(a, b, 24, String).length <= 72);
+    const T = 1e9 - 2, w = hourWindow(T, 0, 1e9);
+    assert.deepEqual([w.w1 - w.w0, subTicks(w.w0, w.w1, 24, String).filter(t => t.kind === "day").map(t => t.label)], [3, ["999999997", "999999998", "999999999"]]);
+  });
+});
+
 describe("读数", () => {
   const E = calOf({ kind: "earth" }), N = calOf({ months: 3, monthNames: ["霜月", "", "雪月"] });
   const S = (tac: boolean, fine: boolean, cal = E): TimeSlots => ({ cal, tac, fine });

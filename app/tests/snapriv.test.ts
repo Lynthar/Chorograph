@@ -7,7 +7,8 @@ import { buildGridCells, gridGeom, type Grid } from "../src/core/grid.ts";
 import { buildSurface, elevUnitM, snapChan, snapDh, waterMask } from "../src/core/elev.ts";
 import { erodeField, erodeGate, erodeInput, erodeKey, upscaleOf } from "../src/core/erode.ts";
 import { routeRivers } from "../src/core/rivroute.ts";
-import { chanCells, packRiv, packSnap, snapBase, snapField, snapOk } from "../src/core/snap.ts";
+import { chanCells, packRiv, packSnap, snapBase, snapField, snapOk, snapRivOk } from "../src/core/snap.ts";
+import { validateWorld } from "../src/core/validate.ts";
 import type { HeightOverride, Meta, TerrainOverride, TerrainSnap } from "../src/core/types.ts";
 
 const N = 24, BB = { lonMin: 0, lonMax: 0.24, latMin: 0, latMax: 0.24 };
@@ -28,6 +29,29 @@ describe("快照里的河道：存档形态与展开", () => {
     const r = snap.riv!;
     for (const bad of [{ ...r, n: [1] }, { ...r, d: r.d.slice(4) }, { ...r, n: [r.n[0] + 1] }, { ...r, cellM: 0 }, { ...r, slope: NaN }, { n: r.n, d: r.d }])
       assert.strictEqual(snapField({ ...snap, riv: bad as TerrainSnap["riv"] }, G), null);
+  });
+  it("顶点隔得老远、格边写得极小的河道：整份不刻，立刻展开完，校验说一声；平常的一声不出", () => {
+    const far = new Float32Array(400), near = new Float32Array(6400);
+    for (let i = 0; i < 100; i++) far.set([i % 2 ? 9e5 : -9e5, 12, 1900, 200], i * 4);
+    for (let i = 0; i < 1600; i++) near.set([i % 2 ? N : 0, 12 + (i % 7), 1900, 200], i * 4);
+    for (const riv of [packRiv([far], 1000), packRiv([near], 1)]) {
+      const s: TerrainSnap = { ...bare, riv }, t = performance.now(), x = snapField(s, G)!;
+      assert.ok(snapOk(s) && performance.now() - t < 2000, `${Math.round(performance.now() - t)} ms`);
+      assert.strictEqual(x.chan, null);
+      assert.deepStrictEqual(x.m, f0.m);
+      const v = validateWorld({ meta: M, nodes: [], terrainSnap: s });
+      assert.deepStrictEqual([v.ok, v.warnings.map(w => w.path)], [true, ["terrainSnap.riv"]]);
+    }
+    assert.deepStrictEqual(validateWorld({ meta: M, nodes: [], terrainSnap: snap }).warnings, []);
+  });
+  it("格边不成形（0、负数、非数、无穷，或小到不足一米）：认形状时就不收，单问刻不刻得动也答不能", () => {
+    for (const cellM of [0, -5, NaN, Infinity, 1e-320, 0.5]) {
+      const s: TerrainSnap = { ...bare, riv: { ...packRiv([V], 1000), cellM } };
+      assert.deepStrictEqual([snapOk(s), snapField(s, G)], [false, null], String(cellM));
+      if (!(cellM > 0 && cellM < 1)) assert.strictEqual(snapRivOk(s, G), false, String(cellM));
+    }
+    const zero = new Float32Array(V); for (let i = 3; i < zero.length; i += 4) zero[i] = 0;   // 半宽 0 配上 0 的格边，工作量算出来是非数
+    assert.strictEqual(snapRivOk({ ...bare, riv: { ...packRiv([zero], 1000), cellM: 0 } }, G), false);
   });
   it("展开：河道格取谷底高程，沿程只降不升；岭被刻开，别处只降不升；没有河道的快照不带这一层", () => {
     assert.strictEqual(f0.chan, null);

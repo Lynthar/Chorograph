@@ -19,12 +19,13 @@ export interface GeoCaps {
   cells: number;      // 栅格化格数（cols×rows）
   runs: number;       // 行程编码三元组数
   crossings: number;  // 扫描线求交次数（防病态多边形）
+  totalCells: number; totalCrossings: number;   // 一次转换里全部涂域层加起来的开窗格数与求交次数：每层都不过线、成千上万层加起来照样能算几分钟
   layers: number;     // 单个派系的涂域层数
   fields: number;     // 单个对象保留的属性键数
 }
 export const GEO_CAPS: GeoCaps = {
   features: 60000, coords: 2000000, linePts: 50000,
-  cells: 4000000, runs: 1000000, crossings: 40000000, layers: 60, fields: 12
+  cells: 4000000, runs: 1000000, crossings: 40000000, totalCells: 2e9, totalCrossings: 4e8, layers: 60, fields: 12
 };
 
 export type GeoKind = "point" | "line" | "poly";
@@ -312,10 +313,21 @@ export function simplifyLine(pts: Pt[], tol: number): Pt[] {
 
 /* —— 多边形栅格化 —— */
 
+/** 位图的一扇窗：行主序 w×h，左下角是图幅网格的第 c0 列、第 r0 行 */
+interface Raster { mask: Uint8Array; c0: number; r0: number; w: number; h: number }
+
+/** 一组多边形的外接窗（图幅网格的格，四周多留一格：求交的末位误差会探出去）；整个在图幅外＝null */
+function windowOf(polys: Pt[][][], bb: BBox, pd: number, cols: number, rows: number): Omit<Raster, "mask"> | null {
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (const rings of polys) for (const r of rings) for (const [x, y] of r) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  const c0 = Math.max(0, Math.floor((x0 - bb.lonMin) / pd) - 1), c1 = Math.min(cols, Math.ceil((x1 - bb.lonMin) / pd) + 1);
+  const r0 = Math.max(0, Math.floor((y0 - bb.latMin) / pd) - 1), r1 = Math.min(rows, Math.ceil((y1 - bb.latMin) / pd) + 1);
+  return c1 > c0 && r1 > r0 ? { c0, r0, w: c1 - c0, h: r1 - r0 } : null;
+}
+
 /* 逐行扫描线（偶奇填充）落进位图：行桶让每行只看跨越它的边——政区级多边形上比全量遍历
    快一个量级。半开判据 `(y0<=cy)!==(y1<=cy)` 与列的 [x0,x1) 同源，防共享边重复填。 */
-function fillPoly(mask: Uint8Array, cols: number, rows: number, bb: BBox, pd: number,
-                  rings: Pt[][], budget: { left: number; cut: boolean }): void {
+function fillPoly({ mask, c0, r0, w, h }: Raster, bb: BBox, pd: number, rings: Pt[][], budget: { left: number; cut: boolean }): void {
   const ax: number[] = [], ay: number[] = [], bx: number[] = [], by: number[] = [];
   let y0 = Infinity, y1 = -Infinity, x0 = Infinity, x1 = -Infinity;
   for (const r of rings) {
@@ -331,7 +343,7 @@ function fillPoly(mask: Uint8Array, cols: number, rows: number, bb: BBox, pd: nu
   }
   if (!(y0 <= y1)) return;
   const jOf = (lat: number) => (lat - bb.latMin) / pd - 0.5;    // 格心 j 的实数位置（与 eachPaintCenter 同约定）
-  const jLo = Math.max(0, Math.ceil(jOf(y0))), jHi = Math.min(rows - 1, Math.ceil(jOf(y1)) - 1);
+  const jLo = Math.max(r0, Math.ceil(jOf(y0))), jHi = Math.min(r0 + h - 1, Math.ceil(jOf(y1)) - 1);
   let painted = false;
   if (jHi >= jLo) {
     const bucket: number[][] = [];
@@ -356,9 +368,9 @@ function fillPoly(mask: Uint8Array, cols: number, rows: number, bb: BBox, pd: nu
       }
       if (xs.length < 2) continue;
       xs.sort((a, b) => a - b);
-      const row = j * cols;
+      const row = (j - r0) * w - c0;
       for (let k = 0; k + 1 < xs.length; k += 2) {
-        const i0 = Math.max(0, Math.ceil(iOf(xs[k]))), i1 = Math.min(cols - 1, Math.ceil(iOf(xs[k + 1])) - 1);
+        const i0 = Math.max(c0, Math.ceil(iOf(xs[k]))), i1 = Math.min(c0 + w - 1, Math.ceil(iOf(xs[k + 1])) - 1);
         for (let i = i0; i <= i1; i++) { mask[row + i] = 1; painted = true; }
       }
     }
@@ -368,21 +380,21 @@ function fillPoly(mask: Uint8Array, cols: number, rows: number, bb: BBox, pd: nu
   if (!painted && x0 <= x1) {
     const i = Math.round(((x0 + x1) / 2 - bb.lonMin) / pd - 0.5);
     const j = Math.round(((y0 + y1) / 2 - bb.latMin) / pd - 0.5);
-    if (i >= 0 && i < cols && j >= 0 && j < rows) mask[j * cols + i] = 1;
+    if (i >= c0 && i < c0 + w && j >= r0 && j < r0 + h) mask[(j - r0) * w + i - c0] = 1;
   }
 }
 
 /** 位图 → 行程编码（三元组 [行, 起列, 长]，与 eachPaintCenter 的解码同约定）；三元组撞 cap 即停，cut＝后面还有没写进去的格 */
-function maskToRuns(mask: Uint8Array, cols: number, rows: number, pd: number, cap: number): { runs: PaintRuns | null; cut: boolean } {
+function maskToRuns({ mask, c0, r0, w: cols, h: rows }: Raster, pd: number, cap: number): { runs: PaintRuns | null; cut: boolean } {
   const d: number[] = [];
   for (let j = 0; j < rows; j++) {
     const row = j * cols;
     let run = -1;
     for (let i = 0; i < cols; i++) {
       if (mask[row + i]) { if (run < 0) run = i; }
-      else if (run >= 0) { d.push(j, run, i - run); run = -1; if (d.length >= cap * 3) return { runs: { pd, d }, cut: mask.indexOf(1, row + i) >= 0 }; }
+      else if (run >= 0) { d.push(r0 + j, c0 + run, i - run); run = -1; if (d.length >= cap * 3) return { runs: { pd, d }, cut: mask.indexOf(1, row + i) >= 0 }; }
     }
-    if (run >= 0) { d.push(j, run, cols - run); if (d.length >= cap * 3) return { runs: { pd, d }, cut: mask.indexOf(1, row + cols) >= 0 }; }
+    if (run >= 0) { d.push(r0 + j, c0 + run, cols - run); if (d.length >= cap * 3) return { runs: { pd, d }, cut: mask.indexOf(1, row + cols) >= 0 }; }
   }
   return { runs: d.length ? { pd, d } : null, cut: false };
 }
@@ -392,13 +404,19 @@ function maskToRuns(mask: Uint8Array, cols: number, rows: number, pd: number, ca
  * @param polys 每个成员＝一个多边形的环列表 [外环, 洞…]
  * @param bb 目标图范围；pd 涂域格边（须＝地形格边，否则涂域与地形错格）
  * @param cut 可选回执：求交次数或三元组撞上限、结果只是一部分时置 cut.hit＝true——调用方必须据此告知用户，不能报完整成功
+ * @param total 可选：几组共用的总额，算一组扣一组；格数的总额不够开这一组的窗就整组不算（置 cut）
  * @returns 一格都没盖到返 null；格数超 caps.cells 返 null（不置 cut，由调用方先判）；撞上限时返回已算出的部分
  */
-export function rasterizePolys(polys: Pt[][][], bb: BBox, pd: number, caps: GeoCaps, cut?: { hit: boolean }): PaintRuns | null {
-  const m = rasterizeMask(polys, bb, pd, caps, cut);
-  if (!m) return null;
-  const r = maskToRuns(m.mask, m.cols, m.rows, pd, caps.runs);
-  if (cut && r.cut) cut.hit = true;
+export function rasterizePolys(polys: Pt[][][], bb: BBox, pd: number, caps: GeoCaps, cut?: { hit: boolean }, total?: { cells: number; crossings: number }): PaintRuns | null {
+  const { cols, rows } = paintDims(bb, pd), win = cols * rows > caps.cells ? null : windowOf(polys, bb, pd, cols, rows);
+  if (!win) return null;
+  if (total && win.w * win.h > total.cells) { if (cut) cut.hit = true; return null; }
+  if (total) total.cells -= win.w * win.h;
+  const m: Raster = { ...win, mask: new Uint8Array(win.w * win.h) }, left = Math.min(caps.crossings, total ? total.crossings : Infinity), budget = { left, cut: false };
+  for (const rings of polys) fillPoly(m, bb, pd, rings, budget);
+  if (total) total.crossings -= left - Math.max(0, budget.left);
+  const r = maskToRuns(m, pd, caps.runs);
+  if (cut && (budget.cut || r.cut)) cut.hit = true;
   return r.runs;
 }
 /**
@@ -411,7 +429,7 @@ export function rasterizeMask(polys: Pt[][][], bb: BBox, pd: number, caps: GeoCa
   if (cols * rows > caps.cells) return null;
   const mask = new Uint8Array(cols * rows);
   const budget = { left: caps.crossings, cut: false };
-  for (const rings of polys) fillPoly(mask, cols, rows, bb, pd, rings, budget);
+  for (const rings of polys) fillPoly({ mask, c0: 0, r0: 0, w: cols, h: rows }, bb, pd, rings, budget);
   if (cut && budget.cut) cut.hit = true;
   return { mask, cols, rows };
 }
@@ -537,6 +555,7 @@ export function convertGeoJSON(scan: GeoScan, map: GeoMapping, opts: GeoConvertO
   /* 栅格化：按派系归拢分层，层数撞闸就并进最后一层——宁可少几段沿革，也不让一份档生出上千层 */
   const byFaction = new Map<string, { name: string; layers: PaintLayer[]; dropped: number }>();
   let partial = 0;
+  const total = { cells: opts.caps.totalCells, crossings: opts.caps.totalCrossings };
   const { cols, rows } = paintDims(opts.frame, opts.pd);
   const tooBig = cols * rows > opts.caps.cells;
   if (tooBig && buckets.size) res.notes.push(`目标地图的涂域网格 ${cols}×${rows} 超出可栅格化上限，面已改为只落边界线`);
@@ -546,7 +565,7 @@ export function convertGeoJSON(scan: GeoScan, map: GeoMapping, opts: GeoConvertO
     byFaction.set(b.name, g);
     if (g.layers.length >= opts.caps.layers) { g.dropped++; continue; }
     const cut = { hit: false };
-    const runs = rasterizePolys(b.polys, opts.frame, opts.pd, opts.caps, cut);
+    const runs = rasterizePolys(b.polys, opts.frame, opts.pd, opts.caps, cut, total);
     if (cut.hit) partial++;
     if (!runs) continue;
     const L: PaintLayer = { runs };
@@ -574,7 +593,7 @@ export function convertGeoJSON(scan: GeoScan, map: GeoMapping, opts: GeoConvertO
     if (g.dropped) res.notes.push(`「${g.name}」的时段层超过 ${opts.caps.layers} 个，${g.dropped} 段沿革未导入`);
   }
 
-  if (partial) res.notes.push(`${partial} 层涂域超出可栅格化规模（面过于复杂），只涂进了一部分`);
+  if (partial) res.notes.push(`${partial} 层涂域超出可栅格化规模（面过于复杂或太多），只涂进了一部分`);
   if (outPts) res.notes.push(`${outPts} 个点在图幅外，未导入`);
   if (outLines) res.notes.push(`${outLines} 条线整条在图幅外，未导入`);
   if (scan.skipped) res.notes.push(`${scan.skipped} 个要素没有可识别的几何，已跳过`);

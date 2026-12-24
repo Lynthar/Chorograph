@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   convertGeoJSON, GEO_CAPS, GEO_LINE_TYPES, guessMapping, guessNodeType, padBBox,
-  parseGeoYear, rasterizePolys, scanGeoJSON, simplifyLine, type GeoMapping
+  parseGeoYear, rasterizeMask, rasterizePolys, scanGeoJSON, simplifyLine, type GeoMapping
 } from "../src/core/geojson.ts";
 import { calOf, fmtYear } from "../src/core/calendar.ts";
 import { eachPaintCenter } from "../src/core/territory.ts";
@@ -246,6 +246,27 @@ describe("多边形栅格化（rasterizePolys）", () => {
     const ok = { hit: false };
     assert.equal(cellsOf(rasterizePolys([sq(0), sq(2)], BB4, 1, GEO_CAPS, ok), BB4, 1).length, 8);
     assert.equal(ok.hit, false);
+  });
+
+  it("只在外接窗里算，结果与整幅位图逐格相同：贴边、跨出图幅、比一格还细的都在内", () => {
+    const bb = { lonMin: -3, lonMax: 17, latMin: 2, latMax: 14 }, pd = 0.3;
+    let s = 5; const rnd = (): number => (s = (s * 1103515245 + 12345) % 2147483648) / 2147483648;
+    for (let t = 0; t < 300; t++) {
+      const polys = Array.from({ length: 1 + t % 3 }, () => { const x = -6 + rnd() * 26, y = rnd() * 16, r = [0.05, 1, 9][t % 3]; return [Array.from({ length: 5 }, () => [x + rnd() * r, y + rnd() * r] as [number, number])]; });
+      const m = rasterizeMask(polys, bb, pd, GEO_CAPS)!, want: string[] = [];
+      m.mask.forEach((v, i) => { if (v) want.push(`${Math.floor(i / m.cols)},${i % m.cols}`); });
+      const runs = rasterizePolys(polys, bb, pd, GEO_CAPS), got: string[] = [];
+      for (let i = 0; runs && i < runs.d.length; i += 3) for (let k = 0; k < runs.d[i + 2]; k++) got.push(`${runs.d[i]},${runs.d[i + 1] + k}`);
+      assert.deepEqual(got, want);
+    }
+  });
+
+  it("几组共用总额：格数的总额不够开窗的那组整组不算并置回执，更小的照算；求交的总额用完就截断", () => {
+    const sq = (x: number, w: number): [number, number][][][] => [[[[x, 0], [x + w, 0], [x + w, 1], [x, 1], [x, 0]]]], total = { cells: 9, crossings: 100 };
+    const run = (p: [number, number][][][]): [number, boolean] => { const cut = { hit: false }; return [cellsOf(rasterizePolys(p, BB4, 1, GEO_CAPS, cut, total), BB4, 1).length, cut.hit]; };
+    assert.deepEqual([run(sq(0, 1)), run(sq(0, 4)), run(sq(0, 1))], [[1, false], [0, true], [1, false]]);
+    total.cells = 100; total.crossings = 1;
+    assert.equal(run(sq(0, 4))[1], true);
   });
 
   it("图外的多边形一格不落；网格超闸返 null", () => {
