@@ -12,6 +12,7 @@ import { MEANDER_LAM_MAX, meanderFade, meanderLamM } from "./meander.ts";
 import { FP_CORE, FP_KW, RIV_WIDTH } from "../core/constants.ts";
 import { waterMask } from "../core/elev.ts";
 import type { Grid } from "../core/grid.ts";
+import { drawFireLine, drawFireShot } from "./fire.ts";
 import type { LabelField } from "./labels.ts";
 import type { Edge, Meta, Op, World, WorldNode } from "../core/types.ts";
 
@@ -245,7 +246,7 @@ function strokeWall(ctx: CanvasRenderingContext2D, pts: [number, number][], sele
   for (const t of wallTeeth(pts, 9, 4.5, rev)) { ctx.beginPath(); ctx.moveTo(t.x, t.y); ctx.lineTo(t.tx, t.ty); ctx.stroke(); }
 }
 
-/** 轨道：深色线里嵌一段段纸色，黑白相间（描当前路径）。可靠性虚线时深色线断开，每一段正中留一小截纸色，仍认得出是轨道 */
+/** 轨道：深色线（归了派系的是派系色）里嵌一段段纸色，描当前路径。可靠性虚线时深色线断开，每一段正中留一小截纸色，仍认得出是轨道 */
 const RAIL_SEG = 7, RAIL_INK = "#fbf7ea";
 function strokeRail(ctx: CanvasRenderingContext2D, st: { color: string; w: number }, selected: boolean, dash: number[] | null): void {
   if (selected) { ctx.strokeStyle = "rgba(192,57,43,.35)"; ctx.lineWidth = st.w + 5; ctx.stroke(); }
@@ -344,7 +345,8 @@ export function drawEdges(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta
   for (let idx = 0; idx < world.edges.length; idx++) {
     const e = world.edges[idx];
     if (!shown(e)) continue;
-    const st = tget(EDGE_STYLE, e.type)!;
+    const own = e.type === "rail" && e.faction ? world.factions.find(f => f.id === e.faction)?.color : undefined;   // 轨道归了派系：深色换成派系色
+    const base = tget(EDGE_STYLE, e.type)!, st = own ? { ...base, color: own } : base;
     const cs = certaintyStyle(e.certainty, "edge");
     ctx.save();
     ctx.globalAlpha *= cs.alpha;
@@ -407,18 +409,27 @@ const OP_EDGE = "rgba(251,247,234,.92)";
 /* 作战线（战役事件点的 ops[] 与战术图上独立的 world.ops）：攻势=纸色衬边、沿线方向标、末端实心箭头，防线=行进方向左侧齿线
    （reverse 翻面），轨迹=细虚线（不带箭头、齿与方向标），补给线=细点划线加沿线小箭头（画线方向＝补给流向）；
    线色=所属派系（缺省红）。折线经 projectSeq 投影（跨 ±180° 不横穿全屏）。 */
+/** 线色＝所属派系（缺省红） */
+const opColor = (world: World, op: Op): string => (op.side && world.factions.find(f => f.id === op.side)?.color) || "#b0202a";
+/** 飞着的弹药与命中的一炸：部队画完之后再画，否则打在部队身上的正好被它的记号盖住 */
+export function drawShots(ctx: CanvasRenderingContext2D, cam: Camera, world: World, fire: ReadonlyMap<Op, number>): void {
+  ctx.save(); ctx.globalAlpha = 0.95;
+  for (const [op, ms] of fire) { const p = projectSeq(cam, op.pts); if (p.length > 1) drawFireShot(ctx, op.reverse ? p.slice().reverse() : p, opColor(world, op), ms); }
+  ctx.restore();
+}
 /** 画一条作战线（叠加层与画线预览共用；ctx 已按 dpr 缩放、CSS 像素坐标系）。
     selected=true 在主描边下垫一圈泥金光晕表示选中。
-    field：troop·label 注记经它互相避让并占位（落点见 opLabelPos）；预览调用不传。 */
-export function drawOp(ctx: CanvasRenderingContext2D, cam: Camera, op: Op, world: World, selected = false, field?: LabelField | null): void {
+    field：troop·label 注记经它互相避让并占位（落点见 opLabelPos）；预览调用不传。firing：开火线正在放（线身画淡，弹药另由 drawShots 画） */
+export function drawOp(ctx: CanvasRenderingContext2D, cam: Camera, op: Op, world: World, selected = false, field?: LabelField | null, firing = false): void {
   const pts = projectSeq(cam, op.pts);
   if (pts.length < 2) return;
-  const col = (op.side && world.factions.find(f => f.id === op.side)?.color) || "#b0202a";
+  const col = opColor(world, op);
   const trail = op.kind === "trail", supply = op.kind === "supply";
   const w = trail ? Math.min(op.w || TRAIL_W, TRAIL_W_MAX) : supply ? Math.min(op.w || SUPPLY_W, SUPPLY_W_MAX) : op.w || 3;
   ctx.lineJoin = "round"; ctx.lineCap = trail || supply ? "butt" : "round";
   const trace = () => { ctx.beginPath(); pts.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.stroke(); };
-  if (trail || supply) {   // 轨迹＝细虚线、补给线＝细点划线，都垫一道纸色边
+  if (op.kind === "fire") drawFireLine(ctx, op.reverse ? pts.slice().reverse() : pts, col, selected, firing);
+  else if (trail || supply) {   // 轨迹＝细虚线、补给线＝细点划线，都垫一道纸色边
     if (selected) { ctx.strokeStyle = "rgba(202,164,90,.5)"; ctx.lineWidth = w + 9; trace(); }
     ctx.strokeStyle = "rgba(251,247,234,.8)"; ctx.lineWidth = w + 2; trace();
     ctx.setLineDash(supply ? SUPPLY_DASH : [5, 3.5]); ctx.strokeStyle = col; ctx.lineWidth = w; trace(); ctx.setLineDash([]);
@@ -508,12 +519,12 @@ function drawOpBody(ctx: CanvasRenderingContext2D, pts: [number, number][], op: 
 }
 /** 画全部作战线：事件点上的按 opVisibleAt（选中事件＝回看它的全部线、淡一档），独立的线按自己的时段（缺省一直显示） */
 export function drawOps(ctx: CanvasRenderingContext2D, cam: Camera, world: World, yearNow: number,
-  selId?: string | null, opSel?: { evId: string | null; i: number } | null, field?: LabelField | null) {
+  selId?: string | null, opSel?: { evId: string | null; i: number } | null, field?: LabelField | null, fire?: ReadonlyMap<Op, number>) {
   (world.ops || []).forEach((op, i) => {
-    const on = activeAt(op, yearNow), selMe = !!opSel && opSel.evId == null && opSel.i === i;
+    const firing = !!fire && fire.has(op), on = activeAt(op, yearNow) || firing, selMe = !!opSel && opSel.evId == null && opSel.i === i;   // 打出去的那一发在时段外也放完
     if (!on && !selMe) return;                   // 选中的＝不在时段里也画（列表里点了要看得见）
     ctx.save(); ctx.globalAlpha = on ? 0.95 : 0.8;
-    drawOp(ctx, cam, op, world, selMe, field);
+    drawOp(ctx, cam, op, world, selMe, field, firing);
     ctx.restore();
   });
   for (const ev of world.nodes) {

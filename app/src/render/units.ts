@@ -8,6 +8,7 @@ import { maskCoverage, maskOutline } from "./maskraster.ts";
 import type { Pt } from "../core/geometry.ts";
 import { simplifyLine } from "../core/geojson.ts";
 import { UNIT_STATUS } from "../core/constants.ts";
+import { flamePath } from "./notemarks.ts";
 import { activeAt, ownerAt } from "../core/time.ts";
 import { hexA, hexRGB, tget } from "../core/util.ts";
 import type { LabelField } from "./labels.ts";
@@ -47,7 +48,7 @@ function tint(col: string, k: number): string {
 
 /* ── 状态：读法只经 core/units.unitStateAt（航点上写的优先；没写而正在走的算行进） ── */
 
-/** 有小图标的状态（行进 / 防御 / 交战 / 溃退）；旧档的对峙没有图标，写在标签的状态词上 */
+/** 有小图标的状态（行进 / 防御 / 交战 / 溃退 / 起火）；旧档的对峙没有图标，写在标签的状态词上 */
 const iconOf = (st: string | null | undefined): { 名: string; color: string } | null => { const sd = tget(UNIT_STATUS, st); return sd && !sd.old ? sd : null; };
 
 /* ── 记号 ── */
@@ -282,7 +283,7 @@ export const facingHandlePx = (a: FaceArrow): [number, number] => [a.x1 + a.d[0]
 
 /** 图标圆片的半径：记号半径的八成，钳在 4.2–7.5 px */
 const iconR = (r: number): number => Math.min(7.5, Math.max(4.2, r * .8));
-/** 状态小图标：白底圆片、状态色描边，里面行进＝双折线、防御＝盾、交战＝交叉刀、溃退＝白旗。R＝圆片半径 */
+/** 状态小图标：白底圆片、状态色描边，里面行进＝双折线、防御＝盾、交战＝交叉刀、溃退＝白旗、起火＝火苗。R＝圆片半径 */
 export function drawStateIcon(ctx: CanvasRenderingContext2D, x: number, y: number, st: string, R: number): void {
   const sd = iconOf(st); if (!sd) return;
   const c = sd.color, k = R / 7.5;
@@ -299,6 +300,8 @@ export function drawStateIcon(ctx: CanvasRenderingContext2D, x: number, y: numbe
       ctx.beginPath(); ctx.moveTo(-3.7 * q, 3.7); ctx.lineTo(3.7 * q, -3.7); ctx.stroke();
       ctx.beginPath(); ctx.moveTo(-3.4 * q, .9); ctx.lineTo(-.9 * q, 3.4); ctx.stroke();
     }
+  } else if (st === "burn") {
+    ctx.scale(.66, .66); flamePath(ctx); ctx.fill();
   } else {
     ctx.beginPath(); ctx.moveTo(-2.9, -4.2); ctx.lineTo(-2.9, 4.4); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(-2.9, -4.2); ctx.lineTo(4, -2.5); ctx.lineTo(-2.9, -.3); ctx.closePath();

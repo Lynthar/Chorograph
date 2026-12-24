@@ -10,11 +10,12 @@ import { activeAt, evCurrentAt, evFutureAt, ownerAt } from "../core/time.ts";
 import { project, type Camera } from "../core/projection.ts";
 import { kmPerDeg, lonCos } from "../core/geo.ts";
 import { hexA, tget } from "../core/util.ts";
+import { drawNoteMark, NOTE_MARK_DX, NOTE_MARK_R, noteMarkOf } from "./notemarks.ts";
 import type { LabelField } from "./labels.ts";
 import type { Meta, World, WorldNode } from "../core/types.ts";
 import type { OverlayOpts } from "./overlay.ts";
 
-/* —— 标注（type:"label"，v0.15 净新）：无记号，名称即图面文本 ——
+/* —— 标注（type:"label"，v0.15 净新）：名称即图面文本，可带一个战场记号（剪影在锚点上、文字在右边，见 render/notemarks）——
    多行（\n）/字号 fs（≥16 加粗视作标题）/派系色（无派系=墨色，同地名标签）；白描边同地图文字语言。
    地图锚定的注册进避让格局（placed：地名让标注、标注本身不让位——作者摆哪是哪）；
    选中=红虚线框。align：center=锚点居中（地图标注）；left/right=屏幕角堆叠（pin）。 */
@@ -47,14 +48,19 @@ export function noteBox(m: NoteMeasure, n: WorldNode, x: number, y: number, alig
 }
 /** 选中虚线框的外扩，兼作拾取余量——「点在你看到的那个框里就选得中」 */
 export const NOTE_PAD_X = 4, NOTE_PAD_Y = 3;
-/** 点是否落在地图锚定标注（align=center）的文本体上——pick.ts 的文本体拾取判据，与上面画的逐位同框。
+/** 地图锚定标注的文本框：居中于锚点；带战场记号的排在记号右边、上下居中（画与点同走它） */
+function mapNoteBox(m: NoteMeasure, n: WorldNode, x: number, y: number): NoteBox {
+  if (!noteMarkOf(n)) return noteBox(m, n, x, y, "center");
+  return noteBox(m, n, x + NOTE_MARK_DX, y - String(n.名称 || "").split("\n").length * (NOTE_FS(n) + 3) / 2, "left");
+}
+/** 点是否落在地图锚定标注的文本体上——pick.ts 的文本体拾取判据，与上面画的逐位同框。
     ⚠ 逐行判中而非整块外框：多行参差时外框会把行尾留白也算成标注，连带遮住底下的布景/连线。
     纵向带（行数×行高）不必度量即可算，先用它早退——满图标注时省掉绝大多数 measureText。 */
 export function noteHit(m: NoteMeasure, n: WorldNode, ax: number, ay: number, x: number, y: number): boolean {
   const lh = NOTE_FS(n) + 3, rows = String(n.名称 || "").split("\n").length;
   const top = ay - rows * lh / 2;
   if (y < top - NOTE_PAD_Y || y > top + rows * lh + NOTE_PAD_Y) return false;
-  const b = noteBox(m, n, ax, ay, "center");
+  const b = mapNoteBox(m, n, ax, ay);
   for (let i = 0; i < b.lines.length; i++) {
     const L = b.lines[i], ly = b.y + b.lh * i;
     if (x >= L.x - NOTE_PAD_X && x <= L.x + L.w + NOTE_PAD_X && y >= ly - NOTE_PAD_Y && y <= ly + b.lh + NOTE_PAD_Y) return true;
@@ -72,12 +78,12 @@ export function noteMeasure(): NoteMeasure | null {
 export function drawNoteText(
   ctx: CanvasRenderingContext2D, n: WorldNode, x: number, y: number,
   col: string, selected: boolean, field: LabelField | null,
-  align: NoteAlign
+  align?: NoteAlign   // 缺省＝地图锚定（mapNoteBox）
 ): void {
   ctx.save();
   ctx.font = noteFont(n);
   ctx.textBaseline = "middle";
-  const b = noteBox((t, f) => { ctx.font = f; return ctx.measureText(t).width; }, n, x, y, align);
+  const m: NoteMeasure = (t, f) => { ctx.font = f; return ctx.measureText(t).width; }, b = align ? noteBox(m, n, x, y, align) : mapNoteBox(m, n, x, y);
   if (field) field.claim({ x: b.x, y: b.y, w: b.w, h: b.h });   // 标注不让位（作者摆哪是哪），只登记让后来者绕开
   for (let i = 0; i < b.lines.length; i++) {
     const L = b.lines[i], ly = b.y + b.lh * i + b.lh / 2;
@@ -230,11 +236,15 @@ export function drawNodes(
   for (const n of order) {
     const selected = n.id === opts.selId || multiSet.has(n.id);
     if (!nodeVisible(n) && !selected) continue;
-    if (n.type === "label") {                            // 标注：无记号，文本即本体（最先画=先占避让格局）
+    if (n.type === "label") {                            // 标注：最先画＝先占避让格局
       if (n.pin) continue;                               // 屏幕角标注在拷贝循环外画（drawPinnedNotes）
       const [lx, ly] = project(cam, n.lon, n.lat);
-      const lf = ownerAt(n, yearNow);
-      drawNoteText(ctx, n, lx, ly, lf ? fcolor(lf) : "#2c241b", selected, field, "center");
+      const lf = ownerAt(n, yearNow), lc = lf ? fcolor(lf) : "#2c241b", mk = noteMarkOf(n), R = NOTE_MARK_R;
+      if (mk) {
+        drawNoteMark(ctx, mk, lx, ly, lc); field.claim({ x: lx - R - 1, y: ly - R - 1, w: 2 * R + 2, h: 2 * R + 2 });
+        if (selected) { ctx.beginPath(); ctx.arc(lx, ly, R + 5, 0, 7); ctx.lineWidth = 2; ctx.strokeStyle = "#c0392b"; ctx.stroke(); }
+      }
+      if (!mk || String(n.名称 || "").trim()) drawNoteText(ctx, n, lx, ly, lc, selected, field);
       continue;
     }
     const [x, y] = project(cam, n.lon, n.lat);

@@ -4,7 +4,7 @@
    模块内闭持全部拖拽/笔迹瞬态；frame 经 PointerView 只读画线笔迹/框选/光标位。 */
 import { unproject, zoomAtView, panByView, viewCosK } from "../core/projection.ts";
 import { frameRectsPx, inFrame, mapFrame } from "../core/frame.ts";
-import { ALL_KINDS, CERTAINTY, EDGE_STYLE, EVENT_TYPES, NODE_STYLE, UNIT_STATUS, DECOR_BASE, ECO, canonComposite, parseComposite, terrainProps } from "../core/constants.ts";
+import { nodeTitle, ALL_KINDS, CERTAINTY, EDGE_STYLE, EVENT_TYPES, NODE_STYLE, UNIT_STATUS, DECOR_BASE, ECO, canonComposite, parseComposite, terrainProps } from "../core/constants.ts";
 import { paintStep } from "../core/territory.ts";
 import { climateAt, zoneIndex, zoneStep } from "../core/climzone.ts";
 import { BRUSH_NOTCHES, brushRadiusCells, brushDabStepDeg, interpolatePath } from "../core/brush.ts";
@@ -21,7 +21,7 @@ import { pickUnit, unitSelSet, type UnitHit } from "../render/unitlayout.ts";
 import { bearingDeg, fmtStrength, isCmd, unitFull, unitMoraleAt, unitOrg, unitPos, unitStateAt, unitStrengthAt, unitOrgAt, unitFactionAt } from "../core/units.ts";
 import { pickDecor, decorIdsInRadius, decorsInBox, ecoForeignIdsInDisc } from "../render/decor.ts";
 import { worldSig, yearSig, selSig, hoverSig, layersSig, selNode, selEdge, selUnit, selMembers,
-  modeSig, editSubSig, linkTypeSig, linkFromSig, linkFreeNow, isTacSig, setRailTool, pickEditSub, showToast,
+  modeSig, editSubSig, linkTypeSig, linkFromSig, linkFreeNow, noteMarkSig, isTacSig, setRailTool, pickEditSub, showToast,
   inspEditSig, settingsSig, closeSettings, loadStageSig, helpOpenSig, calOverlaySig, geoImportSig, prefsOpenSig, importOpenSig, demImportSig, saveConflictSig, togglePlay, stopPlay,
   opDrawSig, opSelSig, selectOp, clearOpSel, cancelOpDraw, routePtsSig,
   addTypeSig, paintFactionSig, paintLayerSig, paintTerrainSig, terrainAxisSig, terrainAxisOf, climPaintSig, decorKindSig, decorSizeSig,
@@ -122,7 +122,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
       const fid = ownerAt(nd, yearNow);
       const f = fid ? world.factions.find(q => q.id === fid) : null;
       const pop = (!isEv && nd.字段 && nd.字段.人口) ? ` · 人口 ${esc(nd.字段.人口)}` : "";
-      html = `<b>${esc(nd.名称 || nd.id)}</b> ${isEv ? `${esc(et.sym)}${esc(et.名)}` : esc(s.名)}${isEv && nd.year != null ? ` · ${esc(fmtWhen(calOf(ctx.meta.calendar), ctx.meta.mapKind === "tactical", nd.year, true))}` : ""}` +
+      html = `<b>${esc(nodeTitle(nd))}</b> ${isEv ? `${esc(et.sym)}${esc(et.名)}` : esc(s.名)}${isEv && nd.year != null ? ` · ${esc(fmtWhen(calOf(ctx.meta.calendar), ctx.meta.mapKind === "tactical", nd.year, true))}` : ""}` +
         `${f ? ` · ${esc(f.名称 || f.id)}` : (isEv ? "" : " · 中立")}${pop}${certSuf(nd.certainty)}${isEv && nd.result ? `<br>${esc(nd.result)}` : ""}`;
     } else if (ed) {
       const st = tget(EDGE_STYLE, ed.edge.type) || { 名: ed.edge.type };
@@ -973,7 +973,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
         if (hit) selSig.value = { kind: "node", id: hit.id };
         else {
           let nid: string | null = null;
-          mutateWorld(w => { nid = applyEra(addLabel(w, "新标注", ll[0], ll[1]), eraNewSig.peek()).id; });
+          mutateWorld(w => { const mk = isTacSig.peek() ? noteMarkSig.peek() : "", n = addLabel(w, mk ? "" : "新标注", ll[0], ll[1]); if (mk) n.mark = mk; nid = applyEra(n, eraNewSig.peek()).id; });
           if (nid) selSig.value = { kind: "node", id: nid };   // 落默认文本并选中→检查器改多行/字号（去 prompt）
         }
       } else if (mode === "edit" && editSubSig.value === "link") {

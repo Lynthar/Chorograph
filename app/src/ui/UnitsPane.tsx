@@ -4,7 +4,7 @@
    战略图（2026-07-31 起可摆基础部队）走同一套流程，只是时刻粒度为年/月、属性只到基础五项。
    图上的超速红线与检查器卡的行程账只给选中的那支（orchestrate 的编排 effect 随改随算）；「核对行军」点了才把全图逐支算一遍
    （shell/marchcheck），问题列在部队列表上方，有问题的部队副行挂 ⚠。两样都只在战术图。
-   战术图另有「线」一节：防线、轨迹与补给线是独立的线（world.ops），在这里直接画；战略图的作战线挂在战役事件点上、在事件点表单里画。 */
+   战术图另有「线」一节：防线、轨迹、补给线与开火线是独立的线（world.ops），在这里直接画；战略图的作战线挂在战役事件点上、在事件点表单里画。 */
 import { calOf, fmtWhenRange } from "../core/calendar.ts";
 import { fmtStrength, unitKind, unitMoraleAt, unitPos, unitSpeedAt, unitStrengthAt, unitFactionAt } from "../core/units.ts";
 import { addUnitUnplaced } from "../app/editops.ts";
@@ -14,7 +14,7 @@ import type { MarchIssue } from "../core/march.ts";
 import type { Op, Unit } from "../core/types.ts";
 
 /** 线的记号与名字（列表、画线提示与按钮同读；攻势线只出现在旧战术图里） */
-const LINE: Record<Op["kind"], { icon: string; name: string }> = { attack: { icon: "⚔", name: "攻势线" }, defense: { icon: "🛡", name: "防线" }, trail: { icon: "〰", name: "轨迹" }, supply: { icon: "📦", name: "补给线" } };
+const LINE: Record<Op["kind"], { icon: string; name: string }> = { attack: { icon: "⚔", name: "攻势线" }, defense: { icon: "🛡", name: "防线" }, trail: { icon: "〰", name: "轨迹" }, supply: { icon: "📦", name: "补给线" }, fire: { icon: "💥", name: "开火线" } };
 
 /** 战术图的线：画线按钮 + 已有的线（点一下选中，编辑在地图上的悬浮框） */
 function FreeLines() {
@@ -31,9 +31,10 @@ function FreeLines() {
         <button type="button" class="tbtn" title="画一道防线：按住拖一笔，齿在画线方向左侧（画完可翻转）" onClick={() => arm("defense")}>{LINE.defense.icon} {LINE.defense.name}</button>
         <button type="button" class="tbtn" title="画一条轨迹（细虚线）：部队走过或要走的路，按住拖一笔" onClick={() => arm("trail")}>{LINE.trail.icon} {LINE.trail.name}</button>
         <button type="button" class="tbtn" title="画一条补给线（细点划线，沿线小箭头＝补给流向）：从后方往部队按住拖一笔；只是标注，不判通断" onClick={() => arm("supply")}>{LINE.supply.icon} {LINE.supply.name}</button>
+        <button type="button" class="tbtn" title="画一条开火线：从射手往目标按住拖一笔，成一条直线。播放时弹药飞过去炸开，停着时是一条线；不判命中" onClick={() => arm("fire")}>{LINE.fire.icon} {LINE.fire.name}</button>
       </div>
       {draw && draw.evId == null && (
-        <div class="hint">画{LINE[draw.kind].name}中——在地图上<b>按住拖一笔</b>{draw.kind === "supply" ? "（从后方画向部队）" : ""}，松手成线；Esc / 右键取消。</div>
+        <div class="hint">画{LINE[draw.kind].name}中——在地图上<b>按住拖一笔</b>{draw.kind === "supply" ? "（从后方画向部队）" : draw.kind === "fire" ? "（从射手画向目标）" : ""}，松手成线；Esc / 右键取消。</div>
       )}
       {ops.length > 0 && (
         <div class="rows">

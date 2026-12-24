@@ -118,12 +118,15 @@ export interface Faction extends Timed {
 /** 作战线：攻势线与防线只在战略图上新画（挂在战役事件点上）；防线、轨迹与补给线在战术图上是独立的线（world.ops）。
     旧战术图里挂在事件点上的攻势线照旧显示、能删、不能改 */
 export interface Op extends Timed {
-  kind: "attack" | "defense" | "trail" | "supply";   // supply＝补给线：只是标注，画线方向＝补给流向（reverse 掉头），不判通断
+  kind: "attack" | "defense" | "trail" | "supply" | "fire";   // supply＝补给线：只是标注，画线方向＝补给流向，不判通断；fire＝开火线：画线方向＝射击方向（两种都用 reverse 掉头）
   pts: [number, number][];
   side?: string | null; troop?: string; label?: string; w?: number; reverse?: boolean;
   dash?: boolean;   // 虚线（佯动/隐蔽机动/撤退/复原推断）
   /* since/until（自 Timed）：分相位显隐——挂在事件点上的缺省＝只在事件当年/当日显示（旧语义），独立的线缺省＝一直显示 */
 }
+
+/** 标注可带的战场记号（core/constants.NOTE_MARKS 的键） */
+export type NoteMark = "fire" | "sunk" | "death";
 
 export interface WorldNode extends Timed {
   id: string; 名称?: string;
@@ -136,6 +139,7 @@ export interface WorldNode extends Timed {
   字段?: Record<string, string>;
   note?: string; link?: string;
   /* 标注（type:"label"）专属：自由文本注记（钟点/风向/兵力/史料争议…；名称=文本，可多行） */
+  mark?: NoteMark;            // 战场记号：剪影画在锚点上、文字在右边（文字可空）；屏幕角标注不画
   fs?: number;                // 字号 px（缺省 13；11=小注 17=标题）
   pin?: string;               // 屏幕角固定（nw/ne/sw/se）：帧标题/图注块——不随地图平移，按时段轮换
   /* 事件点（type:"event"）专属 */
@@ -160,6 +164,7 @@ export interface Edge extends Timed {
   pts?: [number, number][];    // 自由折线（[lon,lat]…，各线型都能用，有它就不看 from/to）：河流经 Chaikin 柔化，其余原样折线
   type: "road" | "rail" | "river" | "trade" | "wall";   // rail=轨道（铁路一类）、wall=工事（壁垒/长城/堑壕/岸线）；只有 road 进寻路
   名称?: string;
+  faction?: string | null;    // 轨道归谁：黑白相间的深色换成派系色（别的线型不看它）
   widthM?: number;            // 河流真实水面宽（米）：按地理尺度渲染线宽（缺省=样式底宽 2.6px）
   ws?: number[];              // 逐点水面宽（米，与 pts 等长）：生成的河沿程变宽；表单改了 widthM 就删（改成整条一个宽）
   mz?: number[];              // 逐点曲流强度（整数 0..MZ_MAX，与 pts 等长）：渲染端照它在折线上合成弯道（生成的河不合成）；表单的曲流档改它、改宽不删

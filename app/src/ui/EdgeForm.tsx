@@ -32,6 +32,7 @@ export function EdgeForm({ e, idx }: { e: Edge; idx: number }) {
         reverse: e.type === "wall"
           ? box.current?.querySelector("#ee_rev")?.getAttribute("aria-pressed") === "true"
           : undefined,
+        faction: e.type === "rail" ? val("ee_fac") : undefined,
         certainty: readCertainty(box.current, "ee_cert") }));
     });
     inspEditSig.value = false;
@@ -56,6 +57,11 @@ export function EdgeForm({ e, idx }: { e: Edge; idx: number }) {
           {mzCur === "auto" && <option value="auto" selected>随地形（生成时逐点定）</option>}
           {MEANDER_LEVELS.map(o => <option value={o.v} selected={mzCur === o.v}>{o.名}</option>)}
           {mzCur !== "auto" && !MEANDER_LEVELS.some(o => o.v === mzCur) && <option value={mzCur} selected>（自定义 {mzCur}）</option>}
+        </select></div>}
+      {e.type === "rail" && <div class="frow"><label for="ee_fac">归属（轨道的深色换成派系色）</label>
+        <select class="fld" id="ee_fac">
+          <option value="" selected={!e.faction}>（无，画成黑白）</option>
+          {(worldSig.value?.factions || []).map(f => <option key={f.id} value={f.id} selected={e.faction === f.id}>{f.名称 || f.id}</option>)}
         </select></div>}
       {e.type === "wall" && <div class="frow"><label id="ee_rev_lab">齿面（缺省在画线方向左侧；岸线惯例＝齿朝水）</label>
         <div class="chips" role="group" aria-labelledby="ee_rev_lab"><button type="button" class="ch tr" id="ee_rev" aria-pressed={e.reverse ? "true" : "false"}

@@ -1,6 +1,6 @@
 /* 作战线悬浮编辑框（UI 1:1 还原 v0.14 #opBox）：选中一条作战线后浮现于地图右上，
    派系/部队/标注/粗细即时生效（一次选中=一步撤销，经 state.opEdit）；防线可翻转正面；删除。
-   轨迹与补给线没有粗细与线型两行（画法固定）；旧战术图里挂在事件点上的攻势线只能删（攻势线归战略图）。
+   轨迹、补给线与开火线没有粗细与线型两行（画法固定）；旧战术图里挂在事件点上的攻势线只能删（攻势线归战略图）。
    标题栏可拖动改位置；渲染进 #canvasWrap 的 #opMount。
    部队/标注用非受控输入 + key=选中标识：切换选中即重置，实时输入不被重渲打断（IME 友好）。 */
 import { useRef, useState } from "preact/hooks";
@@ -17,7 +17,7 @@ export function OpBox() {
   const ev = sel.evId != null ? world.nodes.find(n => n.id === sel.evId) : null;
   const op = (opsOf(world, sel.evId) || [])[sel.i];
   if (!op) return null;
-  const tac = isTacSig.value, fixed = op.kind === "trail" || op.kind === "supply";
+  const tac = isTacSig.value, fixed = op.kind === "trail" || op.kind === "supply" || op.kind === "fire";
   const locked = tac && op.kind === "attack";   // 旧战术图里的攻势线：照旧显示、能删、不能改
   const cal = calOf((world.meta || {}).calendar);
   /* 存在·起/止（分相位）：日期/「前N」经历法解析；空/非法=删键（对齐各表单空删语义）。改完一格即存：
@@ -51,7 +51,7 @@ export function OpBox() {
   return (
     <div id="opBox" style={{ display: "block", ...(pos ? { left: pos.x + "px", top: pos.y + "px", right: "auto" } : {}) }}>
       <div class="bb-head" id="obHead" onPointerDown={onHeadDown} onPointerMove={onHeadMove} onPointerUp={onHeadUp} onPointerCancel={onHeadUp}>
-        <span id="obKind">{op.kind === "defense" ? "🛡 防线" : op.kind === "trail" ? "〰 轨迹" : op.kind === "supply" ? "📦 补给线" : "⚔ 攻势线"}</span>
+        <span id="obKind">{op.kind === "defense" ? "🛡 防线" : op.kind === "trail" ? "〰 轨迹" : op.kind === "supply" ? "📦 补给线" : op.kind === "fire" ? "💥 开火线" : "⚔ 攻势线"}</span>
         <span class="sp"></span>
         <button type="button" id="obClose" title="关闭 (Esc)" onClick={() => clearOpSel()}>✕</button>
       </div>
@@ -102,9 +102,11 @@ export function OpBox() {
       <div class="bb-row">
         {op.kind === "defense" && <button type="button" class="tbtn" id="obFlip" title="防线齿=正面(对敌)，翻到另一侧" onClick={() => opEdit(o => { o.reverse = !o.reverse; })}>⇄ 翻转正面</button>}
         {op.kind === "supply" && <button type="button" class="tbtn" id="obFlip" title="小箭头＝补给流向，掉个头" onClick={() => opEdit(o => { o.reverse = !o.reverse; })}>⇄ 翻转方向</button>}
+        {op.kind === "fire" && <button type="button" class="tbtn" id="obFlip" title="星芒＝被打的一头，掉个头" onClick={() => opEdit(o => { o.reverse = !o.reverse; })}>⇄ 翻转方向</button>}
         <button type="button" class="tbtn" id="obDel" style={{ color: "var(--q-zhu)" }} title="删除这条作战线 (Delete)" onClick={del}>🗑 删此线</button>
       </div>
       {op.kind === "supply" && <div class="bb-row sub" style={{ paddingTop: "0" }}>只是标注，不判通断：补给断了，就把「止」填到断的那一刻。</div>}
+      {op.kind === "fire" && <div class="bb-row sub" style={{ paddingTop: "0" }}>派系填射手的。播放时在起止之间一发接一发地打，停着时是一条线；不判命中。</div>}
       {ev && <div class="bb-row sub" id="obEvName" style={{ paddingTop: "0" }}>所属事件：{ev.名称 || ev.id}</div>}
       </>}
     </div>

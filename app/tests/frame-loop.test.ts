@@ -80,7 +80,8 @@ const W0 = normalizeWorld({
   meta: { 名称: "战", worldModel: "sphere", terrain: "plain", mapKind: "tactical", relief: 0,
     bbox: { lonMin: 100, lonMax: 100.1, latMin: 30, latMax: 30.1 } },
   nodes: [{ id: "a", 名称: "甲", type: "city", lon: 100.03, lat: 30.03 }, { id: "b", 名称: "乙", type: "city", lon: 100.07, lat: 30.06 }],
-  factions: [{ id: "f", 名称: "红", color: "#c33", paint: [{ cells: [[3, 3], [3, 4]] }] }]
+  factions: [{ id: "f", 名称: "红", color: "#c33", paint: [{ cells: [[3, 3], [3, 4]] }] }],
+  ops: [{ kind: "fire", side: "f", pts: [[100.03, 30.03], [100.07, 30.06]], since: 5, until: 6 }]
 });
 let ctxRaw: Record<string, unknown>;
 
@@ -132,7 +133,7 @@ before(() => {
 function reset(): void {
   S.modeSig.value = "browse"; S.editSubSig.value = "select"; S.terrainAxisSig.value = "lf"; S.upliftModeSig.value = "sculpt";
   S.selSig.value = null; S.hoverSig.value = null; S.opDrawSig.value = null; S.linkFromSig.value = null; S.paintFactionSig.value = null; S.brushEraseSig.value = false;
-  S.saveConflictSig.value = null; S.readOnlySig.value = false;
+  S.saveConflictSig.value = null; S.readOnlySig.value = false; S.playingSig.value = false; S.playClockSig.value = null; S.yearSig.value = 0;
   Object.assign(ptrRaw, { mxy: null, opStroke: null, boxSel: null });
   Object.assign(ctxRaw, { lib: null, source: "browser", folderDir: null, saveErr: null, savedAt: null });
 }
@@ -140,6 +141,7 @@ const STATES: [string, () => void][] = [
   ["浏览", () => {}],
   ["选中地点、悬停另一个", () => { S.selSig.value = { kind: "node", id: "a" }; S.hoverSig.value = W0.nodes[1]; }],
   ["选中连线位与部队位（hud 的三个分支）", () => { S.selSig.value = { kind: "unit", id: "none" }; }],
+  ["播放中、有开火线在打", () => { S.yearSig.value = 5.5; S.playingSig.value = true; S.playClockSig.value = clock; }],
   ["量距", () => { S.modeSig.value = "measure"; }],
   ["寻路", () => { S.modeSig.value = "route"; }],
   ["涂域（有涂层、光标在图上）", () => { S.modeSig.value = "edit"; S.editSubSig.value = "paint"; S.paintFactionSig.value = "f"; ptrRaw.mxy = [400, 300]; }],
@@ -175,6 +177,17 @@ describe("帧循环指纹：paint() 与 hud 读到的来源都在 stamp() 里", 
     assert.equal(step(50).painted, true, "改了布景橡皮半径：下一帧就画");
     ptrRaw.mxy = [401, 300];
     assert.equal(step(50).painted, true, "光标动了：下一帧就画");
+  });
+
+  it("停在相位上的那一拍（图上时刻不动）：有开火线在打就跟着播放钟画，打完了与没有的不白画", () => {
+    reset(); S.playingSig.value = true; S.yearSig.value = 5.5; S.playClockSig.value = clock;
+    settle();
+    S.playClockSig.value = clock + 16;
+    assert.equal(step(16).painted, true, "在打：播放钟走一格就画");
+    S.yearSig.value = 7; S.playClockSig.value = clock + 5000;
+    step(16); settle();
+    S.playClockSig.value = clock + 16;
+    assert.equal(step(16).painted, false, "没有在打的：播放钟走了也不画");
   });
 
   it("兜底表里的每一项确实在画面或 hud 里读到了（读不到就该删掉那条）", () => {

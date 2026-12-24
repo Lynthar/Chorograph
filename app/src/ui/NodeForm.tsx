@@ -6,7 +6,7 @@
    输入用非受控 + key=节点id：换选中即重置，重渲不丢输入。 */
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Ref } from "preact";
-import { ARC_DEG, EVENT_TMPL, EVENT_TYPES, NODE_CATS, NODE_CAT_ORDER, NODE_STYLE, NODE_TMPL, NODE_TYPES, RADAR_M, RADAR_TGT_M, nodeCatOf } from "../core/constants.ts";
+import { ARC_DEG, EVENT_TMPL, EVENT_TYPES, NODE_CATS, NODE_CAT_ORDER, NODE_STYLE, NODE_TMPL, NODE_TYPES, NOTE_MARKS, RADAR_M, RADAR_TGT_M, nodeCatOf } from "../core/constants.ts";
 import { TAC_DIA_KM, TAC_DIA_TIP } from "../core/tactical.ts";
 import { calOf, eraPh, eraTy, fmtWhenForm, fmtWhenRange } from "../core/calendar.ts";
 import { isModern, nodeEyeM } from "../core/units.ts";
@@ -187,7 +187,7 @@ export function NodeForm({ n }: { n: WorldNode }) {
         radar: val("ef_radar"), radarM: val("ef_radarm"), radarTgtM: val("ef_radartgt"),
         certainty: isLabel ? undefined : readCertainty(box.current, "ef_cert"),
         year: isEv ? timeVal("ef_year") : undefined, sides: isBattle ? val("ef_sides") : undefined, result: isBattle ? val("ef_result") : undefined,
-        fs: isLabel ? (val("ef_fs") ?? "") : undefined, pin: isLabel ? (val("ef_pin") ?? "") : undefined
+        fs: isLabel ? (val("ef_fs") ?? "") : undefined, pin: isLabel ? (val("ef_pin") ?? "") : undefined, mark: isLabel ? val("ef_mark") : undefined
       }));
     });
     inspEditSig.value = false;
@@ -274,6 +274,13 @@ export function NodeForm({ n }: { n: WorldNode }) {
       {isBattle && <div class="frow"><label for="ef_result">结果</label>
         <input class="fld" id="ef_result" defaultValue={typeof n.result === "string" ? n.result : ""} placeholder="如 官军克偃师" /></div>}
       {isBattle && <OpList n={n} />}
+      {isLabel && (tac || n.mark) && (
+        <div class="frow"><label for="ef_mark">战场记号（画在落点上，文字排到右边、可以不写）</label>
+          <select class="fld" id="ef_mark" title="留在地上的事；跟着部队走的（交战、溃退、起火）在部队动向里设">
+            <option value="" selected={!n.mark}>（无，只有文字）</option>
+            {Object.entries(NOTE_MARKS).map(([k, d]) => <option key={k} value={k} selected={n.mark === k}>{d.名}</option>)}
+          </select></div>
+      )}
       {isLabel && (
         <div class="frow"><label>字号 · 屏幕锚定</label>
           <div class="fx2">

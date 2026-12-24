@@ -26,6 +26,7 @@ import type { DeepLink } from "./deeplink.ts";
 import type { Host } from "./host.ts";
 import type { LibraryIO } from "./library.ts";
 import type { Meta } from "../core/types.ts";
+import { nodeTitle } from "../core/constants.ts";
 import type { RoutePoint } from "../core/route.ts";
 
 export async function startApp(ctx: ShellCtx, dl: DeepLink, host: Host, libio: LibraryIO): Promise<void> {
@@ -181,7 +182,7 @@ export async function startApp(ctx: ShellCtx, dl: DeepLink, host: Host, libio: L
     const s = selSig.value, w = worldSig.value;
     let t = "";
     if (s && w) {
-      if (s.kind === "node") { const n = selNode(w, s); t = n ? `已选中地点「${n.名称 || n.id}」` : ""; }
+      if (s.kind === "node") { const n = selNode(w, s); t = n ? `已选中地点「${nodeTitle(n)}」` : ""; }
       else if (s.kind === "edge") { const ed = selEdge(w, s); t = ed ? `已选中连线「${ed.名称 || ed.type || "连线"}」` : ""; }
       else if (s.kind === "unit") { const u = selUnit(w, s); t = u ? `已选中部队「${u.名称 || u.id}」` : ""; }
       else if (s.kind === "faction") { const f = selFaction(w, s); t = f ? `已选中派系「${f.名称 || f.id}」` : ""; }

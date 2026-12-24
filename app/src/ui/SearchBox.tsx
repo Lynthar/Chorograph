@@ -2,7 +2,7 @@
    下拉 .sd-item 最多 9 项，回车跳第一项；选中后视角飞过去（经 flyReqSig），
    事件跳到战役当年、别的年代的地点跳到其存在年代。 */
 import { signal } from "@preact/signals";
-import { EDGE_STYLE, NODE_STYLE } from "../core/constants.ts";
+import { EDGE_STYLE, NODE_STYLE, nodeTitle } from "../core/constants.ts";
 import { activeAt } from "../core/time.ts";
 import { flyReqSig, selSig, worldSig, yearSig } from "../app/state.ts";
 import type { Edge, Faction, World, WorldNode } from "../core/types.ts";
@@ -23,8 +23,8 @@ function searchAll(w: World | null, q: string): Hit[] {
   if (!w || !q) return [];
   const R: Hit[] = [];
   w.nodes.forEach(n => {
-    if ((n.名称 || "").toLowerCase().includes(q) || (n.link || "").toLowerCase().includes(q))
-      R.push({ kind: "node", ref: n, label: n.名称 || n.id, sub: (tget(NODE_STYLE, n.type) || {}).名 || "" });
+    if ((n.名称 || n.mark ? nodeTitle(n) : "").toLowerCase().includes(q) || (n.link || "").toLowerCase().includes(q))
+      R.push({ kind: "node", ref: n, label: nodeTitle(n), sub: (tget(NODE_STYLE, n.type) || {}).名 || "" });
   });
   w.factions.forEach(f => {
     if ((f.名称 || "").toLowerCase().includes(q))

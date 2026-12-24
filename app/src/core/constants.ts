@@ -1,7 +1,7 @@
 /* 领域常量（自 v0.14 index.html 原样迁移；黄金基准测试与旧实现深度比对——
    改这里的任何数值都是行为变更，须先想清楚旧存档兼容）。 */
 import { tget } from "./util.ts";
-import type { Arm, Climate, Ecotype, Landform, MarkShape, TerrainId } from "./types.ts";
+import type { Arm, Climate, Ecotype, Landform, MarkShape, NoteMark, TerrainId, WorldNode } from "./types.ts";
 
 /** 水陆判据：高程低于所在格水面 − WATER_EPS 即水（视线判定与侵蚀的陆地下限读它；着色器与 CPU 瓦片写的是字面 0.02，要改一起改） */
 export const WATER_EPS = 0.02;
@@ -239,8 +239,13 @@ export const UNIT_STATUS: Record<string, { 名: string; color: string; old?: tru
   hold:     { 名: "防御", color: "#4d6b2f" },
   battle:   { 名: "交战", color: "#c0392b" },
   rout:     { 名: "溃退", color: "#556270" },
+  burn:     { 名: "起火", color: "#c8561a" },
   standoff: { 名: "对峙", color: "#a8741a", old: true }
 };
+/** 战场记号（标注的 mark 键）：留在地上的事，与挂在部队角上、跟着部队走的状态分开 */
+export const NOTE_MARKS: Record<NoteMark, { 名: string }> = { fire: { 名: "起火" }, sunk: { 名: "沉没" }, death: { 名: "阵亡" } };
+/** 地点在卡片、搜索与提示里的称呼：没写字的战场记号报记号名 */
+export const nodeTitle = (n: WorldNode): string => n.名称 || tget(NOTE_MARKS, n.mark)?.名 || n.id;
 /** 部队记号的形状名（含义由用户在设置里约定，存 meta.markNames） */
 export const MARK_SHAPES: Record<MarkShape, string> = { sq: "方块", ci: "圆", tri: "三角" };
 /** 手动的记号大小（直径 px）可取的范围 */

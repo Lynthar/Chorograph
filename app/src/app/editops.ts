@@ -11,9 +11,9 @@ import { HEX6, newId, parseKV, tget } from "../core/util.ts";
 import { activeAt } from "../core/time.ts";
 import { genRiverEdges, riverCells } from "../core/world.ts";
 import { TRACK_OK, arrowMul, isModern, setUnitPoint, unitKind, unitPos, type TrackKey, trackDeclAt, type TrackText } from "../core/units.ts";
-import { ALL_KINDS, ARR_L, ARR_W, armOptional, canonComposite, CERTAINTY, MZ_MAX, parseComposite, UNIT_KINDS } from "../core/constants.ts";
+import { ALL_KINDS, ARR_L, ARR_W, armOptional, canonComposite, CERTAINTY, MZ_MAX, NOTE_MARKS, parseComposite, UNIT_KINDS } from "../core/constants.ts";
 import type { Grid } from "../core/grid.ts";
-import type { Arm, Asset, BaseOverrides, BBox, Certainty, Decor, Edge, Faction, HeightOverride, Meta, NodeRange, Op, Owner, Phase, TerrainId, TerrainOverride, Timed, TrackPt, Unit, UpliftOverride, World, WorldNode } from "../core/types.ts";
+import type { Arm, Asset, BaseOverrides, BBox, Certainty, Decor, Edge, Faction, HeightOverride, Meta, NodeRange, NoteMark, Op, Owner, Phase, TerrainId, TerrainOverride, Timed, TrackPt, Unit, UpliftOverride, World, WorldNode } from "../core/types.ts";
 
 export const newNodeId = (): string => newId("n");
 export const newEventId = (): string => newId("ev");
@@ -204,7 +204,7 @@ export interface NodeFormValues {
   radar?: string; radarM?: string; radarTgtM?: string;   // 现代图才有栏
   certainty?: string;          // 可靠性档位（""=确证删键；undefined=不动此键）
   year?: string; sides?: string; result?: string;   // 事件点专属
-  fs?: string; pin?: string;   // 标注（type:"label"）专属：字号 px / 屏幕角（""=地图锚定）
+  fs?: string; pin?: string; mark?: string;   // 标注（type:"label"）专属：字号 px / 屏幕角（""=地图锚定）/ 战场记号（""=只有文字）
 }
 export function applyNodeForm(n: WorldNode, v: NodeFormValues): void {
   if (v.名称) n.名称 = v.名称;
@@ -228,14 +228,18 @@ export function applyNodeForm(n: WorldNode, v: NodeFormValues): void {
     if (v.result !== undefined) { const r = v.result.trim(); if (r) n.result = r; else delete n.result; }
   }
   if (n.type === "label") {
+    const old = tget(NOTE_MARKS, n.mark);
+    if (v.mark !== undefined) { if (tget(NOTE_MARKS, v.mark)) n.mark = v.mark as NoteMark; else delete n.mark; }
     if (v.fs !== undefined) { const f = parseFloat(v.fs); if (f > 0 && f !== 13) n.fs = f; else delete n.fs; }   // 13=缺省不落盘
     if (v.pin !== undefined) { if (v.pin) n.pin = v.pin; else delete n.pin; }
+    if (n.mark && !n.pin) n.名称 = v.名称;              // 画着记号的可以不写字
+    else if (!n.名称) n.名称 = (tget(NOTE_MARKS, n.mark) || old)?.名 || "标注";   // 屏幕角上不画记号、去掉了记号：没有字就什么都不剩，落记号的名字
   }
 }
 
 /** 连线表单一次提交（旧 ee_save 语义；widthM=河流真宽米数，>0 存、空/非法删；
     reverse=工事齿面翻转（柱B），真存假删——缺省齿在画线方向左侧不落盘 */
-export interface EdgeFormValues { 名称: string; note: string; kv: string; since: string; until: string; widthM?: string; meander?: string; reverse?: boolean; certainty?: string }
+export interface EdgeFormValues { 名称: string; note: string; kv: string; since: string; until: string; widthM?: string; meander?: string; reverse?: boolean; faction?: string; certainty?: string }
 /** 表单「曲流」的档位（值＝整条的 mz）；"auto"＝随地形，逐点不同的 mz 原样留着 */
 export const MEANDER_LEVELS: readonly { v: string; 名: string }[] = [{ v: "0", 名: "无" }, { v: "5", 名: "弱" }, { v: "7", 名: "中" }, { v: "9", 名: "强" }];
 /** 一条河当前的曲流档：生成的河（不画弯）、没有 mz 或全 0＝"0"；有弯的点强度都一样＝那个数；逐点不同＝"auto" */
@@ -274,6 +278,7 @@ export function applyEdgeForm(e: Edge, v: EdgeFormValues): void {
   }
   if (v.meander !== undefined) setMeanderLevel(e, v.meander);
   if (v.reverse !== undefined) { if (v.reverse) e.reverse = true; else delete e.reverse; }
+  if (v.faction !== undefined) { if (v.faction) e.faction = v.faction; else delete e.faction; }
   if (v.certainty !== undefined) setCertainty(e, v.certainty);
 }
 
@@ -322,7 +327,9 @@ export function opsOf(w: World, evId: string | null): Op[] | null {
   return ev && ev.type === "event" ? ev.ops || null : null;
 }
 /** 新画的线多粗：轨迹与补给线细（同 render/edges 的 TRAIL_W、SUPPLY_W），其余 3（同旧 push 默认） */
-export const OP_W0: Record<Op["kind"], number> = { attack: 3, defense: 3, trail: 1.5, supply: 2 };
+export const OP_W0: Record<Op["kind"], number> = { attack: 3, defense: 3, trail: 1.5, supply: 2, fire: 2.2 };
+/** 开火线只留射手与目标两头：手画的抖动会让弹药拐着弯飞（画线预览同走它） */
+export const opPts = (kind: Op["kind"], pts: [number, number][]): [number, number][] => kind === "fire" ? [pts[0], pts[pts.length - 1]] : pts;
 /** 新增一条作战线：side/troop/label 空。evId＝null 加进 world.ops。返回新下标；事件点缺失或不是事件点＝null */
 export function addOp(w: World, evId: string | null, kind: Op["kind"], pts: [number, number][]): number | null {
   let ops: Op[];
@@ -332,7 +339,7 @@ export function addOp(w: World, evId: string | null, kind: Op["kind"], pts: [num
     if (!ev || ev.type !== "event") return null;
     ops = ev.ops || (ev.ops = []);
   }
-  ops.push({ kind, pts, side: null, troop: "", label: "", w: OP_W0[kind] });
+  ops.push({ kind, pts: opPts(kind, pts), side: null, troop: "", label: "", w: OP_W0[kind] });
   return ops.length - 1;
 }
 
@@ -687,6 +694,7 @@ export function removeFaction(w: World, id: string): boolean {
   });
   w.nodes.forEach(n => { (n.ops || []).forEach(op => { if (op.side === id) op.side = null; }); });
   (w.ops || []).forEach(op => { if (op.side === id) op.side = null; });
+  w.edges.forEach(e => { if (e.faction === id) delete e.faction; });
   (w.units || []).forEach(u => {   // 部队悬空归属：基线清空；航点上改属到它的那一处改成无所属（删键会让部队倒回上一个阵营）
     if (u.faction === id) u.faction = null;
     (u.track || []).forEach(q => { if (q.faction === id) q.faction = ""; });

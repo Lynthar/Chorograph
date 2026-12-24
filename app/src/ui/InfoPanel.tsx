@@ -3,7 +3,7 @@
    「编辑」随时开表单（inspEditSig；编辑模式恒开＝旧语义保留），表单替换卡片视图；
    数据语义与 v0.14 卡一致（对齐旧 renderInfo 系列），航点动向沿旧行内编辑（战役复原工作流）。 */
 import { useRef, useState } from "preact/hooks";
-import { ARM_NAME, ARR_L, ARR_W, CERTAINTY, DECOR, EDGE_STYLE, EVENT_TYPES, NODE_STYLE, UNIT_STATUS } from "../core/constants.ts";
+import { ARM_NAME, ARR_L, ARR_W, CERTAINTY, DECOR, EDGE_STYLE, EVENT_TYPES, NODE_STYLE, NOTE_MARKS, nodeTitle, UNIT_STATUS } from "../core/constants.ts";
 import { TAC_DIA_KM, TAC_DIA_TIP } from "../core/tactical.ts";
 import { edgeLenKm, polylineKm } from "../core/geometry.ts";
 import { calOf, fmtT, fmtWhen, fmtWhenRange } from "../core/calendar.ts";
@@ -114,7 +114,7 @@ function NodeCard({ n, world }: { n: WorldNode; world: World }) {
   const diaRef = useRef<HTMLInputElement>(null);   // 生成战术图直径（内联数字框，去 prompt）
   const erodeRef = useRef<HTMLSelectElement>(null);
   if (editingNow()) {
-    return <><CardHead title={`编辑 · ${n.名称 || n.id}`} /><NodeForm key={n.id} n={n} /></>;
+    return <><CardHead title={`编辑 · ${nodeTitle(n)}`} /><NodeForm key={n.id} n={n} /></>;
   }
   const setFrom = () => { setMode("route"); routePtsSig.value = [{ lon: n.lon, lat: n.lat, node: n }]; routeResSig.value = null; };
   const setTo = () => {
@@ -125,9 +125,9 @@ function NodeCard({ n, world }: { n: WorldNode; world: World }) {
   const del = () => deleteNodeAt(n.id);
   return (
     <>
-      <CardHead title={n.名称 || n.id} />
+      <CardHead title={nodeTitle(n)} />
       <div class="tags">
-        <span class="tg" style={{ background: isEv ? "var(--tg-ev)" : "var(--tg-kind)" }}>{isEv ? `${et.sym} ${et.名}` : s.名}</span>
+        <span class="tg" style={{ background: isEv ? "var(--tg-ev)" : "var(--tg-kind)" }}>{isEv ? `${et.sym} ${et.名}` : tget(NOTE_MARKS, n.mark)?.名 || s.名}</span>
         {!isEv && (f
           ? <span class="tg" style={{ background: f.color || "#888" }}>{f.名称 || f.id}</span>
           : <span class="tg" style={{ background: "var(--tg-neutral)" }}>中立</span>)}
@@ -247,6 +247,7 @@ function EdgeCard({ e, idx, world }: { e: Edge; idx: number; world: World }) {
   const st = tget(EDGE_STYLE, e.type) || { color: "#888", w: 2, 名: e.type };
   const a = world.nodes.find(n => n.id === e.from), b = world.nodes.find(n => n.id === e.to);
   const free = Array.isArray(e.pts) && e.pts.length >= 2;   // 自由画河：无两端、沿 pts 量长
+  const own = e.type === "rail" && e.faction ? world.factions.find(f => f.id === e.faction) : undefined;
   const len = free ? polylineKm(world.meta, e.pts!) : (a && b ? edgeLenKm(world.meta, a, b, e.type, (e.from || "") + (e.to || "")) : 0);
   if (editingNow()) {
     return <><CardHead title={`编辑 · ${e.名称 || st.名}`} /><EdgeForm key={`${e.from}|${e.to}|${e.type}|${idx}`} e={e} idx={idx} /></>;
@@ -257,6 +258,7 @@ function EdgeCard({ e, idx, world }: { e: Edge; idx: number; world: World }) {
       <CardHead title={e.名称 || (free ? st.名 : `${a ? a.名称 : e.from} — ${b ? b.名称 : e.to}`)} />
       <div class="tags">
         <span class="tg" style={{ background: st.color }}>{st.名}</span>
+        {own && <span class="tg" style={{ background: own.color || "#888" }}>{own.名称 || own.id}</span>}
         {certLabel(e.certainty) && <span class="tg" style={{ background: "var(--tg-neutral)" }}>{certLabel(e.certainty)}</span>}
         {e.gen === true && e.type === "river" && <span class="tg" style={{ background: "var(--tg-neutral)" }} title="生成器按地形与降水画的河。改了名称、宽度等就归你，之后改生成参数重画时不再替换它">自动生成</span>}
       </div>
@@ -561,7 +563,7 @@ function MultiCard({ nodes, units, decors, world }: { nodes: WorldNode[]; units:
           return (
             <button key={n.id} class="row tr" onClick={() => { selSig.value = { kind: "node", id: n.id }; }}>
               <span class="dot" style={{ background: (f && f.color) || "var(--tg-neutral)" }} />
-              <span class="nm">{n.名称 || n.id}</span>
+              <span class="nm">{nodeTitle(n)}</span>
               <span class="eye">{s.名}</span>
             </button>
           );

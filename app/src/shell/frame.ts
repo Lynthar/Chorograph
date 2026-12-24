@@ -6,6 +6,7 @@ import { EDGE_STYLE } from "../core/constants.ts";
 import { calOf, fmtWhen } from "../core/calendar.ts";
 import { hexA, errText } from "../core/util.ts";
 import { drawOverlay, drawOp, type LoopBudget } from "../render/overlay.ts";
+import { fireTick, type FireRun } from "../render/fire.ts";
 import { contourStepOf, riverSet, terrainOpts } from "../render/renderer.ts";
 import { drawAnalysis } from "../render/analysis.ts";
 import { drawPaintCells, drawBrushRing, drawSelectBox, drawClimZones, drawUpliftDraft } from "../render/editHud.ts";
@@ -13,11 +14,11 @@ import { upliftDraftMarks, upliftOn, type UpliftMarks } from "../core/elev.ts";
 import { paintStep } from "../core/territory.ts";
 import { zoneField, zoneStep } from "../core/climzone.ts";
 import { brushRadiusCells } from "../core/brush.ts";
-import { OP_W0, dataLon } from "../app/editops.ts";
+import { OP_W0, opPts, dataLon } from "../app/editops.ts";
 import { worldSig, yearSig, selSig, hoverSig, layersSig, selNode, selEdge, selUnit,
   modeSig, editSubSig, linkTypeSig, linkFromSig, opDrawSig, opSelSig,
   paintFactionSig, paintLayerSig, brushSizeSig, brushEraseSig, brushSmoothSig, decorEraseSig, decorEraseRadiusPx, terrainAxisSig, terrainAxisOf, isTacSig, upliftModeSig,
-  playingSig, routePtsSig, routeResSig, unitLegsSig, visMaskSig, detectSig, ruleFieldSig, landedRuleField, spotTableSig, editVerSig, gridVerSig, saveConflictSig, erodePhaseSig, erodeProgSig, mesoDownSig, tilesDownSig, readOnlySig, uiPrefsSig, terrainStyleSig }
+  playingSig, playClockSig, routePtsSig, routeResSig, unitLegsSig, visMaskSig, detectSig, ruleFieldSig, landedRuleField, spotTableSig, editVerSig, gridVerSig, saveConflictSig, erodePhaseSig, erodeProgSig, mesoDownSig, tilesDownSig, readOnlySig, uiPrefsSig, terrainStyleSig }
   from "../app/state.ts";
 import { $ } from "./dom.ts";
 import type { ShellCtx } from "./ctx.ts";
@@ -42,6 +43,7 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
   /* 画一帧（地形+叠加层+工具预览）：rAF 循环逐帧调用；host.resize 设完画布尺寸后同步补画共用——
      设 canvas 宽高即清屏，若等下一帧 rAF 补画，空白帧会先被合成上屏（检查器滑开/收起的 0.22s 过渡
      经 ResizeObserver 逐帧触发 resize，空白帧与画面帧交替＝整屏闪烁）。 */
+  const fireRun: FireRun = new Map();   // 播放中的开火线各自打到哪了（render/fire.fireTick）
   const paint = (full = false, chrome?: FrameRect): void => {
     const tp = performance.now();
     const layers = layersSig.value, world = worldSig.value, yearNow = yearSig.value;
@@ -60,7 +62,10 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
       const decorSelId = (selSig.value && selSig.value.kind === "decor") ? selSig.value.id : null;
       const decorMultiIds = (selSig.value && selSig.value.kind === "multi") ? selSig.value.decorIds || null : null;
       const loopBudget: LoopBudget = { ms: full ? Infinity : terrMs, spent: 0, done: 0, skipped: 0 };
-      drawOverlay(octx, cam(), ctx.meta, world, yearNow, ctx.DPR, { layers, selId: selIdForOps, opSel: opSelSig.value, grid: ctx.grid || undefined, wsurf: ctx.wsurf || undefined, multiIds, multiUnitIds, unitSelId, unitLegs: unitLegsSig.value, visMasks: visMaskSig.value, detect: detectSig.value, ruleField: ruleLanded, spotTable: spotTableSig.value, contourStep: cstep, smooth: brushSmoothSig.value, edgeSelIdx, rivers: to ? to.rivers : undefined, editing: modeSig.value === "edit", decorSelId, decorMultiIds, loopBudget, chrome });
+      const clock = playClockSig.value;
+      if (clock == null) fireRun.clear();
+      const fire = clock != null && !full ? fireTick(fireRun, world.ops || [], yearNow, clock) : undefined;   // 出图恒画停着的样子
+      drawOverlay(octx, cam(), ctx.meta, world, yearNow, ctx.DPR, { layers, selId: selIdForOps, opSel: opSelSig.value, grid: ctx.grid || undefined, wsurf: ctx.wsurf || undefined, multiIds, multiUnitIds, unitSelId, unitLegs: unitLegsSig.value, visMasks: visMaskSig.value, detect: detectSig.value, ruleField: ruleLanded, spotTable: spotTableSig.value, contourStep: cstep, fire, smooth: brushSmoothSig.value, edgeSelIdx, rivers: to ? to.rivers : undefined, editing: modeSig.value === "edit", decorSelId, decorMultiIds, loopBudget, chrome });
       if (loopBudget.skipped) terrPass++;
       terrMs = Math.max(TERR_FRAME_MS, performance.now() - tp - loopBudget.spent);
       const m = modeSig.value;
@@ -94,7 +99,7 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
         if (ptr.mxy) { const ll = unproject(cam(), ptr.mxy[0], ptr.mxy[1]); pts.push([dataLon(ctx.meta, ll[0]), ll[1]]); }
         if (pts.length >= 2) {
           octx.save(); octx.globalAlpha = 0.85; octx.scale(ctx.DPR, ctx.DPR);
-          drawOp(octx, cam(), { kind: od.kind, pts, w: OP_W0[od.kind] }, world, false);
+          drawOp(octx, cam(), { kind: od.kind, pts: opPts(od.kind, pts), w: OP_W0[od.kind] }, world, false);
           octx.restore();
         }
       }
@@ -151,10 +156,12 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
   const IDLE_MS = 1000, IDLE_PAINT_MS = 250;
   let sig: unknown[] = [], lastChange = 0, lastPaint = 0;
   const stamp = (): unknown[] => {
+    const clock = playClockSig.value;
     const v = ctx.view, os = ptr.opStroke, bs = ptr.boxSel, m = ptr.mxy, [cw, ch] = cssSize();
     return [
       // 数据与图层（worldSig 换引用广播；原地改由 editVer 兜、网格重建由 gridVer 兜）
       worldSig.value, editVerSig.value, gridVerSig.value, yearSig.value, layersSig.value,
+      fireRun.size ? clock : clock != null,   // 有开火线在放才跟着播放钟画：停在相位上的那一拍也要动，没有就别白画
       // 选中/悬停/工具态
       selSig.value, hoverSig.value, modeSig.value, editSubSig.value, opSelSig.value,
       opDrawSig.value, linkTypeSig.value, linkFromSig.value,

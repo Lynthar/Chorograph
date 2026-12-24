@@ -26,7 +26,7 @@ import type { ErodeMode } from "../core/erode.ts";
 import { noMasks, type VisMasks } from "../core/viewshed.ts";
 import type { SightRes } from "../worker/routeProto.ts";
 import type { TerrainStyle } from "../render/renderer.ts";
-import type { Arm, Decor, Edge, Faction, Meta, Op, TerrainId, TerrainOverride, Unit, World, WorldNode } from "../core/types.ts";
+import type { Arm, Decor, Edge, Faction, Meta, NoteMark, Op, TerrainId, TerrainOverride, Unit, World, WorldNode } from "../core/types.ts";
 import { tget } from "../core/util.ts";
 
 /** 新壳已实现的图层子集（未实现的不出现在面板上）。ranges/vision/radar 为战术图专属（tacOnly）；
@@ -251,6 +251,8 @@ export function toggleSubDay(): void {
    战术图：逐帧连续推时刻，按相位走（core/time.playPlan）；日 / 时只管手动步进与刻度。 —— */
 export const playingSig = signal(false);
 let playTimer: ReturnType<typeof setInterval> | null = null;
+/** 播放钟（毫秒，战术图在放时每推一次走一格；没在放＝null）：到相位停一拍时图上时刻不动，开火的动画靠它接着走 */
+export const playClockSig = signal<number | null>(null);
 /** 战术图在放的这一趟；t＝上一帧写下的时刻，与 yearSig 不等＝时刻被别处改过（点了事件、换了图） */
 let playRun: { frame: number; plan: PlayPlan; t: number } | null = null;
 /** 停止播放（换图/撤销/回库共用——否则计时器继续推新世界的年份，见审计）。 */
@@ -261,7 +263,7 @@ export function stopPlay(): void {
     cancelAnimationFrame(frame); playRun = null;
     if (yearSig.peek() === t) yearSig.value = playLand(plan, calOf((worldSig.peek()?.meta || {}).calendar), t);
   }
-  if (playingSig.peek()) playingSig.value = false;
+  batch(() => { playingSig.value = false; playClockSig.value = null; });
 }
 export function togglePlay(): void {
   if (playingSig.peek()) { stopPlay(); return; }
@@ -283,13 +285,13 @@ const PLAY_FRAME_MS = 15;
 function playTactical(w: World): void {
   const plan = playPlan(w, rangeSig.peek()), S = plan.stops, y = yearSig.peek();
   const run = playRun = { frame: 0, plan, t: y < S[0] || y >= S[S.length - 1] - 1e-9 ? S[0] : y };
-  batch(() => { yearSig.value = run.t; playingSig.value = true; });
   let last = performance.now(), hold = 0;
+  batch(() => { yearSig.value = run.t; playingSig.value = true; playClockSig.value = last; });
   const step = (now: number): void => {
     if (now - last < PLAY_FRAME_MS) { run.frame = requestAnimationFrame(step); return; }
     const cur = yearSig.peek(), n = playTick(plan, cur, cur === run.t ? hold : 0, now - last);
     last = now; hold = n.hold; run.t = n.t;
-    yearSig.value = n.t;
+    batch(() => { yearSig.value = n.t; playClockSig.value = now; });
     if (playRun !== run) return;
     if (n.done) stopPlay(); else run.frame = requestAnimationFrame(step);
   };
@@ -706,6 +708,7 @@ export const heightStepMSig = signal(0);                      // 高程笔幅度
 export const upliftPeakMSig = signal(3000);                   // 画抬升（v2 战略图的高程笔）：目标峰高（米）
 export const upliftModeSig = signal<"sculpt" | "peak" | "floor">("sculpt");   // v2 战略图高程页三态：雕刻（直接改高低）/ 造山 / 造盆地（涂目标，点应用才长）
 export const basinFloorMSig = signal(300);                    // 画盆地：目标盆底（米，可为负）
+export const noteMarkSig = signal<NoteMark | "">("");           // 标注：落点预选的战场记号（""＝只有文字；只在战术图用）
 export const addTypeSig = signal<string>("city");             // 地点：落点预选类型（柱B——同布景选印章之例；缺省城市=旧行为）
 export const decorKindSig = signal<string>("tree");           // 布景：当前印章种类
 export const decorSizeSig = signal(1);                        // 布景印章尺寸（0.5–2.5）
@@ -738,7 +741,7 @@ export function setMode(m: ShellMode): void {
    选中一条线时同时把其事件设为选中（selSig），线在非当年也随之可见（overlay 的 selId）；
    一次选中期间的多次改动合并为一步撤销（opDirty），与拖动同为 pushHistoryOnce + mutateWorldLive。 */
 let opDirty = false;
-/** 进入画线态（事件点表单「画攻势线 / 画防线」与「军」面板「画防线 / 画轨迹 / 画补给线」触发）：清掉当前选中 */
+/** 进入画线态（事件点表单「画攻势线 / 画防线」与「军」面板「线」一节的按钮触发）：清掉当前选中 */
 export function startOpDraw(evId: string | null, kind: Op["kind"]): void {
   clearOpSel();
   opDrawSig.value = { evId, kind };

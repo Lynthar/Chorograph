@@ -83,7 +83,8 @@ const CASES: Record<string, { w: unknown; fatal?: string[]; warnings?: string[] 
       { from: "a", to: "无", type: "路", certainty: "x", since: 5, until: 5 },
       { type: "road", pts: [[1, 1], [2, 2]] },
       { type: "river", pts: [[1, 1], [2, 2]], ws: [1], mz: [1] },
-      { type: "river", pts: [[1, 1], [2, 2]], ws: [1, 0], mz: [1, 99], until: null, since: NaN }
+      { type: "river", pts: [[1, 1], [2, 2]], ws: [1, 0], mz: [1, 99], until: null, since: NaN },
+      { type: "rail", pts: [[1, 1], [2, 2]], faction: "没有" }
     ] },
     warnings: [
       "edges[0].to|连线引用了不存在的地点「无」",
@@ -94,8 +95,13 @@ const CASES: Record<string, { w: unknown; fatal?: string[]; warnings?: string[] 
       "edges[2].mz|逐点曲流强度与折线点数不符或有非数，打开时忽略、不画弯",
       "edges[3].ws|逐点河宽与折线点数不符或有非正数，打开时忽略、按整条河宽画",
       "edges[3].mz|逐点曲流强度应是 0–9 的整数，打开时钳到范围内",
-      "edges[3].since|不是数字，时段过滤将失准"
+      "edges[3].since|不是数字，时段过滤将失准",
+      "edges[4].faction|引用了不存在的派系「没有」"
     ]
+  },
+  "标注的战场记号": {
+    w: { meta: {}, nodes: [{ id: "a", type: "label", 名称: "", lon: 1, lat: 1, mark: "death" }, { id: "b", type: "label", 名称: "字", lon: 1, lat: 1, mark: "toString" }], edges: [] },
+    warnings: ["nodes[1].mark|未知战场记号「toString」，只画文字"]
   },
   "资产与布景": {
     w: { meta: {}, nodes: [], assets: [{ id: "a", src: "https://x.example/a.png" }, { id: "b", src: "data:x" }], decor: [

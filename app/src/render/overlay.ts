@@ -14,7 +14,7 @@ import { drawDecor } from "./decor.ts";
 import { drawRanges, drawUnitUnder, drawUnits } from "./units.ts";
 import { layoutUnits, unitSelSet } from "./unitlayout.ts";
 import { drawFactions, type LoopBudget } from "./factions.ts";
-import { drawEdges, drawOps } from "./edges.ts";
+import { drawEdges, drawOps, drawShots } from "./edges.ts";
 import { drawNodes, drawNodeRanges, drawPinnedNotes } from "./nodes.ts";
 import { claimOutside, createLabelField } from "./labels.ts";
 import { drawSpotHeights } from "./spots.ts";
@@ -26,7 +26,7 @@ import type { TerrainRivers } from "./rivers.ts";
 import type { Leg } from "../core/units.ts";
 import type { VisMasks } from "../core/viewshed.ts";
 import type { SightRes } from "../worker/routeProto.ts";
-import type { Meta, World, WorldNode } from "../core/types.ts";
+import type { Meta, Op, World, WorldNode } from "../core/types.ts";
 
 /* 门面再导出（拆层不改调用点）：绘制单线 drawOp 供画线预览（frame），拾取全家（pointer） */
 export { drawOp } from "./edges.ts";
@@ -67,6 +67,7 @@ export interface OverlayOpts {
   rivers?: TerrainRivers;             // 地形渲染器本帧当水画的河（renderer.terrainOpts 的那一份）：这些段叠加层不再画线
   editing?: boolean;                  // 编辑模式：全部地点可见（对齐旧 nodeVisible）
   loopBudget?: LoopBudget;            // 涂域环首算的本帧额度（缺省＝一次算全）
+  fire?: ReadonlyMap<Op, number>;     // 播放中的开火线 → 这一发走了多少毫秒（外壳按播放钟推；缺省＝全画成停着的样子）
   chrome?: FrameRect;                 // 图名、比例尺、屏幕角标注排在哪个框里（CSS px；缺省＝整个视口；整幅出图时是图幅那一块）
 }
 
@@ -115,11 +116,12 @@ export function drawOverlay(
       claimOutside(field, frameRectPx(c2, meta), cam.w, cam.h);   // 图廓外是纸：贴边的地名改到图内一侧
       const lay = on("units") && (world.units || []).length ? layoutUnits(c2, meta, world, yearNow, focus) : null;   // 摆位一帧算一次，垫底与记号两趟共用；拾取用同一个函数、同一个选中集合
       if (lay) drawUnitUnder(ctx, c2, meta, world, yearNow, lay, { sel: focus });   // 轮廓与前沿线垫在作战线与地名之下
-      if (on("arrows")) drawOps(ctx, c2, world, yearNow, opts.selId, opts.opSel, field);
+      if (on("arrows")) drawOps(ctx, c2, world, yearNow, opts.selId, opts.opSel, field, opts.fire);
       if (on("nodes")) drawNodes(ctx, c2, meta, world, yearNow, opts, multiSet, fcolor, field);   // 地点记号 + 楷体标签（避让）
       if (lay) drawUnits(ctx, c2, meta, world, yearNow, lay,   // 部队【记号】压在地点之上（战场主角）；标签让地名
         { labels: on("labels"), sel: focus, legs: opts.unitLegs, labelField: field, detect: opts.detect,
           handleUnit: opts.editing ? (opts.unitSelId || null) : null });   // 朝向箭头尖的拖动手柄（同圈手柄之规：编辑态选中对象才出）
+      if (opts.fire && opts.fire.size && on("arrows")) drawShots(ctx, c2, world, opts.fire);
       if (on("spots") && opts.grid && opts.wsurf) drawSpotHeights(ctx, c2, meta, opts.spotTable || null, opts.grid, opts.wsurf, field, opts.contourStep || 0, on("terrain") && on("contour"));   // 标高点占位：让地名与部队
       if (on("terrain") && on("contour") && opts.ruleField && opts.grid && opts.wsurf)   // 等高线注记**最后**占位：让地名、部队与标高点（线由地形渲染器画，故并 terrain 门）
         drawContourLabels(ctx, c2, meta, opts.ruleField, opts.grid, opts.wsurf, field, opts.contourStep || 0);

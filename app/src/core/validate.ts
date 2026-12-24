@@ -3,7 +3,7 @@
    · fatal：旧版导入门槛拒绝的（无 meta/nodes 非数组）+ 会让 normalize/渲染直接崩的（数组成员不是对象）；
    · warning：normalizeWorld 会补齐/改写的、以及悬空引用等数据质量问题——照常打开，仅提示写手。
    注意分级红线：凡旧版能打开的档，这里绝不能报 fatal（"旧档无损打开"是 验收）。 */
-import { ALL_KINDS, CERTAINTY, CLIMATE, DECOR, EDGE_STYLE, EVENT_TYPES, EXAG_RANGE, LEGACY_KIND, LEGACY_TYPE, MZ_MAX, NODE_STYLE, UNIT_KINDS, isValidTerrain } from "./constants.ts";
+import { ALL_KINDS, CERTAINTY, CLIMATE, DECOR, EDGE_STYLE, EVENT_TYPES, EXAG_RANGE, LEGACY_KIND, LEGACY_TYPE, MZ_MAX, NODE_STYLE, NOTE_MARKS, UNIT_KINDS, isValidTerrain } from "./constants.ts";
 import { parseStrength, TRACK_OK, type TrackKey } from "./units.ts";
 import { HEX6, tget } from "./util.ts";
 import { ERODE_MODES } from "./erode.ts";
@@ -104,6 +104,7 @@ function objectChecks(F: Report, W: Report, hasFaction: (id: string) => boolean,
     if (t != null && !tget(NODE_STYLE, t)) W(`${p}.type`, `未知地点类型「${String(n.type)}」`);
     if (t === "event" && n.evtype != null && !tget(EVENT_TYPES, String(n.evtype)))
       W(`${p}.evtype`, `未知事件子类「${String(n.evtype)}」（将按"战役"处理）`);
+    if (n.mark != null && !tget(NOTE_MARKS, String(n.mark))) W(`${p}.mark`, `未知战场记号「${String(n.mark)}」，只画文字`);
     refFaction(`${p}.faction`, n.faction);
     checkCertainty(p, n);
     /* 嵌套集合非数组时 normalizeWorld 统一删键，故一律 warning（不 fatal：旧版能开的档不许拒） */
@@ -137,6 +138,7 @@ function objectChecks(F: Report, W: Report, hasFaction: (id: string) => boolean,
       else if (!z.every(v => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= MZ_MAX)) W(`${p}.mz`, `逐点曲流强度应是 0–${MZ_MAX} 的整数，打开时钳到范围内`);
     }
     if (!tget(EDGE_STYLE, String(e.type))) W(`${p}.type`, `未知连线类型「${String(e.type)}」`);
+    refFaction(`${p}.faction`, e.faction);
     checkCertainty(p, e);
     checkTimed(p, e);
   };
