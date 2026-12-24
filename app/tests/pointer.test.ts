@@ -793,19 +793,28 @@ describe("检查器里正敲着的格与落点、擦除", () => {
     assert.deepEqual(sel(), { kind: "node", id: n.id });
     S.addTypeSig.value = "city";
   });
-  it("高程笔：一笔里来回经过会累加，边画边报改得最多的那格；「擦回原样」把它擦掉，一步可撤销", () => {
+  it("高程笔：来回拖也只加一次，松手再画才再加；下切与「擦回原样」照旧，各一步可撤销", () => {
     const r = bootPointer(tacWorld()); S.setRailTool("draw"); S.pickEditSub("terrain"); S.terrainAxisSig.value = "height"; S.heightStepMSig.value = 10; S.brushSizeSig.value = 8;
-    const seen: (number | null)[] = [], off = S.strokeHeightSig.subscribe(v => { seen.push(v); });
-    r.move(300, 300); r.down(300, 300); for (const x of [360, 300, 360, 300]) r.move(x, 300); r.up(300, 300);
-    off();
-    const top = Math.max(...seen.map(v => v ?? 0));
-    assert.ok(top >= 30 && top % 10 === 0, `累计 ${top}`); assert.equal(seen.at(-1), null);
-    const n = r.world().heightOverrides!.length;
-    assert.ok(n > 0);
-    S.heightWipeSig.value = true; r.drag(300, 300, 360, 300);
-    assert.ok(r.world().heightOverrides!.length < n);
+    const rub = (): void => { r.move(300, 300); r.down(300, 300); for (const x of [360, 300, 360, 300]) r.move(x, 300); r.up(300, 300); }, dhs = (): number[] => [...new Set(r.world().heightOverrides!.map(o => o.dh))];
+    rub(); const [one, ...rest] = dhs(), n = r.world().heightOverrides!.length;
+    assert.ok(one > 0); assert.deepEqual(rest, []);
+    rub(); assert.deepEqual(dhs(), [+(2 * one).toFixed(6)]);
+    r.key("e"); rub(); assert.deepEqual(dhs(), [one]); S.undoWorld(); S.undoWorld(); assert.deepEqual([dhs(), r.world().heightOverrides!.length], [[one], n]);
+    S.heightWipeSig.value = true; rub(); assert.equal(r.world().heightOverrides!.length, 0);
     S.undoWorld(); assert.equal(r.world().heightOverrides!.length, n);
     S.heightWipeSig.value = true; r.key("e"); assert.equal(S.heightWipeSig.value, false, "E 换向＝回到抬升 / 下切");
+    S.heightStepMSig.value = 0;
+  });
+  it("高程笔：同一趟快拖与慢拖落下的逐条相同，最小的笔一下拖过整幅也不丢尾巴；停着抖几下不加", () => {
+    const run = (n: number, notch: number, shake = 0): string[] => {
+      const r = bootPointer(tacWorld(), { degPerPx: 0.0005 }); S.setRailTool("draw"); S.pickEditSub("terrain"); S.terrainAxisSig.value = "height"; S.heightStepMSig.value = 50; S.brushSizeSig.value = notch;
+      r.down(230, 100); for (let i = 1; i <= n; i++) r.move(230 + 540 * i / n, 100 + 500 * i / n);
+      for (let i = 0; i < shake; i++) r.move(770 - i % 2, 600 + i % 3);
+      r.up(770, 600);
+      return r.world().heightOverrides!.map(o => `${o.lon},${o.lat},${o.dh}`).sort();
+    };
+    for (const notch of [1, 8]) { const slow = run(250, notch); assert.ok(slow.length > 500); assert.deepEqual(run(10, notch), slow); assert.deepEqual(run(1, notch), slow); }
+    assert.equal(new Set(run(10, 8, 30).map(s => s.split(",")[2])).size, 1);
     S.heightStepMSig.value = 0;
   });
   it("带时段的地貌笔与生态笔：手雕高程与树都只在时段里撤下，回执说明只在时段里；一步撤得回来", () => {

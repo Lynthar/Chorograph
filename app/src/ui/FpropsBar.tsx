@@ -5,7 +5,7 @@ import { measureLegs } from "../core/route.ts";
 import { fmtKm } from "../core/util.ts";
 import { BRUSH_NOTCHES, brushActualKm, brushRadiusCells, fmtBrushKm } from "../core/brush.ts";
 import { upliftOn } from "../core/elev.ts";
-import { brushEraseSig, brushSizeSig, brushSmoothSig, decorEraseSig, decorSizeSig, editSubSig, heightWipeSig, isTacSig, modeSig, routePtsSig, routeResSig, strokeHeightSig, terrainAxisOf, terrainAxisSig, upliftModeSig, worldSig } from "../app/state.ts";
+import { brushEraseSig, brushSizeSig, brushSmoothSig, decorEraseSig, decorSizeSig, editSubSig, heightWipeSig, isTacSig, modeSig, routePtsSig, routeResSig, terrainAxisOf, terrainAxisSig, upliftModeSig, worldSig } from "../app/state.ts";
 
 export function FpropsBar() {
   const mode = modeSig.value, sub = editSubSig.value;
@@ -31,7 +31,7 @@ export function FpropsBar() {
   const axis = terrainAxisOf(terrainAxisSig.value, isTacSig.value), bsub = sub === "terrain" && axis === "clim" ? "clim" : sub;   // 气候页按分区格计
   const R = brushRadiusCells(world.meta, bsub, size), across = 2 * R + 1;
   const sculpt = sub === "terrain" && axis === "height" && (!upliftOn(world.meta) || upliftModeSig.value === "sculpt");
-  const wipe = sculpt && heightWipeSig.value, sum = strokeHeightSig.value;
+  const wipe = sculpt && heightWipeSig.value;
   return (
     <div class="fprops" id="fprops">
       <span class="fl">{sub === "terrain" ? ({ lf: "地貌", eco: "生态", height: "高程", clim: "气候" } as Record<string, string>)[axis] : ({ paint: "涂域", decor: "布景" } as Record<string, string>)[sub]}</span>
@@ -67,7 +67,6 @@ export function FpropsBar() {
           )}
           <span class="fg"><button class="ftg tr" aria-pressed={erase && !wipe} onClick={() => { heightWipeSig.value = false; brushEraseSig.value = wipe || !erase; }}>{sculpt ? "下切 (E)" : "橡皮 (E)"}</button>
           {sculpt && <button class="ftg tr" aria-pressed={wipe} title="擦掉笔下的手雕高程，回到没雕过的样子" onClick={() => { heightWipeSig.value = !heightWipeSig.peek(); }}>擦回原样</button>}</span>
-          {sculpt && !wipe && <span class="fg"><span class="fl" title="这一笔到现在改得最多的那一格改了多少">本笔累计</span><output class="fk" style={{ minWidth: "4.5em" }}>{sum == null ? "—" : `${sum > 0 ? "+" : ""}${sum}m`}</output></span>}
         </>
       )}
       {!sculpt && <span class="fl"><kbd style={{ font: "10px var(--f-mono)" }}>Alt</kbd>+滚轮调大小</span>}

@@ -3,9 +3,11 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import * as S from "../src/app/state.ts";
-import { type EraNew, NEW_FACTION, addEvent, addEventNear, addLabel, addNode, applyEdgeForm, applyFactionForm, applyNodeForm, applyUnitForm, factionPick, hideDecor, paintHeightPath, paintTerrainPath, removeFaction, wipeHeightPath, type HeightStroke, type TerrainStroke } from "../src/app/editops.ts";
+import { type EraNew, NEW_FACTION, addEvent, addEventNear, addLabel, addNode, applyEdgeForm, applyFactionForm, applyNodeForm, applyUnitForm, factionPick, hideDecor, paintHeightPath, paintTerrainPath, removeFaction, wipeHeightPath, type TerrainStroke } from "../src/app/editops.ts";
 import { buildGridCells, type Grid } from "../src/core/grid.ts";
+import { interpolatePath } from "../src/core/brush.ts";
 import { LANDFORM_ORDER, canonComposite, parseComposite } from "../src/core/constants.ts";
+import { DH_MAX_M, elevUnitM } from "../src/core/elev.ts";
 import { activeAt } from "../src/core/time.ts";
 import { normalizeWorld } from "../src/core/world.ts";
 import { ecoForeignIdsInDisc } from "../src/render/decor.ts";
@@ -241,13 +243,74 @@ describe("擦除：橡皮只把这支笔那一轴擦回底稿", () => {
     assert.equal(wipeHeightPath(w, grid(w), 0, P, 1), false);
     assert.equal(wipeHeightPath(tw(), grid(tw()), 0, P, 1), false, "没有手雕高程的图");
   });
-  it("一笔累计改了多少：同一格每经过一次加一次，取改得最多的那格；到幅度上限不再长", () => {
-    const w = tw(), st: HeightStroke = { at: new Map(), max: 0 };
-    for (let i = 0; i < 3; i++) paintHeightPath(w, grid(w), P, -0.02, 1, null, st);
-    paintHeightPath(w, grid(w), [[103.5, 33.5]], -0.02, 1, null, st);
-    assert.ok(Math.abs(st.max - 0.06) < 1e-9, String(st.max));
-    for (let i = 0; i < 3; i++) paintHeightPath(w, grid(w), P, -100, 1, null, st);
-    assert.ok(st.max < 100, "报的是真改掉的量，不是笔数乘幅度");
+});
+
+describe("高程笔：一笔之内每格至多加一次；雕刻、擦回原样与地貌笔的复位盖着同一片格", () => {
+  type Pt = readonly [number, number];
+  const M = { worldModel: "flat", terrain: "plain", mapKind: "tactical", kmPerDeg: 111.19, bbox: { lonMin: 100, lonMax: 100.12, latMin: 30, latMax: 30.12 } } as unknown as Meta;
+  const g = buildGridCells(M, [], 0), DH = 0.01;
+  const blank = (): World => ({ meta: M, nodes: [], edges: [], factions: [], units: [], decor: [], terrainOverrides: [] }) as unknown as World;
+  /** 一笔：路径以格为单位，每 every 格来一个指针事件（Infinity＝一段一个）；dab＝事件之间照地貌笔那样补插 */
+  const stroke = (path: readonly Pt[], R: number, every: number, put: (pts: [number, number][]) => void, dab = false): void => {
+    const ll = (ps: readonly Pt[]): [number, number][] => ps.map(([x, y]) => [100 + x * g.step, 30 + y * g.step]);
+    put(ll([path[0]]));
+    for (let i = 1; i < path.length; i++) {
+      const [a, b] = [path[i - 1], path[i]], n = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / every));
+      const at = (t: number): Pt => [a[0] + (b[0] - a[0]) * t / n, a[1] + (b[1] - a[1]) * t / n];
+      for (let t = 1; t <= n; t++) put(ll(dab ? interpolatePath([at(t)], ...at(t - 1), Math.max(0.9, 0.75 * R), 1e9) : [at(t)]));
+    }
+  };
+  const sculpt = (w: World, path: readonly Pt[], R: number, every: number, e: EraNew | null = null, dh = DH): void => { const st: TerrainStroke = { n: 0 }; stroke(path, R, every, pts => { paintHeightPath(w, g, pts, dh, R + 1, e, st); }); };
+  const cells = (w: World): string[] => (w.heightOverrides ?? []).map(o => `${o.lon},${o.lat},${o.dh}`).sort();
+  const drawn = (path: readonly Pt[], R: number, every: number): string[] => { const w = blank(); sculpt(w, path, R, every); return cells(w); };
+  const flat = (w: World, dh = DH): void => { assert.ok(w.heightOverrides!.length > 0); assert.deepEqual([...new Set(w.heightOverrides!.map(o => o.dh))], [dh]); };
+  const bend: Pt[] = [[30.2, 40.7], [88.4, 71.3], [41.6, 93.8], [35.1, 52.2]];
+
+  it("同一条路径，事件密的疏的、一段只来一个的，落下的逐条相同；压着格线、穿过格角的直线也一样", () => {
+    const paths: Pt[][] = [bend, [[20, 60], [110, 60]], [[60, 20], [60, 110]], [[20, 20], [110, 110]], [[20, 110], [110, 20]], [[20, 30], [107, 103.5]], [[90.5, 100.5], [30.5, 20.5]]];
+    for (const R of [0, 1, 4, 13]) for (const path of paths) {
+      const slow = drawn(path, R, 0.37);
+      for (const every of [3, 17, Infinity]) assert.deepEqual(drawn(path, R, every), slow, `半径 ${R}，每 ${every} 格一个事件，${JSON.stringify(path)}`);
+    }
+  });
+  it("来回三趟与走一趟相同；原地打圈、左右蹭、手抖都是一个平顶，没有环", () => {
+    const [a, b]: Pt[] = [[30.5, 60.5], [90.5, 66.5]];
+    assert.deepEqual(drawn([a, b, a, b], 5, 2), drawn([a, b], 5, 2));
+    const ring = (r: number, turns: number): Pt[] => Array.from({ length: turns * 12 }, (_, i) => [60.5 + r * Math.cos(i / 12 * 2 * Math.PI), 60.5 + r * Math.sin(i / 12 * 2 * Math.PI)]);
+    for (const path of [ring(11, 15), ring(1.5, 8), Array.from({ length: 80 }, (_, i): Pt => [60.5 + (i % 2 ? 26 : -26), 60.5])]) { const w = blank(); sculpt(w, path, 24, Infinity); flat(w); }
+  });
+  it("另起一笔从头算：同一处两笔加两次，一笔抬一笔切回到没雕过", () => {
+    const w = blank();
+    sculpt(w, bend, 4, 3); sculpt(w, bend, 4, 9); flat(w, 2 * DH);
+    sculpt(w, bend, 4, 5, null, -2 * DH); assert.equal(w.heightOverrides!.length, 0);
+  });
+  it("到幅度上限不再长；笔画到一半换了笔刷大小：多盖到的格补上，盖过的不重复加", () => {
+    const cap = DH_MAX_M / elevUnitM(M), w = blank();
+    for (let i = 0; i < 3; i++) sculpt(w, [[60.5, 60.5]], 2, 1, null, cap * 0.6);
+    flat(w, cap);
+    const v = blank(), st: TerrainStroke = { n: 0 }, p: [number, number][] = [[100 + 60.5 * g.step, 30 + 60.5 * g.step]];
+    paintHeightPath(v, g, p, DH, 3, null, st); const n = v.heightOverrides!.length;
+    paintHeightPath(v, g, p, DH, 6, null, st); assert.ok(v.heightOverrides!.length > n); flat(v);
+  });
+  it("同样大小的「擦回原样」与地貌笔沿雕刻的原路盖过去，手雕高程一条不剩；勾着 ⏳ 只在时段里没有", () => {
+    const lay: Record<string, (w: World, R: number, every: number, e: EraNew | null) => void> = {
+      擦回原样: (w, R, every, e) => { const st: TerrainStroke = { n: 0 }; stroke(bend, R, every, pts => { wipeHeightPath(w, g, 250, pts, R + 1, e, st); }); },
+      地貌笔: (w, R, every, e) => { const st: TerrainStroke = { n: 0 }; stroke(bend, R, every, pts => { paintTerrainPath(w, g, 250, pts, "hill", R + 1, false, e, "lf", st); }, true); assert.equal(st.n, n0, "回执报的处数"); }
+    };
+    let n0 = 0;
+    for (const [名, put] of Object.entries(lay)) for (const R of [0, 1, 4, 13]) for (const every of [0.6, 9, 500]) for (const e of [null, era(200, 300)]) {
+      const w = blank();
+      sculpt(w, bend, R, 7); n0 = w.heightOverrides!.length; assert.ok(n0 > 100);
+      put(w, R, every, e);
+      const left = w.heightOverrides!.map(o => `${o.since ?? ""}–${o.until ?? ""}`);
+      assert.deepEqual([left.length, [...new Set(left)].sort()], e ? [2 * n0, ["300–", "–200"]] : [0, []], `${名}，半径 ${R}，每 ${every} 格一个事件`);
+    }
+  });
+  it("地貌笔画到一半切成橡皮、挪开再切回来：中间没画到的地方，手雕高程还在", () => {
+    const w = blank(), st: TerrainStroke = { n: 0 }, at = (x: number): [number, number][] => [[100 + x * g.step, 30 + 60.5 * g.step]], lf = (x: number, erase: boolean): void => { paintTerrainPath(w, g, 0, at(x), "hill", 3, erase, null, "lf", st); };
+    sculpt(w, [[60.5, 60.5]], 2, 1); const n = w.heightOverrides!.length;
+    lf(30.5, false); lf(31.5, true); lf(90.5, true); lf(90.5, false);
+    assert.equal(w.heightOverrides!.length, n);
   });
 });
 
@@ -259,7 +322,9 @@ function chaos(seed: number) {
   const N = 6, step = 0.1, years = Array.from({ length: 25 }, (_, i) => i * 5 - 5);
   const mid = (): [number, number] => [100 + (int(N) + 0.5) * step, 30 + (int(N) + 0.5) * step];
   const span = (): EraNew => { const a = int(10) * 10, b = a + 10 + int(5) * 10; return any([era(a, b), era(a, b), era(a, null), era(null, b)]); };
-  const pen = () => ({ pts: [mid(), mid()], size: 1 + int(3), t: any(LANDFORM_ORDER) + any(["", "/forest", "/desert"]), axis: any(["both", "lf", "eco"] as const), T: int(100) });
+  /** 两个挨着的落点：隔远了，笔心从一处走到另一处，中间也算画过 */
+  const hop = (): [number, number][] => { const [x, y] = mid(), d = any([-step, 0, step]); return [[x, y], rnd() < 0.5 ? [x + d, y] : [x, y + d]]; };
+  const pen = () => ({ pts: hop(), size: 1 + int(3), t: any(LANDFORM_ORDER) + any(["", "/forest", "/desert"]), axis: any(["both", "lf", "eco"] as const), T: int(100) });
   type Pen = ReturnType<typeof pen>;
   const lay = (w: World, p: Pen, e: EraNew | null, erase = false): boolean => paintTerrainPath(w, grid(w, p.T), p.T, p.pts, p.t, p.size, erase, e, p.axis);
   const at = (o: { lon: number; lat: number }): number => Math.floor((o.lat - 30) / step) * N + Math.floor((o.lon - 100) / step);

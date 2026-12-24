@@ -936,8 +936,6 @@ effect(() => { void brushEraseSig.value; heightWipeSig.value = false; });
 /** 正在用的是不是「擦回原样」：高程页的雕刻态才有（造山 / 造盆地的橡皮擦的是目标） */
 export const heightWiping = (): boolean => heightWipeSig.value && editSubSig.value === "terrain" && terrainAxisSig.value === "height"
   && !(upliftOn(worldSig.value?.meta) && upliftModeSig.value !== "sculpt");
-/** 正在画的这一笔高程累计最多改了多少米（带正负号）；没在画＝null。笔刷条上显示 */
-export const strokeHeightSig = signal<number | null>(null);
 export const brushSmoothSig = signal(2);                      // 涂域边界平滑（Chaikin 轮数 0–3；笔刷框调）
 /** 「⏳ 新对象时间段」（编辑左栏）：勾选后新画的地点/连线/布景/地形涂改带 since/until（对齐旧 eraNew） */
 export const eraNewSig = signal<{ on: boolean; since: number | null; until: number | null }>({ on: false, since: null, until: null });

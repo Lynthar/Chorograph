@@ -26,13 +26,13 @@ import { worldSig, yearSig, selSig, hoverSig, layersSig, selNode, selEdge, selUn
   inspEditSig, settingsSig, closeSettings, loadStageSig, helpOpenSig, calOverlaySig, geoImportSig, prefsOpenSig, importOpenSig, demImportSig, closeDemImport, saveConflictSig, togglePlay, stopPlay,
   opDrawSig, opSelSig, selectOp, clearOpSel, cancelOpDraw, routePtsSig,
   addTypeSig, paintFactionSig, paintLayerSig, paintTerrainSig, terrainAxisSig, terrainAxisOf, climPaintSig, decorKindSig, decorSizeSig,
-  brushSizeSig, brushEraseSig, decorEraseSig, decorEraseRadiusPx, eraNewSig, heightStepMSig, heightWiping, strokeHeightSig, upliftPeakMSig, upliftModeSig, basinFloorMSig,
+  brushSizeSig, brushEraseSig, decorEraseSig, decorEraseRadiusPx, eraNewSig, heightStepMSig, heightWiping, upliftPeakMSig, upliftModeSig, basinFloorMSig,
   mutateWorld, mutateWorldLive, pushHistoryOnce, beginStroke, endStroke, cancelStep, undoWorld, redoWorld,
   deleteNodeAt, deleteUnitAt, deleteEdgeIdx, deleteDecorAt, deleteSelOp, rangeSig,
   type EditSub, type Sel }
   from "../app/state.ts";
 import { addNode, addEdge, addEvent, addFreeEdge, addLabel, addOp, addDecor, addAsset, applyEra, eraSpan, hideDecor, opsOf, removeNode,
-  removeDecor, removeUnit, setUnitWaypoint, setUnitRing, setUnitFacing, setNodeRangeKm, setNodeVision, moveNode, moveDecor, dataLon, paintTerrainPath, paintHeightPath, wipeHeightPath, paintUpliftPath, paintClimatePath, type HeightStroke, type TerrainStroke }
+  removeDecor, removeUnit, setUnitWaypoint, setUnitRing, setUnitFacing, setNodeRangeKm, setNodeVision, moveNode, moveDecor, dataLon, paintTerrainPath, paintHeightPath, wipeHeightPath, paintUpliftPath, paintClimatePath, type TerrainStroke }
   from "../app/editops.ts";
 import { poolGet } from "../app/stamps.ts";
 import { paintDims, maskFromLayer, brushMask, runsFromMask, ensurePaintLayer, type PaintMask } from "../app/paint.ts";
@@ -158,7 +158,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
 
   let drag: PanDrag | null = null, moveDrag: MoveDrag | null = null,
     paintStroke: PaintStroke | null = null, opStroke: OpStroke | null = null,
-    terrainStroke: { lastX: number; lastY: number; wiped: TerrainStroke; sum: HeightStroke } | null = null, decorStroke: DecorStroke | null = null,
+    terrainStroke: { lastX: number; lastY: number; sum: TerrainStroke } | null = null, decorStroke: DecorStroke | null = null,
     boxSel: BoxSel | null = null, rangeDrag: RangeDrag | null = null, facingDrag: FacingDrag | null = null,
     mxy: [number, number] | null = null;
   let spaceHeld = false, linkDrag: { fromId: string; x: number; y: number; moved: boolean } | null = null,
@@ -324,17 +324,19 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
   const flushRebuild = (): void => { if (rebuildTimer !== undefined) rebuildNow(); };
   /** 收地形笔：补欠的重建、回收空笔；地貌笔清掉了手雕高程就报数（否则整片雕痕无声消失） */
   const endTerrainStroke = (): void => {
-    const n = terrainStroke ? terrainStroke.wiped.n : 0;
-    terrainStroke = null; strokeHeightSig.value = null; flushRebuild(); endStroke();
+    const n = terrainStroke ? terrainStroke.sum.n : 0;
+    terrainStroke = null; flushRebuild(); endStroke();
     if (n) showToast(`本笔复位了 ${n} 处手雕高程（${eraSpan(eraNewSig.peek()) ? "只在新画的时段里，时段之外原样" : "地貌笔会清掉笔下的高程涂改"}）`, { undo: true });
   };
+  /** 高程页的造山 / 造盆地：只改草稿（地形等点「应用」） */
+  const drafting = (): boolean => terrainAxisOf(terrainAxisSig.peek(), isTacSig.peek()) === "height" && upliftOn(ctx.meta) && upliftModeSig.peek() !== "sculpt";
   const terrainPath = (pts: readonly [number, number][]): void => {
     const grid = ctx.grid;
     if (!grid) return;
     let changed = false;
     // 返回 changed 给 mutateWorldLive：空笔（涂同地形/无变化）不广播、不 editVer++（不留空撤销、不空触发自动保存）
     const axis = terrainAxisOf(terrainAxisSig.peek(), isTacSig.peek());   // 四页：lf 地貌 / eco 生态(改地面) / height 高程 / clim 气候分区
-    // 高程笔米制分档（2026-08-10）：每次经过的 dh＝所选米数/elevUnitM（原硬编码 ±0.02＝40m@2000 无档位）
+    // 一笔给一格加的 dh＝所选米数 / elevUnitM
     const dhAbs = heightStepM(ctx.meta, heightStepMSig.peek()) / elevUnitM(ctx.meta);
     const R = brushRadiusCells(ctx.meta, "terrain", brushSizeSig.value);   // 同 paintPath：档位在 core/brush 折成格半径
     const path = pts.map(([x, y]) => {
@@ -346,18 +348,16 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
       mutateWorldLive(w => paintClimatePath(w, path, k, Rz));
       return;
     }
-    /* v2 战略图的造山 / 造盆地只改草稿（地形等点「应用」）：不重建——重建在自动档下会白发一张侵蚀单 */
-    const draft = axis === "height" && upliftOn(ctx.meta) && upliftModeSig.peek() !== "sculpt", wipe = heightWiping();
+    const draft = drafting(), wipe = heightWiping();   // 改草稿不重建：重建在自动档下会白发一张侵蚀单
     mutateWorldLive(w => {
       changed = draft
         ? paintUpliftPath(w, grid, yearSig.peek(), path, upliftModeSig.peek() === "floor" ? { floorM: basinFloorMSig.peek() } : { peakM: upliftPeakMSig.peek() }, R + 1, brushEraseSig.peek(), eraNewSig.peek())
-        : wipe ? wipeHeightPath(w, grid, yearSig.peek(), path, R + 1, eraNewSig.peek(), terrainStroke?.wiped)
+        : wipe ? wipeHeightPath(w, grid, yearSig.peek(), path, R + 1, eraNewSig.peek(), terrainStroke?.sum)
         : axis === "height"
         ? paintHeightPath(w, grid, path, brushEraseSig.peek() ? -dhAbs : dhAbs, R + 1, eraNewSig.peek(), terrainStroke?.sum)
-        : paintTerrainPath(w, grid, yearSig.peek(), path, paintTerrainSig.value, R + 1, brushEraseSig.value, eraNewSig.peek(), axis, terrainStroke?.wiped);
+        : paintTerrainPath(w, grid, yearSig.peek(), path, paintTerrainSig.value, R + 1, brushEraseSig.value, eraNewSig.peek(), axis, terrainStroke?.sum);
       return changed;
     });
-    if (axis === "height" && !draft && !wipe && terrainStroke) strokeHeightSig.value = Math.round(terrainStroke.sum.max * elevUnitM(ctx.meta)) * (brushEraseSig.peek() ? -1 : 1);
     if (changed && !draft) rebuildSoon();   // overrides 变了→重建网格与高程场（undo 靠 terrKey 重建）；整条路径只重建一次、连笔按耗时节流
     if (axis !== "eco") return;
     /* 生态轴：改地面之外随笔落 / 撤印章。清扫是 O(布景数)/次，沿途按笔刷半径节流；
@@ -613,7 +613,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     }
     if (world && modeSig.value === "edit" && editSubSig.value === "terrain") {
       beginStroke();                              // 一笔=一步撤销（undo 按 terrKey 重建网格；收笔回收空笔）
-      terrainStroke = { lastX: e.offsetX, lastY: e.offsetY, wiped: { n: 0 }, sum: { at: new Map(), max: 0 } };
+      terrainStroke = { lastX: e.offsetX, lastY: e.offsetY, sum: { n: 0 } };
       ecoSprayLast = ecoSweepLast = null;         // 新笔重置播撒/扫除节流，首落即撒即扫
       canvas.setPointerCapture(e.pointerId);
       terrainPath([[e.offsetX, e.offsetY]]);
@@ -757,9 +757,11 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
       return;
     }
     if (terrainStroke) {
-      const clim = terrainAxisOf(terrainAxisSig.peek(), isTacSig.peek()) === "clim";
+      const axis = terrainAxisOf(terrainAxisSig.peek(), isTacSig.peek()), clim = axis === "clim";
       const R = brushRadiusCells(ctx.meta, clim ? "clim" : "terrain", brushSizeSig.value);
-      terrainPath(strokePath(e, terrainStroke.lastX, terrainStroke.lastY, dabStepPx(clim ? zoneStep(ctx.meta) : ctx.grid ? ctx.grid.step : 1, R)));
+      /* 雕刻与擦回原样自己沿直线走（editops.sweepCells），只要事件报的那几个点：补插有个数上限，小笔快拖会丢尾巴 */
+      const gap = axis === "height" && !drafting() ? 1e9 : dabStepPx(clim ? zoneStep(ctx.meta) : ctx.grid ? ctx.grid.step : 1, R);
+      terrainPath(strokePath(e, terrainStroke.lastX, terrainStroke.lastY, gap));
       terrainStroke.lastX = e.offsetX; terrainStroke.lastY = e.offsetY;
       return;
     }
@@ -943,7 +945,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     const wrote = !!(paintStroke || terrainStroke || decorStroke || (moveDrag || rangeDrag || facingDrag)?.pushed);
     if (linkDrag) linkFromSig.value = null;
     clearTimeout(rebuildTimer); rebuildTimer = undefined;   // 欠着的重建不补：世界退回去时按 terrKey 重建
-    paintStroke = null; terrainStroke = null; decorStroke = null; strokeHeightSig.value = null;   // 先于 abortDrags 清掉：它收笔会把画了一半的留下
+    paintStroke = null; terrainStroke = null; decorStroke = null;   // 先于 abortDrags 清掉：它收笔会把画了一半的留下
     abortDrags();
     if (wrote) cancelStep();
   };

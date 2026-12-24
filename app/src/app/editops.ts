@@ -533,8 +533,33 @@ function brushCells(grid: Grid, path: readonly (readonly [number, number])[], si
   if (skip) for (const k of out) skip.add(k);
   return out;
 }
-/** 一笔地形的累计：n＝复位了几处手雕高程（收笔回执用）；done＝没勾 ⏳ 的橡皮这一笔擦过的格——一笔在一格上只擦一层，来回拖不会一路擦到底 */
-export interface TerrainStroke { n: number; done?: Set<number> }
+/** 笔心走到哪儿了：last＝现在的位置（格为单位的列、行），R＝上一段的笔刷半径 */
+interface Sweep { last: readonly [number, number]; R: number }
+/** 雕刻、「擦回原样」与地貌笔复位手雕高程共用的落笔范围：接着这一笔的上一个落点，笔心沿直线逐格走，返回新盖到的图内各格。
+    一笔盖着的＝笔心走过的每一格的圆盘之并，只看路径，与手速、一个事件跨多远、补插得多密都无关 */
+function sweepCells(grid: Grid, path: readonly (readonly [number, number])[], size: number, stroke: TerrainStroke = { n: 0 }): Set<number> {
+  const { bb, step, cols, rows } = grid, R = size - 1, out = new Set<number>();
+  const half = Array.from({ length: 2 * R + 1 }, (_, i) => Math.floor(Math.sqrt(R * R + 0.5 - (i - R) ** 2)));   // 圆盘各行（各列同）的半宽
+  const hit = (r: number, c: number): void => { if (r >= 0 && r < rows && c >= 0 && c < cols) out.add(r * 4096 + c); };
+  for (const [lon, lat] of path) {
+    /* 笔心错开格线不到百万分之一格：直线正好压着格线或穿过格角时，算哪一格全凭末位舍入，补插疏密一变就差出整条边 */
+    const x = (lon - bb.lonMin) / step + 7.549e-7, y = (lat - bb.latMin) / step + 5.698e-7, c1 = Math.floor(x), r1 = Math.floor(y), was = stroke.at;
+    const from = was && Math.abs(x - was.last[0]) * step < 180 ? was.last : null, [x0, y0] = from ?? [x, y];   // 跨过 180° 经线：经度折了回来，从新的位置起
+    const sc = Math.sign(x - x0), sr = Math.sign(y - y0);
+    let c = Math.floor(x0), r = Math.floor(y0);
+    if (!from || was!.R !== R) for (let d = -R; d <= R; d++) for (let e = -half[d + R]; e <= half[d + R]; e++) hit(r + d, c + e);
+    while (c !== c1 || r !== r1) {   // 先撞上竖格线就走列，否则走行；每走一格只报新盖到的那一弯
+      if (r === r1 || c !== c1 && (c + +(sc > 0) - x0) * sc * Math.abs(y - y0) <= (r + +(sr > 0) - y0) * sr * Math.abs(x - x0)) { c += sc; for (let d = -R; d <= R; d++) hit(r + d, c + sc * half[d + R]); }
+      else { r += sr; for (let d = -R; d <= R; d++) hit(r + sr * half[d + R], c + d); }
+    }
+    stroke.at = { last: [x, y], R };
+  }
+  return out;
+}
+
+/** 一笔地形的累计：n＝复位了几处手雕高程（收笔回执用）；done＝这一笔动过的格（雕刻、「擦回原样」与没勾 ⏳ 的橡皮）——
+    一笔在一格上只加一次、只擦一层，来回拖不会越叠越高、一路擦到底；at＝笔心走到哪儿了（sweepCells 记） */
+export interface TerrainStroke { n: number; done?: Set<number>; at?: Sweep }
 /** 没勾 ⏳ 的橡皮跳过这一笔擦过的格；勾着时擦几遍都一样，不用记 */
 const eraseCells = (grid: Grid, path: readonly (readonly [number, number])[], size: number, span: readonly [number, number] | null, stroke?: TerrainStroke): Set<number> =>
   brushCells(grid, path, size, span || !stroke ? undefined : stroke.done ??= new Set());
@@ -556,6 +581,7 @@ export function paintTerrainPath(w: World, grid: Grid, yearNow: number,
   axis: "both" | "lf" | "eco" = "both", stroke?: TerrainStroke): boolean {
   const { bb, step, cells } = grid, span = eraSpan(era);
   if (span && !(span[0] < span[1])) return false;   // 倒置的时段：哪一年都不出现
+  if (erase && stroke) stroke.at = undefined;   // 橡皮不复位手雕高程：半途切回画笔，从那时的位置起
   if (erase) return eraseTerrain(w, grid, yearNow, eraseCells(grid, path, size, span, stroke), axis, span);
   const recStep = recordBlockStep(w, step);
   const prec = step >= 0.05 ? 2 : 4;
@@ -594,14 +620,15 @@ export function paintTerrainPath(w: World, grid: Grid, yearNow: number,
   for (const k of keys) {
     const r = Math.floor(k / 4096), c = k % 4096, clon = bb.lonMin + (c + 0.5) * step, clat = bb.latMin + (r + 0.5) * step;
     for (const [o, left] of cut(bkt.get(k), clon, clat)) if (!left.length) deadT.add(o);
-    if (hbkt) for (const [o, left] of cut(hbkt.get(k), clon, clat)) if (left[0] !== o) cutH.set(o, left);
     if (on) for (const s of spansOf(base![r][c], on.get(k)!, span!, over)) put(r, c, s.t, { on: true, since: s.since, until: s.until });
     else put(r, c, axis === "both" ? t : over(cells[r][c]), era);        // 现格=cells 已含旧涂改+初稿
   }
+  /* 手雕高程按雕刻的落笔范围复位：它比上面几个圆盘之并密，只清圆盘盖到的，沿雕刻的原路盖过去会剩一圈边 */
+  if (hbkt) for (const k of new Set([...keys, ...sweepCells(grid, path, size, stroke)]))
+    for (const [o, left] of cut(hbkt.get(k), bb.lonMin + (k % 4096 + 0.5) * step, bb.latMin + (Math.floor(k / 4096) + 0.5) * step)) if (left[0] !== o) cutH.set(o, left);
   // 与旧逐格 filter+push 的产物同序：存活者按原序 + 新涂按盘序追加（新涂中心互异＝不会互相命中）
-  if (!added.length) return false;   // 整笔在图外
-  pinBase(w, "terrain");
-  w.terrainOverrides = (deadT.size ? ovs.filter(o => !deadT.has(o)) : ovs).concat(added);
+  if (!added.length && !cutH.size) return false;   // 整笔在图外
+  if (added.length) { pinBase(w, "terrain"); w.terrainOverrides = (deadT.size ? ovs.filter(o => !deadT.has(o)) : ovs).concat(added); }
   if (cutH.size) { pinBase(w, "height"); w.heightOverrides = hovs!.flatMap(o => cutH.get(o) ?? [o]); }   // 只在真有改动时赋回（缺键不落盘之约）
   if (stroke) stroke.n += cutH.size;
   return true;
@@ -609,7 +636,7 @@ export function paintTerrainPath(w: World, grid: Grid, yearNow: number,
 
 /* —— 高程涂改（heightOverrides[]；渲染层专用，不动地形类型/寻路）——
    圆盘笔刷逐格**加性**叠加 dh（抬升正/下切负）；同格、同粒度、同时段的图章合并累加，
-   累加到恰 0 自动清除（涂上去再涂回来=无痕）。几何与 paintTerrainAt 同（半径 size-1 格）。
+   累加到恰 0 自动清除（涂上去再涂回来=无痕）。落笔范围见 sweepCells（半径 size-1 格）。
    精度 6 位小数（2026-08-10 米制分档批，原 4 位）：1m/笔 在自定义 elevUnitM（如 3000＝
    0.000333/笔）下 4 位会削去 10%＝雕 100 笔少 10m；清除阈值随之 1e-4→1e-6（0.2m 的旧阈值
    会把大 elevUnitM 下的整笔 1m 当零吞掉）。 */
@@ -618,48 +645,32 @@ export function paintHeightAt(w: World, grid: Grid, lon: number, lat: number,
   return paintHeightPath(w, grid, [[lon, lat]], dh, size, era);
 }
 
-/* 路径版（同 paintTerrainPath 之规，见其头注）。⚠ 这里 `seen` 还兼着一条语义：dh 是**加性**的，
-   一次 pointermove 的插值路径上同一格若被相邻几个盘反复叠加，快拖一下就会比慢拖挖深好几倍。
-   一格一次＝「每个事件每格加一笔」，慢拖仍因事件更多而叠得更深（笔速控制落料，与手感相符）。 */
+/** 路径版：一笔之内每格至多加一次 dh，来回涂、原地蹭都不再多加——中间的格一直盖着、边上的格反复进出，按进出加会蹭出一圈高墙 */
 export function paintHeightPath(w: World, grid: Grid, path: readonly (readonly [number, number])[],
-  dh: number, size: number, era?: EraNew | null, stroke?: HeightStroke): boolean {
-  const { bb, step, cells } = grid;
+  dh: number, size: number, era?: EraNew | null, stroke: TerrainStroke = { n: 0 }): boolean {
+  const { bb, step } = grid;
   const recStep = recordBlockStep(w, step);   // 同 paintTerrainAt：细格涂改记录块尺寸
-  const R = size - 1, prec = step >= 0.05 ? 2 : 4;
-  const tally = (k: number, d: number): void => {
-    if (!stroke) return;
-    const s = (stroke.at.get(k) || 0) + d;
-    stroke.at.set(k, s); stroke.max = Math.max(stroke.max, Math.abs(s));
-  };
+  const prec = step >= 0.05 ? 2 : 4;
   const ovs = w.heightOverrides || [];
   const es = era && era.on && era.since != null && isFinite(era.since) ? era.since : null;
   const eu = era && era.on && era.until != null && isFinite(era.until) ? era.until : null;
   const bkt = heightBuckets(ovs, bb, step);   // 预筛，候选仍过全谓词
   const cap = DH_MAX_M / elevUnitM(w.meta);   // 写端与读端 dhOf 同一上限：笔下存不出读端会钳掉的值
   let out: HeightOverride[] | null = null;    // 头一处改动时抄出来的新数组：旧数组与旧记录不动（手动档的侵蚀底图、host 留的侵蚀原料就是它们）
-  const dead = new Set<number>();
-  const seen = new Set<number>();
-  for (const [lon, lat] of path) {
-    const c0 = Math.floor((lon - bb.lonMin) / step), r0 = Math.floor((lat - bb.latMin) / step);
-    for (let dr = -R; dr <= R; dr++) for (let dc = -R; dc <= R; dc++) {
-      if (dr * dr + dc * dc > R * R + 0.5) continue;
-      const r = r0 + dr, c = c0 + dc;
-      if (!(cells[r] && cells[r][c] !== undefined)) continue;
-      const k = r * 4096 + c;
-      if (seen.has(k)) continue;                  // 同一格一笔只叠一次（见函数头注）
-      seen.add(k);
-      const clon = +(bb.lonMin + (c + 0.5) * step).toFixed(prec), clat = +(bb.latMin + (r + 0.5) * step).toFixed(prec);
-      const at = (bkt.get(k) || []).find(j => { const o = (out || ovs)[j]; return !dead.has(j) && sameCell(o, clon, clat, step) && (o.since ?? null) === es && (o.until ?? null) === eu; });
-      const ex = at === undefined ? null : (out || ovs)[at];
-      const nd = ex ? Math.max(-cap, Math.min(cap, +(ex.dh + dh).toFixed(6))) : +dh.toFixed(6);
-      if (ex && nd === ex.dh) continue;           // 已到幅度上限：这一格不再叠，也不记改动
-      tally(k, nd - (ex ? ex.dh : 0));
-      const ov: HeightOverride = ex ? { ...ex, dh: nd } : { lon: clon, lat: clat, dh: nd };
-      if (recStep) ov.step = +step.toFixed(7);    // 7 位防细格量化误判粗块（同 paintTerrainPath 之规）；并进旧章时顺手把它量化过的 step 校直
-      out ||= ovs.slice();
-      if (at !== undefined) { out[at] = ov; if (Math.abs(nd) < 1e-6) dead.add(at); }
-      else { putBucket(bkt, cellKeyOf(ov, bb, step), out.length); out.push(applyEra(ov, era)); }
-    }
+  const dead = new Set<number>(), done = stroke.done ??= new Set<number>();
+  for (const k of sweepCells(grid, path, size, stroke)) {
+    if (done.has(k)) continue;
+    done.add(k);
+    const clon = +(bb.lonMin + (k % 4096 + 0.5) * step).toFixed(prec), clat = +(bb.latMin + (Math.floor(k / 4096) + 0.5) * step).toFixed(prec);
+    const at = (bkt.get(k) || []).find(j => { const o = (out || ovs)[j]; return !dead.has(j) && sameCell(o, clon, clat, step) && (o.since ?? null) === es && (o.until ?? null) === eu; });
+    const ex = at === undefined ? null : (out || ovs)[at];
+    const nd = ex ? Math.max(-cap, Math.min(cap, +(ex.dh + dh).toFixed(6))) : +dh.toFixed(6);
+    if (ex && nd === ex.dh) continue;             // 已到幅度上限：这一格不再叠
+    const ov: HeightOverride = ex ? { ...ex, dh: nd } : { lon: clon, lat: clat, dh: nd };
+    if (recStep) ov.step = +step.toFixed(7);      // 7 位防细格量化误判粗块（同 paintTerrainPath 之规）；并进旧章时顺手把它量化过的 step 校直
+    out ||= ovs.slice();
+    if (at !== undefined) { out[at] = ov; if (Math.abs(nd) < 1e-6) dead.add(at); }
+    else { putBucket(bkt, cellKeyOf(ov, bb, step), out.length); out.push(applyEra(ov, era)); }
   }
   if (!out) return false;
   hovBkt.delete(ovs);
@@ -668,16 +679,16 @@ export function paintHeightPath(w: World, grid: Grid, path: readonly (readonly [
   else { w.heightOverrides = out; hovBkt.set(out, { n: out.length, lonMin: bb.lonMin, latMin: bb.latMin, step, m: bkt }); }
   return true;
 }
-/** 一笔高程的累计：at＝各格这一笔改了多少（抽象高程，格号同 paintTerrainPath 的键），max＝改得最多的那格（取绝对值） */
-export interface HeightStroke { at: Map<number, number>; max: number }
 
 /** 「擦回原样」：把笔下的手雕高程删掉（同粒度或更细，与地貌笔的复位同规），地势回到没雕过的样子。擦哪几枚同橡皮（eraseHits），
     勾着 ⏳ 只切掉时段里那一截。没有可擦的＝返 false */
-export function wipeHeightPath(w: World, grid: Grid, yearNow: number, path: readonly (readonly [number, number])[], size: number, era?: EraNew | null, stroke?: TerrainStroke): boolean {
-  const ovs = w.heightOverrides, { bb, step } = grid, span = eraSpan(era);
+export function wipeHeightPath(w: World, grid: Grid, yearNow: number, path: readonly (readonly [number, number])[], size: number, era?: EraNew | null, stroke: TerrainStroke = { n: 0 }): boolean {
+  const ovs = w.heightOverrides, { bb, step } = grid, span = eraSpan(era), done = stroke.done ??= new Set<number>();
+  const keys = [...sweepCells(grid, path, size, stroke)].filter(k => !done.has(k));   // 没有可擦的也走一遍：笔心的位置要跟着
   if (!ovs || !ovs.length) return false;
   const bkt = heightBuckets(ovs, bb, step), swap = new Map<HeightOverride, HeightOverride[]>();
-  for (const k of eraseCells(grid, path, size, span, stroke)) {
+  for (const k of keys) {
+    done.add(k);
     const clon = bb.lonMin + (k % 4096 + 0.5) * step, clat = bb.latMin + (Math.floor(k / 4096) + 0.5) * step;
     const list = (bkt.get(k) || []).map(j => ovs[j]).filter(o => sameCell(o, clon, clat, step));
     for (const o of eraseHits(list, yearNow, span)) swap.set(o, span ? cutSpan(o, span) : []);

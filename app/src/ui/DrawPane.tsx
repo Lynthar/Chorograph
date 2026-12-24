@@ -225,7 +225,7 @@ function sculptRows(meta: Meta, stepM: number) {
           <button key={v} class="ch tr" aria-pressed={stepM === v} onClick={() => { heightStepMSig.value = v; }}>±{v}m</button>
         ))}
       </div>
-      <div class="hint">{wipe ? "按住拖，擦掉笔下的手雕高程，地貌与生态不动" : `每次经过 ±${stepM}m，来回涂会累加`}。河不跟着地形动，改了它脚下的地形要自己重画</div>
+      <div class="hint">{wipe ? "按住拖，擦掉笔下的手雕高程，地貌与生态不动" : `一笔之内每格只${down ? "减" : "加"}一次 ${stepM}m，要更${down ? "深" : "高"}就松手再画一笔`}。河不跟着地形动，改了它脚下的地形要自己重画</div>
     </>
   );
 }
