@@ -230,32 +230,31 @@ export function yearMonthOf(cal: CalendarSpec, v: number): { y: number; m: numbe
   return { y, m: Math.min(M, Math.max(1, Math.round((v - y) * M) + 1)) };
 }
 
-/** 恰落在月格上（往返取得回原值）＝可按「年-月」显示；否则原样走整年式 */
-function onMonth(cal: CalendarSpec, v: number): boolean {
-  if (Number.isInteger(v)) return false;
-  const { y, m } = yearMonthOf(cal, v);
-  return Math.abs(v - yearMonthT(cal, y, m)) < 1e-9;
+/** 与格子差不到这么多就算在格上：存档里的时刻可能只留六位小数（误差至多 5e-7） */
+export const GRID_EPS = 6e-7;
+
+/** 落在哪个月格上（1 月＝整数年）；不在月格上的任意小数年＝null，显示与表单都原样保全它 */
+function monthSlot(cal: CalendarSpec, v: number): { y: number; m: number } | null {
+  const g = yearMonthOf(cal, v + GRID_EPS);   // 挪一点再解：离整年差最后一位的归到那一年的 1 月
+  return Math.abs(v - yearMonthT(cal, g.y, g.m)) < GRID_EPS ? g : null;
 }
 
 /** 纪年标签：SE3107 / SE 3107(spaced) / 公元1863 / 公元前216（earth 不受 spaced 影响）；
     月粒度＝SE3107·三月 / 公元1863年7月 */
 export function fmtYear(cal: CalendarSpec, y: number, spaced?: boolean): string {
-  if (onMonth(cal, y)) {
-    const { y: gy, m } = yearMonthOf(cal, y);
-    return cal.kind === "earth"
-      ? `${gy > 0 ? "公元" + gy : "公元前" + (1 - gy)}年${m}月`
-      : `${yearLabel(cal, gy, spaced)}·${monthLabel(cal, m)}`;
+  const g = monthSlot(cal, y), Y = g ? g.y : y;
+  if (cal.kind === "earth") {
+    const head = Y > 0 ? `公元${Y}` : `公元前${1 - Y}`;
+    return g && g.m > 1 ? `${head}年${g.m}月` : head;
   }
-  if (cal.kind === "earth") return y > 0 ? `公元${y}` : `公元前${1 - y}`;
-  return yearLabel(cal, y, spaced);
+  const head = yearLabel(cal, Y, spaced);
+  return g && g.m > 1 ? `${head}·${monthLabel(cal, g.m)}` : head;
 }
 /** 表单年份值：custom=原数字串（含小数年，历史现状）；earth=「1863」/「前216」；月粒度=「3107-3」 */
 export function fmtYearForm(cal: CalendarSpec, y: number): string {
-  if (onMonth(cal, y)) {
-    const { y: gy, m } = yearMonthOf(cal, y);
-    return `${cal.kind === "earth" ? bcYear(gy) : String(gy)}-${m}`;
-  }
-  return cal.kind === "earth" ? bcYear(y) : String(y);
+  const g = monthSlot(cal, y), Y = g ? g.y : y;
+  const head = cal.kind === "earth" ? bcYear(Y) : String(Y);
+  return g && g.m > 1 ? `${head}-${g.m}` : head;
 }
 /* 「年-月」输入（两轨共用）。⚠ 分隔符**不含小数点**——custom 的 "3107.5" 必须继续走 parseFloat
    （小数年是历史现状且黄金语义），当成 3107 年 5 月即是静默改值。 */
@@ -315,6 +314,8 @@ export function yearSpanT(cal: CalendarSpec, y: number): [number, number] {
 export function eraPh(cal: CalendarSpec, tac: boolean): string {
   return tac ? "年-月-日" : (cal.kind === "earth" ? "公元年[-月]" : `${cal.era}[-月]`);
 }
+/** 时段「止」那一格的占位符：时段是 [起, 止)，写明不含 */
+export const untilPh = (cal: CalendarSpec, tac: boolean): string => `止·不含(${eraPh(cal, tac)})`;
 /** 时段输入控件类型：一律 text。⚠ custom 战略原为 number（旧语义），战略图加月粒度后
     number 打不进「3107-3」——数据解析仍由 parseYearForm 兜住纯数字与小数年。 */
 export function eraTy(_cal: CalendarSpec, _tac: boolean): "text" | "number" {

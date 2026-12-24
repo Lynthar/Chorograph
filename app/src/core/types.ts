@@ -76,6 +76,7 @@ export interface Meta {
   parent?: TacParent;
   lonRef?: LonRef;            // 战术图的经度压过（导入高程、从球面母图生成）：读数与键入的经度按它换回真实经度；缺键＝没压过
   battleYear?: number;       // 战术图对应的战役年份
+  span?: [number, number];    // 用户在时间轴上设的起止（战略图＝年、战术图＝日戳），压过 tacSpan；缺键＝按内容。读取一律走 core/time.yearRangeOf
   tacSpan?: [number, number]; // 战术图时间轴默认范围（日戳）
   phases?: Phase[];           // 战术图相位（分帧命名时刻;导航与批量出图锚点）
   gridN?: number;             // 地形网格横向列数（创建时按 core/grid.autoGridN 盖章＝图的尺度身份；缺键=自动档；手编值照写、钳到各自域内）

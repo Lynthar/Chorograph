@@ -5,7 +5,8 @@
 import { CLIMATE_SWATCH } from "../core/climzone.ts";
 import { isGen2 } from "../core/gen2.ts";
 import { CLIMATE, CLIMATE_ORDER, DECOR, ECO, ECO_ORDER, EDGE_STYLE, LANDFORM, LANDFORM_ORDER, NODE_CATS, NODE_CAT_ORDER, NODE_STYLE, nodeCatOf, noteMarkChoices, parseComposite } from "../core/constants.ts";
-import { calOf, eraPh, eraTy, fmtWhen, fmtWhenForm, parseWhenForm } from "../core/calendar.ts";
+import { calOf, eraPh, eraTy, fmtWhenForm, parseWhenForm, untilPh } from "../core/calendar.ts";
+import { fmtPeriod } from "../core/time.ts";
 import { DH_MAX_M, UPLIFT_FLOORS_M, UPLIFT_PEAKS_M, heightStepM, upliftOn } from "../core/elev.ts";
 import { erodeMode, erodePending, type ErodeMode } from "../core/erode.ts";
 import { scaleProfile } from "../core/scale.ts";
@@ -80,7 +81,7 @@ function PaintCtx() {
               {layers.map((Lx, i) => (
                 <div key={i} class={"lr2 tr" + (li === i ? " on" : "")}>
                   <button type="button" class="main" aria-pressed={li === i} onClick={() => { paintLayerSig.value = i; }}>
-                    <span class="rangeY">{Lx.since == null ? "远古" : fmtWhen(cal, tac, Lx.since)} – {Lx.until == null || (!tac && Lx.until >= 9999) ? "至今" : fmtWhen(cal, tac, Lx.until)}</span>
+                    <span class="rangeY">{fmtPeriod(cal, tac, Lx)}</span>
                     <span class="cells">{(Lx.cells || []).length} 格</span>
                   </button>
                   <button type="button" class="del tr" title="删除该时段层" onClick={() => {
@@ -96,7 +97,7 @@ function PaintCtx() {
             <div style={{ display: "flex", gap: "5px", alignItems: "center" }}>
               <input class="fld" id="pl_since" type={eraTy(cal, tac)} style={{ flex: 1 }} placeholder={`起(${eraPh(cal, tac)})`}
                 defaultValue={L.since != null ? fmtWhenForm(cal, tac, L.since) : ""} key={pf + ":" + li + ":s:" + (L.since ?? "")} />
-              <input class="fld" id="pl_until" type={eraTy(cal, tac)} style={{ flex: 1 }} placeholder={`止(${eraPh(cal, tac)})`}
+              <input class="fld" id="pl_until" type={eraTy(cal, tac)} style={{ flex: 1 }} placeholder={untilPh(cal, tac)}
                 defaultValue={L.until != null && (tac || L.until < 9999) ? fmtWhenForm(cal, tac, L.until) : ""} key={pf + ":" + li + ":u:" + (L.until ?? "")} />
               <button class="ghostbt tr" id="plYear" onClick={e => {
                 const box = (e.currentTarget as HTMLElement).parentElement!;
@@ -109,7 +110,7 @@ function PaintCtx() {
           )}
         </>
       )}
-      <div class="hint">按住拖＝涂格疆域（战术图自动细密） · 橡皮＝反涂 · <kbd>[ ]</kbd>调大小 <kbd>E</kbd>切橡皮 · <kbd>Alt</kbd>+点＝取样已涂派系 · 留空年代＝全期有效</div>
+      <div class="hint">按住拖＝涂格疆域（战术图自动细密） · 橡皮＝反涂 · <kbd>[ ]</kbd>调大小 <kbd>E</kbd>切橡皮 · <kbd>Alt</kbd>+点＝取样已涂派系 · 时段层的止不含，留空年代＝全期有效</div>
     </>
   );
 }
@@ -381,11 +382,11 @@ function EraCtx({ sub }: { sub: EditSub }) {
         <input class="fld" type={eraTy(cal, tac)} style={{ flex: 1 }} placeholder={`起(${eraPh(cal, tac)})`}
           defaultValue={era.since != null ? fmtWhenForm(cal, tac, era.since) : ""} disabled={!era.on} key={"eraS:" + sub}
           onInput={e => { const v = parseWhenForm(cal, tac, (e.currentTarget as HTMLInputElement).value); eraNewSig.value = { ...eraNewSig.peek(), since: v }; }} />
-        <input class="fld" type={eraTy(cal, tac)} style={{ flex: 1 }} placeholder={`止(${eraPh(cal, tac)})`}
+        <input class="fld" type={eraTy(cal, tac)} style={{ flex: 1 }} placeholder={untilPh(cal, tac)}
           defaultValue={era.until != null ? fmtWhenForm(cal, tac, era.until) : ""} disabled={!era.on} key={"eraU:" + sub}
           onInput={e => { const v = parseWhenForm(cal, tac, (e.currentTarget as HTMLInputElement).value); eraNewSig.value = { ...eraNewSig.peek(), until: v }; }} />
       </div>
-      <div class="hint">勾选后，新画的对象只在该时段存在（留空一侧＝不限）；已有对象的时段在检查器表单里改</div>
+      <div class="hint">勾选后，新画的对象只在该时段存在（止不含，留空一侧＝不限）；已有对象的时段在检查器表单里改</div>
     </>
   );
 }

@@ -5,6 +5,7 @@ import { ALL_KINDS, ARR_L, ARR_W, LEGACY_KIND, LEGACY_TYPE, EVENT_TYPES, MARK_PX
 import { autoGridN, gridGeom } from "./grid.ts";
 import { gen2Params, gen2Rivers, isGen2, type GenRiver } from "./gen2.ts";
 import { parseStrength } from "./units.ts";
+import { spanOk } from "./time.ts";
 import { HEX6, hexRGB, tget } from "./util.ts";
 import { DEFAULT_BBOX, type BBox, type CalendarCfg, type Climate, type Edge, type GenStyle, type Meta, type TerrainMode, type World, type WorldModel } from "./types.ts";
 
@@ -131,6 +132,7 @@ export function normalizeWorld(w: unknown): World {
     if (Array.isArray(o.ops)) o.ops = o.ops.filter(okOp);
     if (!Array.isArray(o.ops) || !o.ops.length) delete o.ops;
   }
+  if (o.meta.span != null && !spanOk(o.meta.span)) delete o.meta.span;   // 时间轴起止不成形＝没设
   // 记号大小只收 MARK_PX 内的整数；形状含义只收三种形状的非空文本——认不得的删，都删光就删键
   if (o.meta.markPx != null) { const v = Math.round(+o.meta.markPx); if (isFinite(v)) o.meta.markPx = Math.min(MARK_PX[1], Math.max(MARK_PX[0], v)); else delete o.meta.markPx; }
   if (o.meta.markNames != null) {

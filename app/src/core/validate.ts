@@ -12,6 +12,7 @@ import { DH_MAX_M, elevUnitM, upliftOn } from "./elev.ts";
 import { DEFAULT_BBOX, type BBox, type Meta, type PaintRuns, type World } from "./types.ts";
 import { snapOk } from "./snap.ts";
 import { lonRefOf } from "./geo.ts";
+import { spanOk } from "./time.ts";
 
 export interface Issue { path: string; msg: string }
 export interface ValidateResult { ok: boolean; fatal: Issue[]; warnings: Issue[] }
@@ -247,6 +248,8 @@ export function validateWorld(w: unknown): ValidateResult {
     W("meta.exag", `晕渲夸张须在 ${EXAG_RANGE[0]}–${EXAG_RANGE[1]} 之间（现为 ${JSON.stringify(meta.exag)}），按「自动」处理`);
   if (meta.lonRef != null && !lonRefOf(meta as Meta))
     W("meta.lonRef", "经度换算无效（中心经度须在 ±360° 内、压缩比在 0.087–1 之间），读数与导入按图上经度处理");
+  if (meta.span != null && !spanOk(meta.span))
+    W("meta.span", `时间轴的起止须是两个数、起早于止（现为 ${JSON.stringify(meta.span)}），打开时将被丢弃，范围按内容定`);
   if (meta.bbox != null) {
     const b = meta.bbox as Record<string, unknown>;
     if (!isObj(b) || !isNum(b.lonMin) || !isNum(b.lonMax) || !isNum(b.latMin) || !isNum(b.latMax)

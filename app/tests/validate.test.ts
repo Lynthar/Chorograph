@@ -8,7 +8,7 @@ import { normalizeWorld } from "../src/core/world.ts";
 const long = (v: unknown) => new Array(100001).fill(v);
 const CASES: Record<string, { w: unknown; fatal?: string[]; warnings?: string[] }> = {
   "meta 各项与母图快照": {
-    w: { meta: { worldModel: "cube", climate: "乱写", erode: "x", exag: 1000, lonRef: { lon: 4, k: 0 }, bbox: { lonMin: 5, lonMax: 1, latMin: 0, latMax: 1 }, planetRadiusKm: -1, kmPerDeg: "x", elevUnitM: 0 },
+    w: { meta: { worldModel: "cube", climate: "乱写", erode: "x", exag: 1000, lonRef: { lon: 4, k: 0 }, span: [9, 2], bbox: { lonMin: 5, lonMax: 1, latMin: 0, latMax: 1 }, planetRadiusKm: -1, kmPerDeg: "x", elevUnitM: 0 },
       nodes: [], terrainSnap: 3 },
     warnings: [
       "meta.worldModel|未知世界模型 \"cube\"（按球面处理）",
@@ -16,6 +16,7 @@ const CASES: Record<string, { w: unknown; fatal?: string[]; warnings?: string[] 
       "meta.erode|未知侵蚀计算档 \"x\"（按「自动」处理）",
       "meta.exag|晕渲夸张须在 0.5–256 之间（现为 1000），按「自动」处理",
       "meta.lonRef|经度换算无效（中心经度须在 ±360° 内、压缩比在 0.087–1 之间），读数与导入按图上经度处理",
+      "meta.span|时间轴的起止须是两个数、起早于止（现为 [9,2]），打开时将被丢弃，范围按内容定",
       "meta.bbox|范围无效（需 lonMin<lonMax、latMin<latMax 的数字），将按默认范围处理",
       "meta.planetRadiusKm|须为正数（现为 -1），将按默认值处理",
       "meta.kmPerDeg|须为正数（现为 \"x\"），将按默认值处理",
@@ -240,5 +241,9 @@ describe("涂域层与作战线的时段、作战线的派系、部队火力圈�
     assert.deepStrictEqual(about("x"), ["units[0].ranges|火力圈不是数组，打开时将被丢弃"]);
     assert.strictEqual((normalizeWorld({ meta: {}, nodes: [], units: [{ id: "u", ranges: "x" }] }).units[0] as { ranges?: unknown }).ranges, undefined, "校验说的「丢弃」要与打开时一致");
     assert.deepStrictEqual(about([{ km: 3 }]), []);
+  });
+  it("时间轴的起止：不成形的打开时丢弃，成形的原样留下、不出声", () => {
+    assert.strictEqual("span" in normalizeWorld({ meta: { span: [9, 2] }, nodes: [] }).meta, false);
+    assert.deepStrictEqual([V({ meta: { span: [-300, -200] } }), normalizeWorld({ meta: { span: [-300, -200] }, nodes: [] }).meta.span], [[], [-300, -200]]);
   });
 });

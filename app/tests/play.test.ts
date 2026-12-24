@@ -1,5 +1,5 @@
-/* 战术图的播放：停点怎么定（core/time.playPlan）、一帧推多少（playTick）、停在哪（playLand），
-   以及 app/state 的驱动——用手动推的假帧跑，不靠真时钟。 */
+/* 播放：战术图的停点怎么定（core/time.playPlan）、一帧推多少（playTick）、停在哪（playLand），
+   以及 app/state 的驱动——帧与时钟都是假的，由用例推着走。 */
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { playLand, playPlan, playTick, type PlayPlan } from "../src/core/time.ts";
@@ -37,6 +37,13 @@ describe("播放的停点（playPlan）", () => {
     assert.ok(p.segMs > playPlan(TAC({ phases: [1, 2] }), R).segMs, "独一段放得比相位段久");
     assert.deepEqual(playPlan(TAC(), R).stops, [0, 360]);
     assert.deepEqual(playPlan(TAC({ track: [20] }), R).stops, [0, 360], "只有一个时刻也没有可放的一段");
+  });
+  it("只有一个相位、又落在最后一处内容上：从头一处内容放到它，不放整条时间轴", () => {
+    const free = playPlan(TAC({ track: [9, 12] }), R).segMs;
+    assert.deepEqual(playPlan(TAC({ phases: [12], track: [9, 12] }), R), { stops: [9, 12], segMs: free });
+    assert.deepEqual(playPlan(TAC({ phases: [12], track: [9, 11] }), R), { stops: [9, 12], segMs: free }, "相位比内容还晚");
+    assert.deepEqual(playPlan(TAC({ phases: [9], track: [9, 12] }), R).stops, [9, 12]);
+    assert.deepEqual(playPlan(TAC({ phases: [12], track: [12] }), R).stops, [0, 360]);
   });
 });
 
@@ -76,15 +83,15 @@ describe("停在半路（playLand）", () => {
 
 describe("驱动（app/state.togglePlay）", () => {
   const g = globalThis as { requestAnimationFrame?: unknown; cancelAnimationFrame?: unknown };
-  const raf0 = g.requestAnimationFrame, caf0 = g.cancelAnimationFrame;
+  const raf0 = g.requestAnimationFrame, caf0 = g.cancelAnimationFrame, now0 = performance.now;
   let cb: ((now: number) => void) | null = null, now = 0;
   const frame = (dt = 16): void => { const f = cb; cb = null; now += dt; f?.(now); };
   beforeEach(() => {
-    cb = null; now = performance.now();
+    cb = null; now = 1000; performance.now = () => now;
     g.requestAnimationFrame = (f: (n: number) => void) => { cb = f; return 1; };
     g.cancelAnimationFrame = () => { cb = null; };
   });
-  afterEach(() => { stopPlay(); g.requestAnimationFrame = raf0; g.cancelAnimationFrame = caf0; });
+  afterEach(() => { stopPlay(); g.requestAnimationFrame = raf0; g.cancelAnimationFrame = caf0; performance.now = now0; });
   const open = (T: number): void => { setWorldState(TAC({ phases: [10, 11, 12], track: [9, 12] })); yearSig.value = T; };
 
   it("没到首相位＝从首相位放起；放到末尾自停，再按从头来", () => {
@@ -112,7 +119,7 @@ describe("驱动（app/state.togglePlay）", () => {
   });
   it("高刷屏上不多推：一秒约六十步，快慢与 60 赫兹一样", () => {
     const go = (dt: number): { steps: number; t: number } => {
-      open(10); now = performance.now(); togglePlay();   // 起播取的是真时钟，假帧从同一刻接上
+      open(10); togglePlay();
       let steps = 0, last = yearSig.peek();
       for (let ms = 0; ms < 960; ms += dt) { frame(dt); if (yearSig.peek() !== last) { steps++; last = yearSig.peek(); } }
       stopPlay();

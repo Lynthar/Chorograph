@@ -222,7 +222,7 @@ describe("规则场只认工作档，精修档只进画面（host 高程场记�
     isEq(seen.erodes, 2, "前置：地貌笔换了侵蚀的 Grid，新单在飞");
     assert.ok(ruleFieldSig.value === null, "前置：演算中");
   }
-  const sculpt = (): void => mutateWorld(w => { (w.heightOverrides ||= []).push({ lon: 100.02, lat: 30.02, dh: 0.2 }); }, { grid: true });
+  const sculpt = () => mutateWorld(w => { (w.heightOverrides ||= []).push({ lon: 100.02, lat: 30.02, dh: 0.2 }); }, { grid: true });
 
   it("手动档：换了侵蚀 Grid 的新单在飞时落高程笔：画面跟笔、不撤单、不落定，新单落地才落定", async () => {
     const { ctx, seen } = mkCtx();
@@ -981,7 +981,7 @@ describe("中尺度阶段（host）", () => {
     while (g.cells[r][c].startsWith("water")) c++;
     return { host, lon: g.bb.lonMin + (c + 0.5) * g.step, lat: g.bb.latMin + (r + 0.5) * g.step };
   }
-  const paint = (lon: number, lat: number, peakM: number): void =>
+  const paint = (lon: number, lat: number, peakM: number) =>
     mutateWorld(w => { w.upliftOverrides = [...(w.upliftOverrides || []).filter(o => o.lon !== lon || o.lat !== lat), { lon, lat, peakM }]; }, { grid: true });
 
   it("画抬升：解到之前屏上不动、不发侵蚀单；解到了换带它的新 Grid、地类随新基底重判，发一单，单里带抬升后的包络", async () => {
@@ -1009,7 +1009,7 @@ describe("中尺度阶段（host）", () => {
   it("画盆地走同一车道：盆底改了（格不变）也要再要一份解，不当成解过的那份", async () => {
     const { ctx } = mkCtx(), M = mesoRig(ctx);
     const { host, lon, lat } = await openV2(ctx, M);
-    const basin = (floorM: number): void => mutateWorld(w => { w.upliftOverrides = [{ lon, lat, floorM }]; }, { grid: true });
+    const basin = (floorM: number) => mutateWorld(w => { w.upliftOverrides = [{ lon, lat, floorM }]; }, { grid: true });
     basin(200); host.rebuild(); await flush(); await tick(200);
     isEq(M.st.uq.length, 1);
     assert.deepEqual(Array.from(M.st.uq[0].cells.floorM!), [200]);

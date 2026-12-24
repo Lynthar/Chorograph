@@ -4,7 +4,7 @@
    标题栏可拖动改位置；渲染进 #canvasWrap 的 #opMount。
    部队/标注用非受控输入 + key=选中标识：切换选中即重置，实时输入不被重渲打断（IME 友好）。 */
 import { useRef, useState } from "preact/hooks";
-import { calOf, eraPh, eraTy, fmtWhenForm } from "../core/calendar.ts";
+import { calOf, eraPh, eraTy, fmtWhenForm, untilPh } from "../core/calendar.ts";
 import { OP_KIND } from "../core/constants.ts";
 import { tget } from "../core/util.ts";
 import { clearOpSel, deleteSelOp, editObject, isTacSig, opEdit, opSelSig, parseWhenInput, worldSig } from "../app/state.ts";
@@ -96,10 +96,10 @@ export function OpBox() {
           placeholder={`起(${eraPh(cal, tac)})`} defaultValue={op.since != null ? fmtWhenForm(cal, tac, op.since) : ""}
           onChange={setSpan("since")} />
         <input class="fld" id="obUntil" aria-label="存在 · 止" type={eraTy(cal, tac)} style={{ flex: "1", minWidth: "0" }} key={k + ":u"}
-          placeholder={`止(${eraPh(cal, tac)})`} defaultValue={op.until != null ? fmtWhenForm(cal, tac, op.until) : ""}
+          placeholder={untilPh(cal, tac)} defaultValue={op.until != null ? fmtWhenForm(cal, tac, op.until) : ""}
           onChange={setSpan("until")} />
       </div>
-      <div class="bb-row sub" style={{ paddingTop: "0" }}>{ev ? <>留空=只在事件{tac ? "当日" : "当年"}显示</> : "留空＝一直显示"}；填起/止=按时段显隐（战役分相位）。</div>
+      <div class="bb-row sub" style={{ paddingTop: "0" }}>{ev ? <>留空=只在事件{tac ? "当日" : "当年"}显示</> : "留空＝一直显示"}；填起/止=按时段显隐，止不含（战役分相位）。</div>
       <div class="bb-row">
         {op.kind === "defense" && <button type="button" class="tbtn" id="obFlip" title="防线齿=正面(对敌)，翻到另一侧" onClick={() => opEdit(o => { o.reverse = !o.reverse; })}>⇄ 翻转正面</button>}
         {op.kind === "supply" && <button type="button" class="tbtn" id="obFlip" title="小箭头＝补给流向，掉个头" onClick={() => opEdit(o => { o.reverse = !o.reverse; })}>⇄ 翻转方向</button>}

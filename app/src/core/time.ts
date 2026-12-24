@@ -1,6 +1,6 @@
 /* 时间为基底：任意对象（地点/连线/布景/地形涂改/派系/涂域层）的存在时段判定。
    无 since/until = 全期存在（旧数据零迁移）。战略图 yr=年份，战术图 yr=日戳 T——同一套逻辑。 */
-import { calOf, fromT, quantT, yearSpanT, type CalendarSpec } from "./calendar.ts";
+import { GRID_EPS, calOf, fmtWhen, fmtWhenRange, fromT, monthsOf, quantT, yearMonthT, yearSpanT, type CalendarSpec } from "./calendar.ts";
 import type { Meta, Owner, PaintLayer, Phase, Timed, World, WorldNode } from "./types.ts";
 
 /** 对象在某时刻是否存在：[since, until) 区间，缺省 ±∞ */
@@ -68,15 +68,44 @@ export function paintLayersAt(f: { paint?: PaintLayer[] }, yr: number): PaintLay
   });
 }
 
+/* —— 时间轴的格子：粗档一格＝年 / 日，细档一格＝月 / 一时 ——
+   时间轴自己定的时刻（拖动、步进、战略图播放、切回粗档）都出自这里：另写一套算式，差的最后一位会进存档，那一年的事件与时段晚一步才到。 */
+export interface TimeSlots { cal: CalendarSpec; tac: boolean; fine: boolean }
+interface Ends { min: number; max: number }
+
+/** 一年 / 一日分成几格 */
+const perCell = (s: TimeSlots): number => !s.fine ? 1 : s.tac ? s.cal.hpd : monthsOf(s.cal);
+/** t 从 0 数起是第几格，带小数；差最后几位没到格头的算到了 */
+function slotPos(s: TimeSlots, t: number): number {
+  const n = perCell(s), q = (s.tac ? quantT(s.cal, t) : t) + GRID_EPS, c = Math.floor(q);
+  return c * n + (q - c) * n;
+}
+/** 第 k 格的格头：月走年月编码、时走历法的整分，与表单里键入的是同一个数 */
+function slotT(s: TimeSlots, k: number): number {
+  const n = perCell(s), c = Math.floor(k / n), i = k - c * n;
+  return s.tac ? quantT(s.cal, c + i / n) : yearMonthT(s.cal, c, i + 1);
+}
+const within = (t: number, r: Ends): number => Math.min(r.max, Math.max(r.min, t));
+
+/** t 所在那一格的格头（读数用） */
+export const slotFloor = (s: TimeSlots, t: number): number => slotT(s, Math.floor(slotPos(s, t)));
+/** 从 t 所在的那一格数起走 n 格，钳在范围里（范围的两头是内容或用户定的时刻，不必在格上） */
+export const stepTo = (s: TimeSlots, t: number, n: number, r: Ends): number => within(slotT(s, Math.floor(slotPos(s, t)) + n), r);
+/** 拖到 t：落在最近的一格，钳在范围里 */
+export const dragTo = (s: TimeSlots, t: number, r: Ends): number => within(slotT(s, Math.round(slotPos(s, t))), r);
+
 /* —— 相位（战术图分帧命名时刻,2026-07 特化）—— */
 
 /** 相位表：过滤坏项（非对象/t 非数）+ 按时刻升序。旧档/手编档 phases 可为任意垃圾——防御在此,
-    消费端（时间坞标记/览面列表/分帧出图/PgUp·PgDn）一律经此读取。 */
+    消费端（时间坞的标记与相位浮层/分帧出图/PgUp·PgDn）一律经此读取。 */
 export function phasesOf(meta: Meta | undefined): Phase[] {
   const raw = meta && Array.isArray(meta.phases) ? meta.phases : [];
   return raw.filter((p): p is Phase => !!p && typeof p === "object" && isFinite(+(p as Phase).t))
     .slice().sort((a, b) => a.t - b.t);
 }
+
+/** 时间轴范围内的相位：时间轴上的记号、播放的停点、分帧出图用的是同一批 */
+export const phasesIn = (meta: Meta | undefined, r: Ends): Phase[] => phasesOf(meta).filter(p => p.t >= r.min && p.t <= r.max);
 
 /** 当前所在相位下标：最后一个 t ≤ T 的（段语义 [t, 下一相位)——同 owners）；早于首相位=-1 */
 export function phaseIndexAt(ph: Phase[], T: number): number {
@@ -106,16 +135,15 @@ const PLAY_DT_MS = 100;   // 一帧至多推这么久：页面被遮住再回来
 export interface PlayPlan { stops: number[]; segMs: number }
 export interface PlayPos { t: number; hold: number; done: boolean }
 
-/** 停点＝范围内的相位，末尾添上最后一个航点或事件；没有相位＝从头一个有时刻的内容到最后一个，匀速一段放完。
-    终点不取时间轴的末端：新建的战术图时间轴缺省是一整年，后面全是空的。 */
-export function playPlan(w: World, r: { min: number; max: number }): PlayPlan {
-  const ph = phasesOf(w.meta).map(p => p.t).filter(t => t >= r.min && t <= r.max);
-  let lo = Infinity, hi = -Infinity;
+/** 停点＝范围内的相位，末尾添上最后一个航点或事件。凑不出两个停点（没有相位，或只有一个、又在最后）＝从头一个有时刻的内容到最后一个，匀速一段放完。
+    终点不取时间轴的末端：它在最后一处内容之后还留着余量，后面是空的；整条放只在图里没有前后两个时刻时才用。 */
+export function playPlan(w: World, r: Ends): PlayPlan {
+  const ph = phasesIn(w.meta, r).map(p => p.t);
+  let lo = ph.length ? ph[0] : Infinity, hi = ph.length ? ph[ph.length - 1] : -Infinity;
   for (const t of tacTimes(w)) { if (t < lo) lo = t; if (t > hi) hi = t; }
-  const all = ph.length ? ph : [lo];
-  if (hi > all[all.length - 1]) all.push(hi);
-  const stops = all.filter((t, i) => i === 0 || t > all[i - 1] + 1e-9);
-  return stops.length > 1 ? { stops, segMs: ph.length ? PLAY_SEG_MS : PLAY_FREE_MS } : { stops: [r.min, r.max], segMs: PLAY_FREE_MS };
+  const stops = [...ph, hi].filter((t, i, all) => i === 0 || t > all[i - 1] + 1e-9);
+  if (stops.length > 1) return { stops, segMs: PLAY_SEG_MS };
+  return { stops: hi > lo + 1e-9 ? [lo, hi] : [r.min, r.max], segMs: PLAY_FREE_MS };
 }
 /** 所在段：最后一个 ≤ t 的停点下标；早于头一个＝-1 */
 function playSeg(stops: number[], t: number): number {
@@ -144,28 +172,23 @@ export function playLand(p: PlayPlan, cal: CalendarSpec, t: number): number {
     ⚠ 不计入上界——否则任何一条「至今」时段都会把时间轴撑到近万年。 */
 const FOREVER = 9999;
 
-/* 时段极值收集（2026-08-31 审查）：战略时间轴的范围原先只看 事件年 / 派系·地点·连线的 since 四样，
-   于是「只用 owners 记归属沿革」「只用 paint 记疆域变迁」「只写 until」「战略图摆了部队」这四类图
-   一律落回默认 3000–3100 —— 真史料在 100–200 年，而时间轴钳在 2980–3107，用户根本走不过去
-   （TimeDock 每次交互都过 quantTime(r.min, r.max)）。这里把全世界每一处有限时刻并成一个包络。
-   ⚠ 只管战略图：战术图的范围由烘焙时写死的 meta.tacSpan 给，且它的时刻是日戳——两种量纲混进
-   同一个包络会被一条从战略图带过来的「年」直接撑爆。 */
-export function strategicExtent(world: World): { lo: number; hi: number } | null {
-  let lo = Infinity, hi = -Infinity, seen = false;
-  const put = (v: unknown): void => {
-    if (typeof v !== "number" || !isFinite(v)) return;   // 0/负年也算（0＝公元前 1 年合法）
-    if (v < lo) lo = v;
-    if (v > hi) hi = v;
-    seen = true;
-  };
-  const span = (o: Timed | null | undefined): void => {
-    if (!o) return;
-    put(o.since);
-    if (!(typeof o.until === "number" && o.until >= FOREVER)) put(o.until);
-  };
+/** 时段两格旁边的说明：各表单同一句 */
+export const SPAN_NOTE = "止不含，留空＝远古 / 至今";
+/** 时段的写法（对象的存在、归属沿革、涂域层、作战线共用）。止那一年 / 那一日已经不在了，写明不含；带钟点的止就是那一刻，不写 */
+export function fmtPeriod(cal: CalendarSpec, tac: boolean, o: Timed): string {
+  const a = o.since, b = o.until == null || (!tac && o.until >= FOREVER) ? null : o.until;
+  const text = a != null && b != null ? fmtWhenRange(cal, tac, a, b) : `${a == null ? "远古" : fmtWhen(cal, tac, a)}–${b == null ? "至今" : fmtWhen(cal, tac, b)}`;
+  return b == null || (tac && quantT(cal, b) % 1) ? text : text + "（不含）";
+}
+
+/** 图里每一处时刻都过一遍 put（until＝时段的止）。漏一种来源＝只用它记时间的图，时间轴拨不到那些年。
+    terrain＝连同地形涂改与抬升的时段 */
+function eachTime(world: World, put: (t: number, until: boolean) => void, terrain: boolean): void {
+  const at = (v: unknown, until = false): void => { if (typeof v === "number" && isFinite(v)) put(v, until); };   // 0 与负年也算（0＝公元前 1 年）
+  const span = (o: Timed | null | undefined): void => { if (o) { at(o.since); at(o.until, true); } };
   for (const n of world.nodes || []) {
     span(n);
-    if (n.type === "event") put(n.year);
+    if (n.type === "event") at(n.year);
     for (const ow of n.owners || []) span(ow);
     for (const op of n.ops || []) span(op);
   }
@@ -177,35 +200,69 @@ export function strategicExtent(world: World): { lo: number; hi: number } | null
   }
   for (const u of world.units || []) {
     span(u);
-    for (const q of u.track || []) put(q.t);
+    for (const q of u.track || []) at(q.t);
   }
-  // 涂改/布景可带时段（「山川随时间变化」），量级大但只是一趟线性扫；战略图的涂改数远低于战术图
   for (const d of world.decor || []) span(d);
-  for (const t of world.terrainOverrides || []) span(t);
-  for (const h of world.heightOverrides || []) span(h);
-  for (const u of world.upliftOverrides || []) span(u);
-  return seen ? { lo, hi } : null;
+  if (terrain) for (const a of [world.terrainOverrides, world.heightOverrides, world.upliftOverrides]) for (const o of a || []) span(o);
 }
 
-export interface YearRange { min: number; max: number; year: number }
+/** 战略图上全部时刻的首尾；一处都没有＝null */
+export function strategicExtent(world: World): { lo: number; hi: number } | null {
+  let lo = Infinity, hi = -Infinity;
+  eachTime(world, (t, until) => { if (until && t >= FOREVER) return; if (t < lo) lo = t; if (t > hi) hi = t; }, true);
+  return hi >= lo ? { lo, hi } : null;
+}
 
-/** 时间轴范围推导（对应旧 updateYearRange，纯化）：
-    战略图=事件年份∪各类 since 的包络（下限压到十年整-20、上限+7），出界回到上限；
-    战术图=tacSpan/battleYear 推整年日戳，再被事件年与部队航点撑开，出界回到下限。 */
+/** 用户在时间轴上设的起止（meta.span）成不成形：两个有限数、起早于止。不成形的按没设 */
+export const spanOk = (v: unknown): v is [number, number] =>
+  Array.isArray(v) && v.length === 2 && v.every(t => typeof t === "number" && isFinite(t)) && v[0] < v[1];
+
+export interface YearRange extends Ends { year: number }
+
+/** 时间轴的范围，两种图同一条规则：用户设的起止，再被图里的内容撑开。没设时战略图取内容的首尾、留出余量，
+    一处时刻都没有＝3000–3100；战术图取 tacSpan，它若只是出生时写的那一整年，有了前后两个时刻就收到内容上。
+    year＝现在的时刻收进范围：出界时战略图回到内容的末尾，战术图回到起点 */
 export function yearRangeOf(world: World, yearNow: number): YearRange {
-  const m = world.meta || {};
+  const m = world.meta || {}, set = spanOk(m.span) ? m.span : null;
+  const out = (min: number, max: number, home: number): YearRange => ({ min, max, year: yearNow >= min && yearNow <= max ? yearNow : home });
   if (m.mapKind === "tactical") {
     const c = calOf(m.calendar);
     const y = isFinite(m.battleYear as number) ? (m.battleYear as number) : fromT(c, yearNow || 0).y;
     const span = yearSpanT(c, y);   // 自该年（带月则自该月首日）起一整年的日戳范围
-    let lo = Array.isArray(m.tacSpan) && isFinite(m.tacSpan[0]) ? m.tacSpan[0] : span[0];
-    let hi = Array.isArray(m.tacSpan) && isFinite(m.tacSpan[1]) ? m.tacSpan[1] : span[1];
-    for (const t of tacTimes(world)) { if (t < lo) lo = t; if (t > hi) hi = t; }   // 循环取极值（避免 spread 大数组栈溢出）
-    return { min: lo, max: hi, year: (!isFinite(yearNow) || yearNow < lo || yearNow > hi) ? lo : yearNow };
+    let lo = set ? set[0] : Array.isArray(m.tacSpan) && isFinite(m.tacSpan[0]) ? m.tacSpan[0] : span[0];
+    let hi = set ? set[1] : Array.isArray(m.tacSpan) && isFinite(m.tacSpan[1]) ? m.tacSpan[1] : span[1];
+    let a = Infinity, b = -Infinity;   // 循环取极值（避免 spread 大数组栈溢出）
+    for (const t of tacTimes(world)) { if (t < a) a = t; if (t > b) b = t; }
+    if (!set && lo === span[0] && hi === span[1]) {   // 出生时写的那一整年不是谁定的：内容有了前后两个时刻就收到内容上，前后各留一日好接着往外拨
+      let p = a, q = b;
+      for (const x of phasesOf(m)) { if (x.t < p) p = x.t; if (x.t > q) q = x.t; }
+      if (q > p) { lo = Math.floor(p) - 1; hi = Math.floor(q) + 2; }
+    }
+    return out(Math.min(lo, a), Math.max(hi, b), Math.min(lo, a));
   }
   const ex = strategicExtent(world);
-  let lo = 3000, hi = 3100;
-  if (ex) { lo = ex.lo; hi = ex.hi; }
-  const min = Math.floor((lo - 20) / 10) * 10, max = hi + 7;
-  return { min, max, year: (!isFinite(yearNow) || yearNow < min || yearNow > max) ? hi : yearNow };
+  if (set) {
+    const max = Math.max(set[1], ex ? ex.hi : -Infinity);
+    return out(Math.min(set[0], ex ? ex.lo : Infinity), max, max);
+  }
+  const { lo, hi } = ex || { lo: 3000, hi: 3100 };
+  return out(Math.floor((lo - 20) / 10) * 10, Math.ceil(hi) + 7, hi);
+}
+
+/* —— 粗细两档：缺省开哪一档、粗档底下还有没有东西 —— */
+
+/** 落在粗格之间的时刻（战略图带月、战术图带钟点），升序去重。战术图的地形涂改不看：动辄几十万条，每一笔都要重过一遍 */
+export function fineTimesOf(world: World): number[] {
+  const tac = (world.meta || {}).mapKind === "tactical", out = new Set<number>();
+  const put = (t: number): void => { if (Math.abs(t - Math.round(t)) > GRID_EPS) out.add(t); };
+  eachTime(world, put, !tac);
+  if (tac) for (const p of phasesOf(world.meta)) put(p.t);
+  return [...out].sort((a, b) => a - b);
+}
+/** 开图时用不用细档：有落在粗格之间的时刻，或者范围不足三个粗格（一天打完的仗在日档下只有两头可停） */
+export const startsFine = (fine: readonly number[], r: Ends): boolean => fine.length > 0 || r.max - r.min < 3;
+/** t 所在的那一年 / 那一日里最早的细时刻；没有＝null */
+export function fineInCell(fine: readonly number[], t: number): number | null {
+  const c = Math.floor(t + GRID_EPS);
+  return fine.find(f => f > c && f < c + 1) ?? null;
 }

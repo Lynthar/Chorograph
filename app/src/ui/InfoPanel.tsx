@@ -6,9 +6,9 @@ import { useRef, useState } from "preact/hooks";
 import { ARM_NAME, ARR_L, ARR_W, CERTAINTY, DECOR, EDGE_STYLE, EVENT_TYPES, NODE_STYLE, NOTE_MARKS, nodeTitle, UNIT_STATUS } from "../core/constants.ts";
 import { TAC_DIA_KM, TAC_DIA_TIP } from "../core/tactical.ts";
 import { edgeLenKm, polylineKm } from "../core/geometry.ts";
-import { calOf, fmtT, fmtWhen, fmtWhenRange } from "../core/calendar.ts";
+import { calOf, fmtT, fmtWhen } from "../core/calendar.ts";
 import { fmtStrength, isModern, arcDegOf, nodeEyeM, nodeVisionKm, rangeDirect, unitAltAt, unitArm, unitEyeM, type TrackKey, unitFacingAt, unitFireDirect, unitFireKm, unitFootKm, unitInheritedAt, unitKind, unitMoraleAt, unitPos, radarKmOf, radarMOf, radarTgtMOf, unitSpeedAt, unitStateAt, unitStrengthAt, unitOrg, unitFactionAt, unitOrgAt, unitFireKmAt, unitVisionKmAt, unitRadarKmAt, unitFootKmAt, unitInheritedText } from "../core/units.ts";
-import { activeAt, ownerAt, paintLayersAt } from "../core/time.ts";
+import { activeAt, fmtPeriod, ownerAt, paintLayersAt } from "../core/time.ts";
 import { fmtKm, inkOn, tget } from "../core/util.ts";
 import { fmtDur } from "../core/march.ts";
 import type { Decor, Edge, Faction, TrackPt, Unit, World, WorldNode } from "../core/types.ts";
@@ -141,7 +141,7 @@ function NodeCard({ n, world }: { n: WorldNode; world: World }) {
         {isBattle && typeof n.sides === "string" && n.sides ? <><b>对阵</b><span>{n.sides}</span></> : null}
         {isBattle && typeof n.result === "string" && n.result ? <><b>结果</b><span>{n.result}</span></> : null}
         <b>坐标</b><span class="num">{shownLon(world.meta, n.lon)}° · {n.lat}°</span>
-        {(n.since != null || n.until != null) && <><b>存在</b><span class="num">{n.since != null ? fmtWhen(cal, tac, n.since) : "远古"} – {n.until != null ? fmtWhen(cal, tac, n.until) : "至今"}</span></>}
+        {(n.since != null || n.until != null) && <><b>存在</b><span class="num">{fmtPeriod(cal, tac, n)}</span></>}
         {typeof n.radiusKm === "number" && n.radiusKm > 0 && <><b>范围</b><span class="num">{n.radiusKm} km</span></>}
         <NodeSightRows n={n} world={world} />
         {n.字段 && Object.entries(n.字段).map(([k, v]) => <><b>{k}</b><span>{String(v)}</span></>)}
@@ -153,13 +153,11 @@ function NodeCard({ n, world }: { n: WorldNode; world: World }) {
           {n.owners.map((o, i) => {
             const of = o.faction ? world.factions.find(x => x.id === o.faction) : null;
             const now = i === n.owners!.findIndex(q => y >= (q.since ?? -Infinity) && y < (q.until ?? Infinity));
-            const so = o.since == null ? "远古" : fmtWhen(cal, tac, o.since);
-            const uo = (o.until == null || (!tac && o.until >= 9999)) ? "至今" : fmtWhen(cal, tac, o.until);
             return (
               <div key={i} class={"seg3" + (now ? " now" : "")}>
                 <i style={{ background: (of && of.color) || "var(--tg-neutral)" }} />
                 <span class="nm">{of ? (of.名称 || of.id) : "中立/自由"}</span>
-                <span class="yr">{so} – {uo}</span>
+                <span class="yr">{fmtPeriod(cal, tac, o)}</span>
               </div>
             );
           })}
@@ -172,7 +170,7 @@ function NodeCard({ n, world }: { n: WorldNode; world: World }) {
               <i style={{ background: (op.side && (world.factions.find(x => x.id === op.side)?.color)) || "#c0453a" }} />
               <span class="nm">{op.kind === "defense" ? "🛡" : "⚔"} {op.troop || op.label || `作战线 ${i + 1}`}</span>
               {(op.since != null || op.until != null) &&
-                <span class="yr">{fmtWhenRange(cal, tac, op.since, op.until)}</span>}
+                <span class="yr">{fmtPeriod(cal, tac, op)}</span>}
             </button>
           ))}
         </div>
@@ -226,7 +224,7 @@ function FactionCard({ f, world }: { f: Faction; world: World }) {
         <span class="tg" style={chip(f.color)}>{f.阵营 || "派系"}</span>
       </div>
       <div class="kv2">
-        <b>存续</b><span class="num">{f.since != null ? fmtWhen(cal, tac, f.since, true) : "远古"} – {f.until == null || (!tac && f.until >= 9999) ? "至今" : fmtWhen(cal, tac, f.until, true)}</span>
+        <b>存续</b><span class="num">{fmtPeriod(cal, tac, f)}</span>
         <b>据点({fmtWhen(cal, tac, y)})</b><span>{ns.length ? ns.map(n => n.名称 || n.id).join("、") : "—"}</span>
       </div>
       {nb > 0
@@ -268,7 +266,7 @@ function EdgeCard({ e, idx, world }: { e: Edge; idx: number; world: World }) {
       <div class="kv2">
         {!free && <><b>两端</b><span>{a ? a.名称 : e.from} ↔ {b ? b.名称 : e.to}</span></>}
         <b>沿线长</b><span class="num">≈ {fmtKm(len)}{e.type === "river" ? "（含曲流）" : ""}</span>
-        {(e.since != null || e.until != null) && <><b>存在</b><span class="num">{e.since != null ? fmtWhen(cal, tac, e.since) : "远古"} – {e.until != null ? fmtWhen(cal, tac, e.until) : "至今"}</span></>}
+        {(e.since != null || e.until != null) && <><b>存在</b><span class="num">{fmtPeriod(cal, tac, e)}</span></>}
         {e.type === "river" && typeof e.widthM === "number" && e.widthM > 0 && <><b>水面宽</b><span class="num">约 {e.widthM} m</span></>}
         {e.字段 && Object.entries(e.字段).map(([k, v]) => <><b>{k}</b><span>{String(v) || "—"}</span></>)}
       </div>
@@ -512,7 +510,7 @@ function DecorCard({ d, world }: { d: Decor; world: World }) {
       <div class="tags"><span class="tg" style={{ background: "var(--tg-decor)" }}>{kindName}</span></div>
       <div class="kv2">
         <b>坐标</b><span class="num">{shownLon(world.meta, d.lon)}° · {d.lat}°</span>
-        {(d.since != null || d.until != null) && <><b>存在</b><span class="num">{d.since != null ? fmtWhen(cal, tac, d.since) : "远古"} – {d.until != null ? fmtWhen(cal, tac, d.until) : "至今"}</span></>}
+        {(d.since != null || d.until != null) && <><b>存在</b><span class="num">{fmtPeriod(cal, tac, d)}</span></>}
       </div>
       {!isImg && canWrite() && (
         <>

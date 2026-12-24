@@ -1,8 +1,10 @@
 /* 时间坞纯逻辑：主轨事件标记布局（设计决议：事件间距 <10px 聚簇＝V2 逻辑并入主轨；
-   标签贪心避让、当前时刻标签优先）、战术「时」细轨窗口（当前日 ±1）、时间量子化。
-   纯函数无 DOM/信号——node:test 可测；组件 TimeDock.tsx 只做渲染与指针交互（截图目检）。 */
+   标签贪心避让、当前时刻标签优先）、战术「时」细轨窗口（当前日 ±1）、读数的文字。
+   纯函数无 DOM/信号——node:test 可测；组件 TimeDock.tsx 只做渲染与指针交互（截图目检）。
+   时刻落在哪一格、范围到哪、走一步到哪都归 core/time，这里不算时刻。 */
 
-import { evFutureAt } from "../core/time.ts";
+import { fmtDayTime, fmtMD, fmtYear, fromT, monthLabel, quantT, yearMonthOf, type CalendarSpec } from "../core/calendar.ts";
+import { evFutureAt, slotFloor, type TimeSlots } from "../core/time.ts";
 
 export interface EvMark { t: number; label: string }
 
@@ -63,11 +65,21 @@ export function hourWindow(now: number, min: number, max: number): { w0: number;
   return { w0, w1: w0 + span };
 }
 
-/** 时间量子化+钳制：拖拽/步进共用（战略=1 年、战术=1 日、「时」=1/时数 日）。
-    乘整数网格再除（而非乘 step 倒数）——与历法显示层 quantT 同族，免浮点漂移。 */
-export function quantTime(v: number, step: number, min: number, max: number): number {
-  const inv = Math.round(1 / step);
-  return Math.min(max, Math.max(min, Math.round(v * inv) / inv));
+/** 日戳的短写：几月几日，带钟点的加钟点。战役图里年份是常量，行内不写，全写法留给悬停提示 */
+export function shortWhen(cal: CalendarSpec, T: number): string {
+  const q = quantT(cal, T), p = fromT(cal, q), frac = q - Math.floor(q);
+  return fmtMD(cal, p.m, p.d) + (frac ? " " + fmtDayTime(cal, frac) : "");
+}
+
+/** 时间轴的读数。大字＝所在的那一格（向下取整：下半年仍读这一年）；停在格子中间时小字报出来 */
+export function dockRead(s: TimeSlots, t: number, playing: boolean): { main: string; sub: string } {
+  const { cal, tac, fine } = s;
+  if (tac) {
+    const q = quantT(cal, t), p = fromT(cal, q), frac = q - Math.floor(q);
+    return { main: fmtMD(cal, p.m, p.d), sub: fmtYear(cal, p.y, true) + (fine || playing || frac ? " · " + fmtDayTime(cal, frac) : "") };
+  }
+  const { y, m } = yearMonthOf(cal, slotFloor({ ...s, fine: true }, t)), year = fmtYear(cal, y, true);
+  return fine ? { main: monthLabel(cal, m), sub: year } : { main: year, sub: (m > 1 ? `停在 ${monthLabel(cal, m)}` : "纪年") + " · 步进 1 年" };
 }
 
 export interface SubTick { pct: number; kind: "day" | "noon" | "hour"; label?: string }

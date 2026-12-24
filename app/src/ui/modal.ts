@@ -10,6 +10,7 @@
    ⚠ 用它的组件必须在弹层关闭时**真正卸载**（父组件 return null、卡片作子组件），
    否则 useEffect 的清理不跑＝监听不摘、焦点不还原。 */
 import { useEffect } from "preact/hooks";
+import { libViewSig } from "../app/state.ts";
 
 /* display:none 的候选（设置弹层里隐藏的 file input、收起的「生成参数」行）由 getClientRects 滤掉 */
 const FOCUSABLE = 'a[href],button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex]:not([tabindex="-1"])';
@@ -41,5 +42,18 @@ export function useModalFocus<T extends HTMLElement>(box: { current: T | null })
       // 还原到唤起弹层的那个钮；它可能已随界面切走（如图库里新建后图库收起），失联就不强夺焦点
       if (prev && prev.isConnected && visible(prev)) prev.focus();
     };
+  }, []);
+}
+
+/** 就地小浮层的 Esc 关闭：焦点不在里面也关得掉（拨过时间轴，焦点就不在里面了）；上面盖着弹层或图库时让给它们 */
+export function useEscClose(close: () => void): void {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.isComposing || e.keyCode === 229 || libViewSig.peek().open || document.querySelector(".scrim")) return;
+      e.stopPropagation();   // 不再往下传：否则同一下还会清掉画布上的选中
+      close();
+    };
+    addEventListener("keydown", onKey, true);
+    return () => removeEventListener("keydown", onKey, true);
   }, []);
 }

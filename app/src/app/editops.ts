@@ -971,7 +971,7 @@ export function unitKindDefaultSpeed(u: Unit): number { return (unitKind(u) || U
 
 /* —— 相位（战术图分帧命名时刻;meta.phases 纯书签,时间为基底）—— */
 
-/** 记 T 时刻为相位（默认名「相位 N」,检查器/览面改名）；同刻已有（1e-9）不改档返回 null */
+/** 记 T 时刻为相位（默认名「相位 N」,时间轴的相位浮层里改）；同刻已有（1e-9）不改档返回 null */
 export function addPhaseAt(w: World, T: number): Phase | null {
   const m = w.meta || (w.meta = {});
   const list = Array.isArray(m.phases) ? m.phases : (m.phases = []);

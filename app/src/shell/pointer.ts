@@ -8,7 +8,7 @@ import { nodeTitle, ALL_KINDS, CERTAINTY, EDGE_STYLE, EVENT_TYPES, NODE_STYLE, U
 import { paintStep } from "../core/territory.ts";
 import { climateAt, zoneIndex, zoneStep } from "../core/climzone.ts";
 import { BRUSH_NOTCHES, brushRadiusCells, brushDabStepDeg, interpolatePath } from "../core/brush.ts";
-import { activeAt, adjacentPhaseT, ownerAt, phasesOf } from "../core/time.ts";
+import { activeAt, adjacentPhaseT, ownerAt, phasesIn } from "../core/time.ts";
 import { calOf, fmtWhen } from "../core/calendar.ts";
 import { elevUnitM, elevSmooth, heightStepM, hovCover, upliftOn } from "../core/elev.ts";
 import { isGen2 } from "../core/gen2.ts";
@@ -27,7 +27,7 @@ import { worldSig, yearSig, selSig, hoverSig, layersSig, selNode, selEdge, selUn
   addTypeSig, paintFactionSig, paintLayerSig, paintTerrainSig, terrainAxisSig, terrainAxisOf, climPaintSig, decorKindSig, decorSizeSig,
   brushSizeSig, brushEraseSig, decorEraseSig, decorEraseRadiusPx, eraNewSig, heightStepMSig, upliftPeakMSig, upliftModeSig, basinFloorMSig,
   mutateWorld, mutateWorldLive, pushHistoryOnce, beginStroke, endStroke, cancelStep, undoWorld, redoWorld,
-  deleteNodeAt, deleteUnitAt, deleteEdgeIdx, deleteDecorAt, deleteSelOp,
+  deleteNodeAt, deleteUnitAt, deleteEdgeIdx, deleteDecorAt, deleteSelOp, rangeSig,
   type EditSub, type Sel }
   from "../app/state.ts";
 import { addNode, addEdge, addFreeEdge, addLabel, addOp, addDecor, addAsset, applyEra, opsOf, removeNode,
@@ -1063,7 +1063,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     if ((e.key === "PageUp" || e.key === "PageDown") && !e.ctrlKey && !e.metaKey && !e.altKey) {
       if (!isTacSig.peek()) return;
       e.preventDefault();
-      const t = adjacentPhaseT(phasesOf(worldSig.peek()?.meta), yearSig.peek(), e.key === "PageUp" ? -1 : 1);
+      const t = adjacentPhaseT(phasesIn(worldSig.peek()?.meta, rangeSig.peek()), yearSig.peek(), e.key === "PageUp" ? -1 : 1);
       if (t != null) { stopPlay(); yearSig.value = t; }
       return;
     }

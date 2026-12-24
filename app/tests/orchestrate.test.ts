@@ -4,12 +4,12 @@
    host 用真 createHost（builtFor 键逻辑是被测核心），渲染器/寻路客户端/DOM 挂点用 fake。 */
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { batch } from "@preact/signals";
+import { batch, effect } from "@preact/signals";
 import { createHost, type Host } from "../src/shell/host.ts";
 import { landWorld, wireOrchestration, wireRoute } from "../src/shell/orchestrate.ts";
 import { normalizeWorld } from "../src/core/world.ts";
 import { unitLegs } from "../src/core/units.ts";
-import { gridVerSig, hoverSig, landedRuleField, modeSig, mutateWorld, mutateWorldLive, routeBusySig, routePtsSig, routeResSig, ruleFieldSig,
+import { editVerSig, gridVerSig, hoverSig, landedRuleField, modeSig, mutateWorld, mutateWorldLive, routeBusySig, routePtsSig, routeResSig, routeStaleSig, ruleFieldSig,
   selSig, unitLegsSig, worldSig, yearSig } from "../src/app/state.ts";
 import type { RuleField } from "../src/core/elev.ts";
 import type { ComputedRoute } from "../src/core/route.ts";
@@ -239,6 +239,49 @@ describe("行军计算编排（wireRoute）", () => {
       await tick();
       assert.equal(routeResSig.peek(), fresh);
     } finally { unwire(); batch(() => { modeSig.value = mode0; routePtsSig.value = []; routeResSig.value = null; routeBusySig.value = false; }); }
+  });
+});
+
+describe("行军面板跟着年份与编辑重算（真 host、真编排）", () => {
+  it("拨年、改图各重算一次，发单时寻路上下文已是新的；连着拨只算最后那一年；重算期间旧结果留着、标着", async () => {
+    const { ctx } = mkCtx(), host = createHost(ctx), mode0 = modeSig.peek();
+    let at: { year: number; nodes: number } = { year: NaN, nodes: 0 };
+    const sent: typeof at[] = [], land: ((r: ComputedRoute | null) => void)[] = [];
+    const rc = ctx.routeClient as unknown as { setContext: (c: { yearNow: number; world: World }) => void; route: () => Promise<ComputedRoute | null> };
+    rc.setContext = c => { at = { year: c.yearNow, nodes: c.world.nodes.length }; };
+    rc.route = () => { sent.push(at); return new Promise(res => { land.push(res); }); };
+    const tick = (): Promise<void> => new Promise(r => setTimeout(r, 0));
+    const until = async (n: number): Promise<void> => { for (let t = 0; t < 200 && sent.length < n; t++) await new Promise(r => setTimeout(r, 5)); assert.equal(sent.length, n); };
+    const offO = wireOrchestration(ctx, host), offR = wireRoute(ctx);
+    const offE = effect(() => { editVerSig.value; const w = worldSig.peek(); if (w && ctx.grid) ctx.routeClient.setContext({ meta: w.meta, grid: ctx.grid, world: w, yearNow: yearSig.peek() } as never); });
+    const res = (dist: number) => ({ dist }) as unknown as ComputedRoute;
+    try {
+      openLikeLibrary(ctx, host, W({ nodes: [{ id: "a", type: "city", lon: 101, lat: 31, until: 9000 }] }), "r1", 3050);
+      batch(() => { modeSig.value = "route"; routePtsSig.value = [{ lon: 100.2, lat: 30.5 }, { lon: 100.8, lat: 30.5 }]; });
+      land[0](res(1)); await tick();
+      assert.deepEqual([routeResSig.peek()?.dist, routeStaleSig.peek()], [1, false]);
+      yearSig.value = 3060; yearSig.value = 3070;
+      assert.deepEqual([routeResSig.peek()?.dist, routeStaleSig.peek(), routeBusySig.peek()], [1, true, false]);
+      await until(2);
+      assert.equal(sent[1].year, 3070);
+      land[1](res(2)); await tick();
+      assert.deepEqual([routeResSig.peek()?.dist, routeStaleSig.peek()], [2, false]);
+      mutateWorld(w => { w.nodes.push({ id: "b", type: "city", lon: 102, lat: 31 }); });
+      await until(3);
+      assert.equal(sent[2].nodes, 2);
+      yearSig.value = 3080;                              // 在飞时又变了：这一单照落、仍标着，再补一单
+      await new Promise(r => setTimeout(r, 120));
+      land[2](res(3)); await tick();
+      assert.deepEqual([routeResSig.peek()?.dist, routeStaleSig.peek()], [3, true]);
+      await until(4);
+      assert.equal(sent[3].year, 3080);
+      land[3](res(4)); await tick();
+      assert.deepEqual([routeResSig.peek()?.dist, routeStaleSig.peek()], [4, false]);
+    } finally { offR(); offE(); offO(); batch(() => { modeSig.value = mode0; routePtsSig.value = []; routeResSig.value = null; routeBusySig.value = false; }); }
+  });
+  it("没开行军面板时拨年不发单", async () => {
+    const sent: number[] = [], ctx = { routeClient: { route: () => { sent.push(1); return Promise.resolve(null); } } } as unknown as ShellCtx, off = wireRoute(ctx);
+    try { yearSig.value = 3051; await new Promise(r => setTimeout(r, 120)); assert.equal(sent.length, 0); } finally { off(); }
   });
 });
 

@@ -1,6 +1,7 @@
 /* 图库 IO：IndexedDB/文件夹两来源的开图·入库·删除·快照回写、自动保存、
    启动流程（迁移→文件夹重连→深链/开始界面分流）、战术图生成与父子导航、
    图库动作桥（HomePanel/SettingsOverlay 组件经 libActionsSig 调用；库 IO 全在外壳）。 */
+import { effect } from "@preact/signals-core";
 import { createAutosave, type Autosave } from "../data/autosave.ts";
 import { createTabSync, tabMapKey } from "../data/tabsync.ts";
 import { openLibrary } from "../data/library.ts";
@@ -13,7 +14,7 @@ import { convertGeoJSON, GEO_CAPS, padBBox, scanGeoJSON, type GeoMapping, type G
 import { paintStep } from "../core/territory.ts";
 import { frameBoxPx, frameFitView, mapFrame } from "../core/frame.ts";
 import { FAC_PALETTE, outsideCount, pullIntoFrame } from "../app/editops.ts";
-import { phasesOf } from "../core/time.ts";
+import { phasesIn, phasesOf } from "../core/time.ts";
 import { validateWorld, formatIssues, spanIssue, worldCap, type Issue } from "../core/validate.ts";
 import { createTacticalWorld } from "../core/tactical.ts";
 import { demActions } from "./demimport.ts";
@@ -31,7 +32,7 @@ import { landWorld } from "./orchestrate.ts";
 import { calOf, fmtT, fmtWhen } from "../core/calendar.ts";
 import { worldSig, yearSig, selSig, layersSig, libViewSig, libActionsSig,
   playingSig, togglePlay, stopPlay, closeSettings, mutateWorld, replaceWorld, uiPrefsSig,
-  showToast, loadStageSig, saveConflictSig, readOnlySig, geoImportSig, settingsSig, type LibActions }
+  showToast, loadStageSig, saveConflictSig, readOnlySig, geoImportSig, ruleFieldSig, settingsSig, rangeSig, visFailSig, visPendSig, type LibActions }
   from "../app/state.ts";
 import type { ShellCtx, FolderHandle } from "./ctx.ts";
 import { exclusive } from "./singleflight.ts";
@@ -736,6 +737,13 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
       if ((scale !== 1 || whole) && ctx.repaint) ctx.repaint();
     }
   }
+  /** 拨了时刻之后等画面跟上：地形换上屏，再等视域算完（算不出、没有规则场也算等到头，由调用方看 visPendSig / visFailSig） */
+  async function caughtUp(): Promise<void> {
+    await host.settled();
+    let off = (): void => {};
+    await new Promise<void>(res => { off = effect(() => { if (!visPendSig.value || !ruleFieldSig.value) res(); }); });
+    off();
+  }
   function downloadBlob(name: string, b: Blob): void {
     const url = URL.createObjectURL(b);
     const a = document.createElement("a");
@@ -780,31 +788,41 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
       const b = await composeFrame(k);
       if (b) downloadBlob(`${ctx.meta.名称 || "舆图"}_${fmtWhen(calOf(ctx.meta.calendar), ctx.meta.mapKind === "tactical", yearSig.peek())}${scaleSuffix(k)}.png`, b);
     },
-    /* 「🎞 分帧出图」（2026-07 特化·相位批）：逐相位拨时间轴→信号同步冲刷（编排 effect 重建网格/腿账）→
-       ctx.repaint 同步重画→同任务合成下载一张;末了拨回原时刻。产物=每相位一个 PNG
-       （用户拍板;浏览器对连续多文件下载会请求一次授权）。 */
-    async exportFrames() {
-      const w = worldSig.peek();
-      if (!w || ctx.meta.mapKind !== "tactical") return;
-      const ph = phasesOf(w.meta);
-      if (!ph.length) { showToast("还没有相位——先在「览 → 相位」记几个时刻", { err: true }); return; }
-      closeSettings();
-      stopPlay();
-      const T0 = yearSig.peek();
-      const nm = ctx.meta.名称 || "舆图";
-      const cal = calOf(ctx.meta.calendar);
+    /* 「🎞 分帧出图」：逐相位拨时间轴，等画面跟上再合成，每个相位一张 PNG（浏览器对连续多文件下载会请求一次授权），末了拨回原时刻。
+       等的时候时间轴或图被人动了就停：接着出会和人抢时间轴，也不把时刻拨回去 */
+    exportFrames: exclusive(async (): Promise<void> => {
+      const meta = worldSig.peek()?.meta;
+      if (!meta || meta.mapKind !== "tactical") return;
+      const all = phasesOf(meta), ph = phasesIn(meta, rangeSig.peek()), n = ph.length;
+      if (!n) { showToast(all.length ? "相位都在时间轴的起止之外，没有可出的帧" : "还没有相位——先在时间轴的「相位」里记几个时刻", { err: true }); return; }
       const k = exportScaleNow();
       if (k == null) return;
-      for (let i = 0; i < ph.length; i++) {
-        yearSig.value = ph[i].t;
-        if (ctx.repaint) ctx.repaint();
-        const b = await composeFrame(k);
-        if (b) downloadBlob(`${nm}_帧${i + 1}_${safeName(ph[i].名称 || `相位${i + 1}`)}_${safeName(fmtT(cal, ph[i].t))}${scaleSuffix(k)}.png`, b);
+      stopPlay();
+      const nm = meta.名称 || "舆图", cal = calOf(meta.calendar), T0 = yearSig.peek();
+      const stale: number[] = [], bad: number[] = [];
+      let at = 0, t = T0;
+      const mine = (): boolean => worldSig.peek()?.meta === meta && yearSig.peek() === t;
+      try {
+        for (; at < n && mine(); at++) {
+          const p = ph[at], no = at + 1;
+          yearSig.value = t = p.t;
+          showToast(`分帧出图 ${no} / ${n}`);
+          await caughtUp();
+          if (!mine()) break;
+          if (visPendSig.peek() || visFailSig.peek()) stale.push(no);
+          const b = await composeFrame(k);
+          if (b) downloadBlob(`${nm}_帧${no}_${safeName(p.名称 || `相位${no}`)}_${safeName(fmtT(cal, p.t))}${scaleSuffix(k)}.png`, b);
+          else bad.push(no);
+        }
+      } finally {
+        if (mine()) { yearSig.value = T0; if (ctx.repaint) ctx.repaint(); }
       }
-      yearSig.value = T0;
-      if (ctx.repaint) ctx.repaint();
-      showToast(`已导出 ${ph.length} 帧`);
-    },
+      const which = (a: number[]): string => `第 ${a.join("、")} 帧`;
+      const notes = [at < n ? `时间轴或地图被动过，后面 ${n - at} 帧没出` : "", bad.length ? `${which(bad)}没合成出来` : "",
+        stale.length ? `${which(stale)}的视域圈没算出来，画的是之前那一份` : "", k < uiPrefsSig.peek().exportScale ? `超出本机画布上限，清晰度按 ×${Math.round(k * 10) / 10}` : "",
+        n < all.length ? `${all.length - n} 个相位在时间轴的起止之外，跳过了` : ""].filter(x => x);
+      showToast([`已导出 ${at - bad.length} 帧`, ...notes].join("；"), { err: at < n || bad.length > 0 || stale.length > 0 });
+    }, undefined),
     /* 设置弹层「↺ 重置为内置示例」：重置为内置示例大陆（单块那张） */
     async resetToSample() {
       if (!confirm("把当前地图的内容重置为内置示例数据？\n可用 Ctrl+Z 撤销；其他地图不受影响。")) return;

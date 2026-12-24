@@ -11,7 +11,7 @@ import type { Arm, Meta } from "../core/types.ts";
 /** 量测点的显示名：地点用名称，空地用经纬度（经度压过的战术图显示真实经度） */
 const ptName = (meta: Meta, p: RoutePoint): string =>
   p.node ? p.node.名称 || "" : `${shownLon(meta, p.lon)}°,${p.lat}°`;
-import { armSig, modeSig, routeBusySig, routePtsSig, routeResSig, setMode, setRailTool, editSubSig, worldSig } from "../app/state.ts";
+import { armSig, modeSig, routeBusySig, routePtsSig, routeResSig, routeStaleSig, setMode, setRailTool, editSubSig, worldSig } from "../app/state.ts";
 
 function Measure({ meta }: { meta: Meta }) {
   const pts = routePtsSig.value;
@@ -41,7 +41,7 @@ function Route({ meta }: { meta: Meta }) {
   const pts = routePtsSig.value;
   const arm = armSig.value;
   const res = routeResSig.value;
-  const busy = routeBusySig.value;
+  const busy = routeBusySig.value, stale = routeStaleSig.value;
   const [A, B] = pts;
   const straight = A && B ? distKm(meta, A.lon, A.lat, B.lon, B.lat) : null;
   return (
@@ -60,7 +60,7 @@ function Route({ meta }: { meta: Meta }) {
       {busy && <div class="hint">算路中…</div>}
       {!busy && res && res.fail && (
         <>
-          <div class="err"><b>该移动方式无可行路径。</b>水/山阻隔？换移动方式，或用「绘 → 形」涂通一条地形。</div>
+          <div class="err"><b>该移动方式无可行路径。</b>{stale && "（年份或图变了，重算中…）"}水/山阻隔？换移动方式，或用「绘 → 形」涂通一条地形。</div>
           <div style={{ display: "flex", gap: "5px" }}>
             {arm !== "land" && <button class="ghostbt tr" onClick={() => { armSig.value = "land"; }}>换 {ARM_NAME.land}</button>}
             <button class="ghostbt tr" onClick={() => { setRailTool("draw"); editSubSig.value = "terrain"; }}>去涂地形</button>
@@ -77,7 +77,7 @@ function Route({ meta }: { meta: Meta }) {
               <b>行程</b><span class="num">{fmtKm(d)} {res.arm === "air" ? "· 直飞" : straight > 0 ? `· 迂回 ×${(d / straight).toFixed(2)}` : ""}</span>
             </div>
             <div class="mtable">
-              <div class="mr hd"><span class="l">各速度档耗时</span><span class="v">A* · 当年道路</span></div>
+              <div class="mr hd"><span class="l">各速度档耗时</span><span class="v" title={stale ? "年份或图变了，这里还是之前的结果" : undefined}>{stale ? "重算中…" : "A* · 当年道路"}</span></div>
               {(SPEEDS[res.arm] || SPEEDS.land).map(s => (
                 <div key={s.名} class="mr"><span class="l">{s.名} {s.v} km/日</span><span class="v">{Math.ceil(d / s.v)} 日</span></div>
               ))}

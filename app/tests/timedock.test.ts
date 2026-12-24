@@ -1,10 +1,11 @@
-/* 时间坞纯逻辑：主轨聚簇/标签避让、战术「时」窗口、量子化、时轨刻度。
+/* 时间坞纯逻辑：主轨聚簇/标签避让、战术「时」窗口、时轨刻度、读数的文字。
    语义断言（组件 TimeDock.tsx 走截图目检；此处锁的是设计决议的可测部分：
-   「事件间距 <10px 聚簇」「当前日 ±1 窗口」「时档步进网格」）。 */
+   「事件间距 <10px 聚簇」「当前日 ±1 窗口」）。格子、范围与步进在 timeaxis.test。 */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { buildMarks, hourWindow, quantTime, subTicks } from "../src/ui/timedock.ts";
-import { evCurrentAt } from "../src/core/time.ts";
+import { buildMarks, dockRead, hourWindow, shortWhen, subTicks } from "../src/ui/timedock.ts";
+import { evCurrentAt, type TimeSlots } from "../src/core/time.ts";
+import { calOf, tacT, yearMonthT } from "../src/core/calendar.ts";
 import type { EvMark, TickMark, ClusterMark } from "../src/ui/timedock.ts";
 
 /* 生产传的就是它（TimeDock.tsx）——用真实判据而非测试替身，免得同槽口径在两边各漂一份 */
@@ -67,16 +68,29 @@ describe("hourWindow：当前日 ±1、钳在范围内", () => {
   });
 });
 
-describe("quantTime：步进网格+钳制", () => {
-  it("年粒度四舍五入", () => {
-    assert.equal(quantTime(3106.6, 1, 2980, 3180), 3107);
+describe("读数", () => {
+  const E = calOf({ kind: "earth" }), N = calOf({ months: 3, monthNames: ["霜月", "", "雪月"] });
+  const S = (tac: boolean, fine: boolean, cal = E): TimeSlots => ({ cal, tac, fine });
+  it("年档：下半年仍读这一年，小字报出停在几月", () => {
+    assert.deepEqual(dockRead(S(false, false), 3107, false), { main: "公元3107", sub: "纪年 · 步进 1 年" });
+    assert.deepEqual(dockRead(S(false, false), yearMonthT(E, 3107, 10), false), { main: "公元3107", sub: "停在 10月 · 步进 1 年" });
+    assert.deepEqual(dockRead(S(false, false), yearMonthT(E, -259, 10), false).main, "公元前260");
   });
-  it("「时」网格（1/24 日，缺省时制）", () => {
-    assert.equal(quantTime(4.03, 1 / 24, 1, 9), Math.round(4.03 * 24) / 24);
+  it("月档：大字月、小字年；配了月名用月名", () => {
+    assert.deepEqual(dockRead(S(false, true), yearMonthT(E, -259, 10), false), { main: "10月", sub: "公元前260" });
+    assert.deepEqual(dockRead(S(false, true, N), yearMonthT(N, 88, 3), false), { main: "雪月", sub: "SE 88" });
   });
-  it("出界钳制", () => {
-    assert.equal(quantTime(9999, 1, 2980, 3180), 3180);
-    assert.equal(quantTime(0, 1 / 24, 1, 9), 1);
+  it("战术图：大字月日、小字年；停在一日之中、时档、播放时报钟点", () => {
+    const D = tacT(E, 1815, 6, 18);
+    assert.deepEqual(dockRead(S(true, false), D, false), { main: "6月18日", sub: "公元1815" });
+    assert.deepEqual(dockRead(S(true, false), D + 14.5 / 24, false), { main: "6月18日", sub: "公元1815 · 14:30" });
+    assert.equal(dockRead(S(true, true), D, false).sub, "公元1815 · 00:00");
+    assert.equal(dockRead(S(true, false), D, true).sub, "公元1815 · 00:00");
+    assert.equal(dockRead(S(true, false), D + 0.99999999, false).main, "6月19日", "差最后几位没到零点的算到了");
+  });
+  it("短时刻：几月几日，带钟点才写钟点", () => {
+    const D = tacT(E, 1815, 6, 18);
+    assert.deepEqual([shortWhen(E, D), shortWhen(E, D + 14.5 / 24)], ["6月18日", "6月18日 14:30"]);
   });
 });
 

@@ -11,7 +11,7 @@ import { activeAt, ownerAt } from "../core/time.ts";
 import { REFRACT_OPTICAL, REFRACT_RADAR, TARGET_M, noMasks, type ViewField, type VisMask } from "../core/viewshed.ts";
 import { VANTAGE_GAIN_M, VANTAGE_M } from "../core/constants.ts";
 import { layerOn } from "../render/overlay.ts";
-import { worldSig, yearSig, editVerSig, layersSig, isTacSig, ruleFieldSig, visMaskSig, detectSig, visFailSig, showToast } from "../app/state.ts";
+import { worldSig, yearSig, editVerSig, layersSig, isTacSig, ruleFieldSig, visMaskSig, detectSig, visFailSig, visPendSig, showToast } from "../app/state.ts";
 import { errText } from "../core/util.ts";
 import { pace } from "./pace.ts";
 import { singleFlight } from "./singleflight.ts";
@@ -100,6 +100,7 @@ export function viewFieldOf(meta: Meta, f: RuleField, grid: Grid, wsurf: Float32
 
 export function wireViewshed(ctx: ShellCtx): () => void {
   let seq = 0, lineage: Meta | undefined;
+  let changes = 0;   // 要重算的变化来过几次：落地的那一单若是最后一次之后发的，视域就跟上了
   /* 掩膜按单复用：视线判定对（规则场, 观察者参数）是纯函数，两者都没变的圈沿用上一份掩膜对象（屏幕栅格缓存随之命中），
      只发变了的圈——否则拖一个部队或改一处无关对象，所有圈都要重算、重建栅格。换规则场或换图即清空。 */
   let memo: { f: RuleField; masks: Map<string, VisMask | null> } | null = null;
@@ -109,7 +110,7 @@ export function wireViewshed(ctx: ShellCtx): () => void {
     visFailSig.value = true;
   };
   const flight = singleFlight((meta: Meta, f: RuleField, grid: Grid, wsurf: Float32Array, obs: VisReq[], sights: SightReq[]) => {
-    const my = ++seq;
+    const my = ++seq, at = changes;
     ctx.routeClient.setViewField(viewFieldOf(meta, f, grid, wsurf));   // 每单都推：槽与标高点共用，自己记「推过了」会按对方留下的场算；同一份场客户端不重发
     if (!memo || memo.f !== f) memo = { f, masks: new Map() };
     const have = memo.masks, keys = obs.map(o => JSON.stringify(o)), need: VisReq[] = [], needKeys: string[] = [];
@@ -141,7 +142,8 @@ export function wireViewshed(ctx: ShellCtx): () => void {
         for (const r of sres) if (r.hit) (d.get(r.tgt) || d.set(r.tgt, []).get(r.tgt)!).push(r);
         if (d.size || detectSig.peek().size) detectSig.value = d;   // 空换空不广播：否则每轮视域都白重画一帧
       }
-    }, e => { console.warn("视域计算失败（保持上一份）：", e); if (seq === my) failed(errText(e)); });   // 拒绝也要落定——闸自会放闸并补发
+    }, e => { console.warn("视域计算失败（保持上一份）：", e); if (seq === my) failed(errText(e)); })   // 拒绝也要落定——闸自会放闸并补发
+      .then(() => { if (at === changes) visPendSig.value = false; });
   }, () => fire());
   function fire(): void {
     const w = worldSig.peek(), f = ruleFieldSig.peek(), meta = w ? w.meta || {} : null;
@@ -159,12 +161,14 @@ export function wireViewshed(ctx: ShellCtx): () => void {
     const want = !!w && tac && visObservers(w, T, L, w.meta || {}).length > 0;
     if (!want) {
       due.cancel(); seq++; flight.clearDirty();   // 令牌作废＝换图/清圈后到货的旧结果不落 sig，也不为它补发
+      visPendSig.value = false;
       const cur = visMaskSig.peek();
       if (cur.unit.size || cur.node.size) visMaskSig.value = noMasks();
       if (detectSig.peek().size) detectSig.value = new Map();
       if (visFailSig.peek()) visFailSig.value = false;
       return;
     }
+    changes++; visPendSig.value = true;
     if (!f) { due.cancel(); return; }                       // 规则场演算中：沿用上一份，落定换引用后再跑
     due.poke();
   });

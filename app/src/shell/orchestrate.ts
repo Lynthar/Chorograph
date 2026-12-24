@@ -7,12 +7,16 @@
    「开图批末恰好重建一次」（builtFor 键 + batch 冲刷共同保证）。 */
 import { batch, effect } from "@preact/signals-core";
 import { worldSig, yearSig, selSig, hoverSig, editVerSig, gridVerSig, isTacSig, unitLegsSig, setWorldState,
-  modeSig, armSig, routePtsSig, routeResSig, routeBusySig, cellsVerSig } from "../app/state.ts";
+  modeSig, armSig, routePtsSig, routeResSig, routeBusySig, routeStaleSig, cellsVerSig } from "../app/state.ts";
 import { pace } from "./pace.ts";
 import { singleFlight } from "./singleflight.ts";
+import type { ComputedRoute } from "../core/route.ts";
 import type { Unit, World } from "../core/types.ts";
 import type { ShellCtx } from "./ctx.ts";
 import type { Host } from "./host.ts";
+
+/** 寻路类的重算（腿账、行军面板）多久归并一次。播放时放稀：随年变的只有带时段的道路、地点与地形，又与视域同一个 Worker */
+const ROUTE_MS = 80, ROUTE_PLAY_MS = 1000;
 
 /** 开图落地（library.setWorld 与 orchestrate.test.ts 共用——测试若只镜像抄序，library 端丢 batch 测不出）：
     meta/mapId 就位、builtFor 置空＝强制按新档重建（同 id 重开时键可能相同而内容已变），单批落信号——
@@ -25,7 +29,7 @@ export function landWorld(ctx: ShellCtx, w: World, id: string | null, year: numb
   batch(() => {
     selSig.value = null; hoverSig.value = null;
     if (year != null) yearSig.value = year;
-    setWorldState(w);   // worldSig 赋值 + 年份按世界范围钳制
+    setWorldState(w, id);   // worldSig 赋值 + 年份按世界范围钳制
   });
 }
 
@@ -34,13 +38,12 @@ export function wireOrchestration(ctx: ShellCtx, host: Pick<Host, "rebuildIfNeed
   /* 腿账下 Worker（2026-08 审查批）：unitLegs 原先在这个 effect 里**同步**跑 A*——尺度定形放开
      140km 战场（196 万格）后，选中多腿部队＝主线程冻数秒，且 editVer 依赖使**拖航点每个 move
      都重算全部腿**＝拖不动（routeClient.legs 的 Worker 通道当时已建成、无人调用）。
-     并发形制：LEGS_MS 防抖归并连发（拖拽 move 间隔 8~33ms）＋单飞行闸（shell/singleflight，与侵蚀 / 视域
+     并发形制：ROUTE_MS 防抖归并连发（拖拽 move 间隔 8~33ms）＋单飞行闸（shell/singleflight，与侵蚀 / 视域
      同一份）＋seq 令牌丢过期/丢换选后到货的结果。网格与官道格的新鲜性由信道次序担保：rebuild 与
      编辑后（boot 的 editVer effect）的 setContext 惰性推送恰在下一个 legs 请求前冲刷。
-     ⚠ 无部队时**同步清空**（选中态一变立即撤旧账,不等防抖）；⚠ 已知代价：分帧出图是同步流程,
-     出图帧里选中部队的超速⚠标记用的是最近一次算好的腿账（原先逐帧同步重算）。 */
+     ⚠ 无部队时**同步清空**（选中态一变立即撤旧账,不等防抖）；⚠ 已知代价：分帧出图不等腿账,
+     出图帧里选中部队的超速⚠标记用的是最近一次算好的那份。 */
   let legsSeq = 0;
-  const LEGS_MS = 80, LEGS_PLAY_MS = 1000;   // 播放时少算几次：账随年只经带时段的道路与地形变，又与视域同一个 Worker
   const legsFlight = singleFlight((u: Unit) => {
     const my = ++legsSeq, uid = u.id;
     return ctx.routeClient.legs(u).then(legs => {
@@ -54,7 +57,7 @@ export function wireOrchestration(ctx: ShellCtx, host: Pick<Host, "rebuildIfNeed
     const u = (w && ctx.grid && isTacSig.peek() && sel && sel.kind === "unit") ? (w.units || []).find(x => x.id === sel.id) : null;
     if (u) legsFlight.fire(u);                          // 效应体已同步清过 sig；这里只管「还有没有活」
   }
-  const due = pace(() => fireLegs(), LEGS_MS, LEGS_PLAY_MS);
+  const due = pace(() => fireLegs(), ROUTE_MS, ROUTE_PLAY_MS);
   const dispose = effect(() => {
     const w = worldSig.value;
     if (w) ctx.meta = w.meta || {};
@@ -79,25 +82,35 @@ export function wireOrchestration(ctx: ShellCtx, host: Pick<Host, "rebuildIfNeed
   return () => { due.cancel(); legsSeq++; dispose(); };
 }
 
-/** 行军计算：模式 / 两点 / 移动方式 / 类型网格换代 → routeClient.route，过期票丢弃；返回解除函数。
-    清空那一支也要作废票号：在飞的单否则会在清点、撤销、换图之后把旧路线写回 */
+/** 行军计算：换点、换移动方式当场发单；拨年、改图、类型网格换代归并后重算——计时器落地时寻路上下文已经换成新的，直接在 effect 里发会按旧道路算。
+    重算期间旧结果留在面板上标着（routeStaleSig）。返回解除函数 */
 export function wireRoute(ctx: ShellCtx): () => void {
-  let ticket = 0;
-  return effect(() => {
-    const mode = modeSig.value, pts = routePtsSig.value, arm = armSig.value;
-    cellsVerSig.value;   // 类型网格换代（换年、改地貌、v2 地类随中尺度落地重判）：按刚发出的上下文重算
-    if (mode !== "route" || pts.length !== 2) { ticket++; routeResSig.value = null; routeBusySig.value = false; return; }
-    routeBusySig.value = true;
-    const my = ++ticket;
-    ctx.routeClient.route(pts[0], pts[1], arm).then(res => {
+  let ticket = 0, changes = 0;   // ticket：换了点、换了移动方式、清空就加一，在飞的单对不上即丢，否则旧路线会写回；changes：世界变过几次
+  const live = (): boolean => modeSig.peek() === "route" && routePtsSig.peek().length === 2;
+  const again = (): void => { if (live()) flight.fire(); };
+  const flight = singleFlight(() => {
+    const my = ticket, at = changes, pts = routePtsSig.peek();
+    const land = (res: ComputedRoute | null): void => {
       if (my !== ticket) return;
-      routeResSig.value = res;
-      routeBusySig.value = false;
-    }, e => {   // 拒绝也要放闸——busy 卡 true＝面板永远「计算中…」
-      if (my !== ticket) return;
-      routeResSig.value = null;
-      routeBusySig.value = false;
-      console.warn("行军计算失败：", e);
+      batch(() => { routeResSig.value = res; routeBusySig.value = false; routeStaleSig.value = at !== changes; });
+    };
+    return ctx.routeClient.route(pts[0], pts[1], armSig.peek()).then(land, e => {   // 拒绝也要放闸——busy 卡 true＝面板永远「计算中…」
+      if (my === ticket) console.warn("行军计算失败：", e);
+      land(null);
     });
+  }, again);
+  const due = pace(again, ROUTE_MS, ROUTE_PLAY_MS);
+  const offAsk = effect(() => {
+    const ok = modeSig.value === "route" && routePtsSig.value.length === 2;
+    armSig.value;
+    ticket++;
+    batch(() => { routeBusySig.value = ok; routeStaleSig.value = false; if (!ok) routeResSig.value = null; });
+    if (ok) flight.fire(); else { due.cancel(); flight.clearDirty(); }
   });
+  const offWorld = effect(() => {
+    yearSig.value; editVerSig.value; cellsVerSig.value;
+    changes++;
+    if (live()) { if (routeResSig.peek()) routeStaleSig.value = true; due.poke(); }
+  });
+  return () => { offAsk(); offWorld(); due.cancel(); ticket++; };
 }

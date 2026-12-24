@@ -7,12 +7,12 @@
    通知订阅者，editVer++ 驱动外壳自动保存与寻路上下文重发；grid 标记驱动网格重建）。 */
 import { batch, computed, effect, signal } from "@preact/signals";
 import { EDGE_STYLE, LAYERS, OP_KIND, PRESETS } from "../core/constants.ts";
-import { calOf, fmtWhenForm, monthsOf, parseWhenForm, ymdOverflow, type CalendarSpec } from "../core/calendar.ts";
-import { playLand, playPlan, playTick, yearRangeOf, type PlayPlan } from "../core/time.ts";
+import { calOf, fmtT, fmtWhenForm, fmtWhenRange, parseWhenForm, ymdOverflow, type CalendarSpec } from "../core/calendar.ts";
+import { dragTo, fineTimesOf, phasesOf, playLand, playPlan, playTick, startsFine, stepTo, yearRangeOf, type PlayPlan, type TimeSlots } from "../core/time.ts";
 import { normalizeWorld, type SampleKind } from "../core/world.ts";
 import { objectIssues, type ObjKind } from "../core/validate.ts";
 import { createHistory, terrKey } from "./history.ts";
-import { opsOf, removeDecor, removeEdgeAt, removeFaction, removeNode, removeOp, removeUnit } from "./editops.ts";
+import { addPhaseAt, opsOf, removeDecor, removeEdgeAt, removeFaction, removeNode, removeOp, removePhaseAt, removeUnit, renamePhase } from "./editops.ts";
 import { loadTemplates, type CalTemplate } from "../data/calstore.ts";
 import type { Climate } from "../core/types.ts";
 import type { GeoMapping, GeoNewMap, GeoScan } from "../core/geojson.ts";
@@ -95,6 +95,8 @@ export const visMaskSig = signal<VisMasks>(noMasks());
 export const detectSig = signal<Map<string, SightRes[]>>(new Map());
 /** 最近一轮视域计算失败（shell/viewshed 独写）：卡片据此把读数标成「未算出 / 沿用上次结果」，换图与撤销重做时清零 */
 export const visFailSig = signal(false);
+/** 视域还没跟上现在的时刻与世界（shell/viewshed 独写）：算完或算不出都回 false。分帧出图等它落定再合成 */
+export const visPendSig = signal(false);
 
 /** 战术图请求桥（组件→外壳）：InfoPanel 战役卡按钮设值，外壳 effect 消费做库链接/生成/导航
    （生成/打开涉及 IndexedDB/文件夹 IO，只能在外壳做；组件不碰库）。 */
@@ -133,7 +135,7 @@ export interface LibActions {
   createWorld(w: World): void;                          // 设置弹层「创建此地图」→ 入库并打开
   replaceCurrent(json: unknown, srcName: string): void; // 设置弹层「导入 JSON」→ 替换当前图内容（可撤销）
   exportPng(): void;                                    // 设置弹层「出图 PNG」
-  exportFrames(): void;                                 // 设置弹层「分帧出图」：逐相位各一张 PNG（战术图）
+  exportFrames(): void;                                 // 时间轴「相位」浮层的「分帧出图」：逐相位各一张 PNG（战术图）
   resetToSample(): void;                                // 设置弹层「重置为内置示例」
   copyShareLink(): void;                                // 设置弹层「复制只读链接」：整张图压进 hash
   exportShareHtml(): void;                              // 设置弹层「导出只读网页」：应用产物 + 内嵌数据
@@ -229,25 +231,55 @@ export const rangeSig = computed(() => {
   return { min: r.min, max: r.max };
 });
 
-/* —— 时间步进粒度的**细档开关**（两种图共用一个信号，各自的粗/细两档）：
-   战术图＝日（粗，旧语义）｜时 1/时数 日（细，时数由历法给，缺省 24）；战略图＝年（粗）｜月 1/月数 年（细，2026-07-31）。
-   小数时刻 core 原生支持（unitPos 连续插值、activeAt 连续比较），此处只是 UI 步长。 */
+/** 时间轴的细档开着没有（两种图共用）：战略图＝年｜月，战术图＝日｜时。开图时 setWorldState 按内容定 */
 export const subDaySig = signal(false);
-export function timeStep(): number {
-  if (!subDaySig.peek()) return 1;
-  const cal = calOf((worldSig.peek()?.meta || {}).calendar);
-  return 1 / (isTacSig.peek() ? cal.hpd : monthsOf(cal));
-}
-/** 切回粗档（日/年）时把当前时刻落回整数（避免 +1 步在小数位上漂移） */
-export function toggleSubDay(): void {
+/** 时间轴现在的格子：时间轴改时刻一律拿它过 core/time 的 stepTo / dragTo */
+export const slotsSig = computed<TimeSlots>(() => ({ cal: calOf((worldSig.value?.meta || {}).calendar), tac: isTacSig.value, fine: subDaySig.value }));
+/** 图里落在粗格之间的时刻（粗档下「本年另有按月的动向」看它） */
+export const fineTimesSig = computed(() => worldSig.value ? fineTimesOf(worldSig.value) : []);
+/** 手动切过档的图（图 id → 细档开着没有），本次会话里再开照旧；grainId＝开着的那张 */
+const grainPicks = new Map<string, boolean>();
+let grainId: string | null = null;
+/** 切粗细两档；切回粗档时时刻落到所在的那一年 / 那一日 */
+export function setGrain(fine: boolean): void {
+  if (grainId != null) grainPicks.set(grainId, fine);
+  if (fine === subDaySig.peek()) return;
   batch(() => {
-    subDaySig.value = !subDaySig.peek();
-    if (!subDaySig.peek()) yearSig.value = Math.floor(yearSig.peek());
+    subDaySig.value = fine;
+    if (!fine) stepTime(0);
   });
+}
+/** 从所在的那一格走 n 格 */
+export function stepTime(n: number): void { yearSig.value = stepTo(slotsSig.peek(), yearSig.peek(), n, rangeSig.peek()); }
+/** 改时间轴的起止（写法同表单里的时刻）；null＝撤掉，回到缺省。没写就返回 false，原因当场报 */
+export function setSpan(raw: { from: string; to: string } | null): boolean {
+  const { cal, tac } = slotsSig.peek();
+  let span: [number, number] | null = null;
+  if (raw) {
+    const [a, b] = [raw.from, raw.to].map(s => {
+      const t = parseWhenInput(cal, tac, s, "");
+      return t == null || tac ? t : dragTo({ cal, tac, fine: true }, t, { min: -Infinity, max: Infinity });   // 战略图键入的小数年落到月上
+    });
+    if (a == null || b == null || a >= b) {
+      showToast("时间轴的起止没有改" + (!raw.from.trim() || !raw.to.trim() ? "：两格都要填" : a != null && b != null ? "：止要晚于起" : ""), { err: true });
+      return false;
+    }
+    span = [a, b];
+  } else if (!worldSig.peek()?.meta.span) return false;
+  const done = batch(() => {
+    if (!mutateWorld(w => { if (span) w.meta.span = span; else delete w.meta.span; })) return false;
+    yearSig.value = yearRangeOf(worldSig.peek()!, yearSig.peek()).year;
+    return true;
+  });
+  if (!done) return false;
+  const { min, max } = rangeSig.peek(), real = fmtWhenRange(cal, tac, min, max);
+  showToast(!span ? `时间轴的起止改回缺省：${real}`
+    : min < span[0] || max > span[1] ? `时间轴的起止已改；图里有内容落在外面，撑开到 ${real}` : `时间轴的起止改为 ${real}`, { undo: true });
+  return true;
 }
 
 /* —— 时间轴播放（到头自停；再按＝暂停）——
-   战略图：300 ms 一步＝当前粒度（年 / 月）。
+   战略图：300 ms 走一格（年 / 月）。
    战术图：逐帧连续推时刻，按相位走（core/time.playPlan）；日 / 时只管手动步进与刻度。 —— */
 export const playingSig = signal(false);
 let playTimer: ReturnType<typeof setInterval> | null = null;
@@ -261,7 +293,7 @@ export function stopPlay(): void {
   if (playRun) {
     const { frame, plan, t } = playRun;
     cancelAnimationFrame(frame); playRun = null;
-    if (yearSig.peek() === t) yearSig.value = playLand(plan, calOf((worldSig.peek()?.meta || {}).calendar), t);
+    if (yearSig.peek() === t) yearSig.value = playLand(plan, slotsSig.peek().cal, t);
   }
   batch(() => { playingSig.value = false; playClockSig.value = null; });
 }
@@ -275,8 +307,8 @@ export function togglePlay(): void {
     playingSig.value = true;
   });
   playTimer = setInterval(() => {
-    if (yearSig.peek() >= rangeSig.peek().max) { togglePlay(); return; }
-    yearSig.value = yearSig.peek() + timeStep();
+    stepTime(1);
+    if (yearSig.peek() >= rangeSig.peek().max) stopPlay();
   }, 300);
 }
 /** 播放推进的最短间隔：约 60 帧一秒。高刷屏逐帧推＝整张叠加层一秒重画两百多遍，垃圾回收成段地卡 */
@@ -296,6 +328,21 @@ function playTactical(w: World): void {
     if (n.done) stopPlay(); else run.frame = requestAnimationFrame(step);
   };
   run.frame = requestAnimationFrame(step);
+}
+
+/* —— 相位的三个动作（时间轴的「相位」浮层）：回执只在真写了之后发，只读态由写入闸来说 —— */
+/** 把当刻记为一个相位 */
+export function addPhaseHere(): void {
+  stopPlay();   // 播放中新增：先停在整分上再记
+  const t = yearSig.peek();
+  if (phasesOf(worldSig.peek()?.meta).some(p => Math.abs(p.t - t) < 1e-9)) { showToast("该时刻已有相位", { err: true }); return; }
+  if (mutateWorld(w => { addPhaseAt(w, t); })) showToast(`已新增相位 ${fmtT(slotsSig.peek().cal, t)}`, { undo: true });
+}
+export function namePhase(t: number, name: string): void {
+  if (mutateWorld(w => { renamePhase(w, t, name); })) showToast("已保存相位名", { undo: true });
+}
+export function dropPhase(t: number): void {
+  if (mutateWorld(w => { removePhaseAt(w, t); })) showToast("已删除相位", { undo: true });
 }
 
 /* —— 撤销/重做 + 变更版本 —— */
@@ -333,10 +380,11 @@ function roBlocked(): boolean {
 }
 
 /** 一切编辑的总入口：快照 → 原地改 → 浅拷贝换引用广播。opts.grid=改了地形（须重建网格）；"ifChanged"＝按改前改后的 terrKey 判（同撤销重做：地形没变不重建）。
-    fn 抛异常＝整步作废：不留撤销步，异常照抛给调用方；fn 已改了一半的，按快照回滚（未改则不广播）。 */
-export function mutateWorld(fn: (w: World) => void, opts: { grid?: boolean | "ifChanged" } = {}): void {
+    fn 抛异常＝整步作废：不留撤销步，异常照抛给调用方；fn 已改了一半的，按快照回滚（未改则不广播）。
+    返回 false＝没写（没开图或只读，只读已经报过）：「已保存」一类的回执只在返回 true 时发 */
+export function mutateWorld(fn: (w: World) => void, opts: { grid?: boolean | "ifChanged" } = {}): boolean {
   const w = worldSig.peek();
-  if (!w || roBlocked()) return;
+  if (!w || roBlocked()) return false;
   if (playRun) stopPlay();   // 逐帧播放中改图：先停在整分上，fn 里现取的时刻才是看得见的那一刻
   const snap = hist.push(w);
   const tk0 = opts.grid === "ifChanged" ? terrKey(w) : "";
@@ -354,6 +402,7 @@ export function mutateWorld(fn: (w: World) => void, opts: { grid?: boolean | "if
     syncHistFlags();
     editVerSig.value++;
   });
+  return true;
 }
 
 /* —— 单对象删除：即时删 + 可撤销 toast（低摩擦，替代逐次 confirm）。
@@ -532,8 +581,8 @@ export function redoWorld(): void {
   if (s) applyRestored(cur, s);
 }
 
-/** 换世界：赋值 + 年份按新世界范围钳制 + 清撤销栈/选中/分析态（对应旧 enterWorld） */
-export function setWorldState(w: World): void {
+/** 换世界：赋值 + 年份按新世界范围钳制 + 时间轴定粗细档 + 清撤销栈/选中/分析态（对应旧 enterWorld）。id＝图库里的图号，手动切过的档按它记 */
+export function setWorldState(w: World, id: string | null = null): void {
   batch(() => {
     dropWorldRefs();
     hist.clear();
@@ -542,7 +591,10 @@ export function setWorldState(w: World): void {
     spotTableSig.value = null;
     ruleFieldSig.value = null; ruleLanded = null;   // 新图的规则场还没落定：上一张图的场不留给新图的规则消费者
     worldSig.value = w;
-    yearSig.value = yearRangeOf(w, yearSig.peek()).year;
+    const r = yearRangeOf(w, yearSig.peek());
+    yearSig.value = r.year;
+    grainId = id;
+    subDaySig.value = (id != null ? grainPicks.get(id) : undefined) ?? startsFine(fineTimesOf(w), r);
   });
 }
 
@@ -691,11 +743,11 @@ function noteWhen(text: string, err: boolean): void {
    ② 非空却解析不出：各 apply*Form 的空删语义会把**原有的时段直接删掉**（`else delete n.since`），
       一个手误就静音抹掉已填的年代。这里同样只报不改——空删语义本身是有意的。
    ⚠ 只用在「提交」处（保存钮/onChange），别挂到逐键 onInput 上——那会边打字边弹。 */
-export function parseWhenInput(cal: CalendarSpec, tac: boolean, raw: unknown): number | null {
+export function parseWhenInput(cal: CalendarSpec, tac: boolean, raw: unknown, lost = "　该项已清空" /* 认不出时这一格会怎样 */): number | null {
   const str = String(raw == null ? "" : raw).trim();
   const v = parseWhenForm(cal, tac, str);
   if (!str) return v;                                   // 主动清空＝合法操作，不打扰
-  if (v == null) { noteWhen(`日期无法识别：${str}　该项已清空`, true); return v; }
+  if (v == null) { noteWhen(`日期无法识别：${str}${lost}`, true); return v; }
   if (tac) { const norm = ymdOverflow(cal, str); if (norm) noteWhen(`日期越界，已归一为 ${norm}`, false); }
   return v;
 }
@@ -759,6 +811,8 @@ export const decorEraseRadiusPx = (): number => 6 + 5 * decorEraseSig.value;
 export const routePtsSig = signal<RoutePoint[]>([]);
 export const routeResSig = signal<ComputedRoute | null>(null);
 export const routeBusySig = signal(false);
+/** 面板上的路线是拨年或改图之前算的，新的还没到（shell/orchestrate.wireRoute 独写） */
+export const routeStaleSig = signal(false);
 /* —— 作战线（战役事件点 ops[] 与战术图上独立的 world.ops；evId＝null 指后者）：绘制态 + 选中态 —— */
 export const opDrawSig = signal<{ evId: string | null; kind: Op["kind"] } | null>(null);   // 画线态：地图上按住拖一笔成线
 export const opSelSig = signal<{ evId: string | null; i: number } | null>(null);           // 选中的作战线（悬浮框编辑）

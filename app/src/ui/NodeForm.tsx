@@ -8,7 +8,8 @@ import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Ref } from "preact";
 import { ARC_DEG, EVENT_TMPL, EVENT_TYPES, NODE_CATS, NODE_CAT_ORDER, NODE_STYLE, NODE_TMPL, NODE_TYPES, RADAR_M, RADAR_TGT_M, nodeCatOf, noteMarkChoices } from "../core/constants.ts";
 import { TAC_DIA_KM, TAC_DIA_TIP } from "../core/tactical.ts";
-import { calOf, eraPh, eraTy, fmtWhenForm, fmtWhenRange } from "../core/calendar.ts";
+import { calOf, eraPh, eraTy, fmtWhenForm, untilPh } from "../core/calendar.ts";
+import { SPAN_NOTE, fmtPeriod } from "../core/time.ts";
 import { isModern, nodeEyeM } from "../core/units.ts";
 import { deleteNodeAt, editObject, inspEditSig, isTacSig, modeSig, mutateWorld, noteFormWarn, opDrawSig, parseWhenInput, selectOp, selSig, setMode, showToast, startOpDraw, tacReqSig, warnNumInput, worldSig, yearSig } from "../app/state.ts";
 import { inFrame, mapFrame } from "../core/frame.ts";
@@ -31,7 +32,7 @@ function OpList({ n }: { n: WorldNode }) {
       <div class="sub" style={{ marginTop: "4px" }}>作战线（画完自动选中；编辑在地图上的<b>悬浮框</b>——点地图上的线或下面列表可再选）</div>
       {(n.ops || []).map((op, i) => {
         const of = op.side ? world.factions.find(f => f.id === op.side) : null;
-        const span = (op.since != null || op.until != null) ? ` · ${fmtWhenRange(cal, tac, op.since, op.until)}` : "";
+        const span = (op.since != null || op.until != null) ? ` · ${fmtPeriod(cal, tac, op)}` : "";
         return (
           <div key={i} class="kv">
             <button type="button" class="link" onClick={() => selectOp(n.id, i)}>{op.kind === "defense" ? "🛡" : "⚔"} {op.troop || op.label || `作战线 ${i + 1}`}</button>
@@ -64,7 +65,7 @@ function OwnersEditor({ n }: { n: WorldNode }) {
   const tv = (raw: string) => { const v = parseWhenInput(cal, tac, raw); return v == null ? "" : String(v); };
   return (
     <>
-      <div class="sub" style={{ marginTop: "4px" }}>归属沿革（分时段归属，覆盖上方固定归属；留空起/止=远古/至今）</div>
+      <div class="sub" style={{ marginTop: "4px" }}>归属沿革（分时段归属，覆盖上方固定归属；{SPAN_NOTE}）</div>
       {owners.map((o, i) => (
         <div key={n.id + ":o" + i}>
           <select class="fld" value={o.faction || ""} aria-label={`归属沿革 ${i + 1} · 派系`} onChange={e => mut(x => updateOwner(x, i, { faction: (e.currentTarget as HTMLSelectElement).value }))}>
@@ -75,7 +76,7 @@ function OwnersEditor({ n }: { n: WorldNode }) {
             <input class="fld" type={eraTy(cal, tac)} style={{ width: "40%" }} placeholder={`起(${eraPh(cal, tac)})`} aria-label={`归属沿革 ${i + 1} · 起`}
               defaultValue={o.since != null ? fmtWhenForm(cal, tac, o.since) : ""} key={n.id + ":os" + i + ":" + (o.since ?? "")}
               onChange={e => mut(x => updateOwner(x, i, { since: tv((e.currentTarget as HTMLInputElement).value) }))} />
-            <input class="fld" type={eraTy(cal, tac)} style={{ width: "40%" }} placeholder={`止(${eraPh(cal, tac)})`} aria-label={`归属沿革 ${i + 1} · 止`}
+            <input class="fld" type={eraTy(cal, tac)} style={{ width: "40%" }} placeholder={untilPh(cal, tac)} aria-label={`归属沿革 ${i + 1} · 止`}
               defaultValue={o.until != null ? fmtWhenForm(cal, tac, o.until) : ""} key={n.id + ":ou" + i + ":" + (o.until ?? "")}
               onChange={e => mut(x => updateOwner(x, i, { until: tv((e.currentTarget as HTMLInputElement).value) }))} />
             <button type="button" class="link" style={{ color: "var(--q-zhu)", alignSelf: "center" }} title="删除此段" onClick={() => mut(x => removeOwner(x, i))}>✕</button>
@@ -316,12 +317,12 @@ export function NodeForm({ n }: { n: WorldNode }) {
         <input class="fld" id="ef_r" type="number" min={0} step={1} defaultValue={n.radiusKm ? String(n.radiusKm) : ""} placeholder="如 120" /></div>}
       {!isLabel && <CertaintyChips id="ef_cert" value={typeof n.certainty === "string" ? n.certainty : ""} />}
       {!isEv && (
-        <div class="frow"><label>存在 · 起 / 止（留空＝远古 / 至今）</label>
+        <div class="frow"><label>存在 · 起 / 止（{SPAN_NOTE}）</label>
           <div class="fx2">
             <input class="fld" id="ef_since" type={eraTy(cal, tac)} key={n.id + ":s" + (tac ? "t" : "n")}
               placeholder={`起(${eraPh(cal, tac)})`} aria-label="存在 · 起" defaultValue={n.since != null ? fmtWhenForm(cal, tac, n.since) : ""} />
             <input class="fld" id="ef_until" type={eraTy(cal, tac)} key={n.id + ":u" + (tac ? "t" : "n")}
-              placeholder={`止(${eraPh(cal, tac)})`} aria-label="存在 · 止" defaultValue={n.until != null ? fmtWhenForm(cal, tac, n.until) : ""} />
+              placeholder={untilPh(cal, tac)} aria-label="存在 · 止" defaultValue={n.until != null ? fmtWhenForm(cal, tac, n.until) : ""} />
           </div></div>
       )}
       {sight && (

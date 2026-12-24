@@ -2,7 +2,8 @@
    删除带确认。类型在创建时定死（与旧版一致，改类型=删了重连）。字段带持久小标签（.frow>label）。 */
 import { useRef } from "preact/hooks";
 import { EDGE_STYLE, RIVER_TMPL, WALL_TMPL } from "../core/constants.ts";
-import { calOf, eraPh, eraTy, fmtWhenForm } from "../core/calendar.ts";
+import { calOf, eraPh, eraTy, fmtWhenForm, untilPh } from "../core/calendar.ts";
+import { SPAN_NOTE } from "../core/time.ts";
 import { deleteEdgeIdx, editObject, inspEditSig, isTacSig, modeSig, mutateWorld, parseWhenInput, showToast, warnNumInput, worldSig } from "../app/state.ts";
 import { MEANDER_LEVELS, meanderLevelOf, saveEdgeForm } from "../app/editops.ts";
 import { CertaintyChips, readCertainty } from "./CertaintyChips.tsx";
@@ -44,10 +45,10 @@ export function EdgeForm({ e, idx }: { e: Edge; idx: number }) {
     <div ref={box} style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
       <div class="frow"><label for="ee_name">名称</label>
         <input class="fld" id="ee_name" defaultValue={e.名称 || ""} placeholder="如 梓泽江" /></div>
-      <div class="frow"><label>存在 · 起 / 止（留空＝远古 / 至今）</label>
+      <div class="frow"><label>存在 · 起 / 止（{SPAN_NOTE}）</label>
         <div class="fx2">
           <input class="fld" id="ee_since" aria-label="存在 · 起" type={eraTy(cal, tac)} placeholder={`起(${eraPh(cal, tac)})`} defaultValue={e.since != null ? fmtWhenForm(cal, tac, e.since) : ""} />
-          <input class="fld" id="ee_until" aria-label="存在 · 止" type={eraTy(cal, tac)} placeholder={`止(${eraPh(cal, tac)})`} defaultValue={e.until != null ? fmtWhenForm(cal, tac, e.until) : ""} />
+          <input class="fld" id="ee_until" aria-label="存在 · 止" type={eraTy(cal, tac)} placeholder={untilPh(cal, tac)} defaultValue={e.until != null ? fmtWhenForm(cal, tac, e.until) : ""} />
         </div></div>
       {e.type === "river" && <div class="frow"><label for="ee_width">水面宽 米（留空＝示意细线；放大后按真实尺度显宽）</label>
         <input class="fld" id="ee_width" type="number" min={0} step={10}

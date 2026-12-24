@@ -14,7 +14,7 @@ import { buildGridCells, gridGeom, gridStepDeg } from "../src/core/grid.ts";
 import { DH_MAX_M, upliftDraftMarks } from "../src/core/elev.ts";
 import { blankWorld, genRiverEdges, genRiverEdgesOf, genRiverKey, genTerrKey, normalizeWorld, riverCells } from "../src/core/world.ts";
 import { applyPreset, canRedoSig, canUndoSig, clearOpSel, deleteEdgeIdx, editObject, opEdit, selectOp, showToast, deleteFactionAt, deleteNodeAt, editSubSig, editVerSig, gridVerSig, IMPL_LAYERS, layersSig, linkTypeSig, mutateWorld, mutateWorldLive, setTerrainStyle, terrainStyleSig,
-  modeSig, paintFactionSig, paintLayerSig, pickEditSub, pickLinkType, pushHistoryOnce, railToolOf, readOnlySig, redoWorld, revealLayersFor, selMembers, selSig, setRailTool, setWorldState, subDaySig, timeStep, toastSig, undoWorld, worldSig, yearSig } from "../src/app/state.ts";
+  modeSig, paintFactionSig, paintLayerSig, pickEditSub, pickLinkType, pushHistoryOnce, railToolOf, readOnlySig, redoWorld, revealLayersFor, selMembers, selSig, setRailTool, setWorldState, toastSig, undoWorld, worldSig, yearSig } from "../src/app/state.ts";
 import { EVENT_TYPES, LAYERS, PRESETS } from "../src/core/constants.ts";
 import { calOf, parseYMD } from "../src/core/calendar.ts";
 import type { Edge, Faction, Meta, World, WorldNode } from "../src/core/types.ts";
@@ -1668,32 +1668,6 @@ describe("整组成员集合 selMembers（批删／方向键微调／整组拖�
     assert.deepStrictEqual(selMembers({ kind: "edge", idx: 0 }), empty);
     assert.deepStrictEqual(selMembers({ kind: "faction", id: "f1" }), empty);
     assert.deepStrictEqual(selMembers(null), empty);
-  });
-});
-
-/* 时间轴细档随历法走（2026-08-20 历法通用化）：战术图的「时」档一步＝一日的 1/时数。
-   缺省 24 时制＝1/24 日，与旧的硬编码逐位相同；配了 10 时制的世界，时间轴就真按 10 时走。 */
-describe("时间步进粒度 timeStep", () => {
-  const withWorld = (calendar: unknown, tac: boolean, fn: () => void): void => {
-    const w0 = worldSig.peek(), s0 = subDaySig.peek();
-    worldSig.value = { meta: { mapKind: tac ? "tactical" : "strategic", calendar }, nodes: [] } as never;
-    subDaySig.value = true;
-    try { fn(); } finally { worldSig.value = w0; subDaySig.value = s0; }
-  };
-  it("粗档恒 1（日/年）", () => {
-    const s0 = subDaySig.peek();
-    subDaySig.value = false;
-    assert.strictEqual(timeStep(), 1);
-    subDaySig.value = s0;
-  });
-  it("战术图细档＝1/每日时数（缺省 24 与旧硬编码逐位同）", () => {
-    withWorld({}, true, () => assert.strictEqual(timeStep(), 1 / 24));
-    withWorld({ hoursPerDay: 10 }, true, () => assert.strictEqual(timeStep(), 1 / 10));
-    withWorld({ kind: "earth" }, true, () => assert.strictEqual(timeStep(), 1 / 24, "地球历恒 24 时"));
-  });
-  it("战略图细档＝1/月数（不受一日时数影响）", () => {
-    withWorld({ months: 10, dpm: 36, hoursPerDay: 10 }, false, () => assert.strictEqual(timeStep(), 1 / 10));
-    withWorld({}, false, () => assert.strictEqual(timeStep(), 1 / 12));
   });
 });
 
