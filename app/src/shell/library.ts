@@ -1,7 +1,6 @@
 /* 图库 IO：IndexedDB/文件夹两来源的开图·入库·删除·快照回写、自动保存、
    启动流程（迁移→文件夹重连→深链/开始界面分流）、战术图生成与父子导航、
    图库动作桥（HomePanel/SettingsOverlay 组件经 libActionsSig 调用；库 IO 全在外壳）。 */
-import { batch } from "@preact/signals-core";
 import { createAutosave, type Autosave } from "../data/autosave.ts";
 import { createTabSync, tabMapKey } from "../data/tabsync.ts";
 import { openLibrary } from "../data/library.ts";
@@ -10,13 +9,13 @@ import { fsSupported, folderList, folderReadWorldAt, folderWriteWorld, folderCre
   from "../data/folder.ts";
 import { isStaleError, staleError, type StaleInfo } from "../data/guard.ts";
 import { blankWorld, clampWorldBBox, countsOf, normalizeWorld, sampleWorld } from "../core/world.ts";
-import { convertGeoJSON, GEO_CAPS, padBBox, scanGeoJSON, type GeoMapping, type GeoResult, type GeoScan } from "../core/geojson.ts";
+import { convertGeoJSON, GEO_CAPS, padBBox, scanGeoJSON, type GeoMapping, type GeoNewMap, type GeoResult, type GeoScan } from "../core/geojson.ts";
 import { paintStep } from "../core/territory.ts";
 import { zoneField } from "../core/climzone.ts";
 import { frameBoxPx, frameFitView, mapFrame } from "../core/frame.ts";
 import { FAC_PALETTE, outsideCount, pullIntoFrame } from "../app/editops.ts";
-import { phasesOf, yearRangeOf } from "../core/time.ts";
-import { validateWorld, formatIssues, spanIssue, worldCap } from "../core/validate.ts";
+import { phasesOf } from "../core/time.ts";
+import { validateWorld, formatIssues, spanIssue, worldCap, type Issue } from "../core/validate.ts";
 import { createTacticalWorld } from "../core/tactical.ts";
 import { demActions } from "./demimport.ts";
 import { tplOf } from "../core/battlefield.ts";
@@ -32,10 +31,9 @@ import { pinnedStackH } from "../render/overlay.ts";
 import { pickBootEntry, planOpen, wantsDeepStart, type OpenSnap } from "./openplan.ts";
 import { landWorld } from "./orchestrate.ts";
 import { calOf, fmtT, fmtWhen } from "../core/calendar.ts";
-import { worldSig, yearSig, selSig, hoverSig, layersSig, setWorldState, libViewSig, libActionsSig,
-  playingSig, togglePlay, stopPlay, closeSettings, mutateWorld, pushHistoryOnce, clearOpSel, cancelOpDraw,
-  routePtsSig, routeResSig, linkFromSig, unitLegsSig, marchCheckSig, uiPrefsSig, terrainStyleSig,
-  gridVerSig, editVerSig, showToast, loadStageSig, saveConflictSig, readOnlySig, geoImportSig, ruleFieldSig, settingsSig, type LibActions }
+import { worldSig, yearSig, selSig, layersSig, libViewSig, libActionsSig,
+  playingSig, togglePlay, stopPlay, closeSettings, mutateWorld, replaceWorld, uiPrefsSig, terrainStyleSig,
+  showToast, loadStageSig, saveConflictSig, readOnlySig, geoImportSig, ruleFieldSig, settingsSig, type LibActions }
   from "../app/state.ts";
 import type { ShellCtx, FolderHandle } from "./ctx.ts";
 import { exclusive } from "./singleflight.ts";
@@ -56,13 +54,18 @@ type SampleWorld = { meta?: Meta } & Record<string, unknown>;
 const today = (): string => new Date().toISOString().slice(0, 10);
 
 /** 外来数据进图之前的那道闸，每条入口共用：致命项弹框（cant 起头）、返回 null＝不许进；
-    提示只进控制台（found 起头）、返回条数——要不要另出轻提示由调用方定 */
-function admit(w: unknown, cant: string, found: (n: number) => string): number | null {
+    提示进控制台（found 起头）并返回——要不要另出轻提示由调用方定 */
+function admit(w: unknown, cant: string, found: (n: number) => string): Issue[] | null {
   const v = validateWorld(w), n = v.warnings.length;
   if (!v.ok) { alert(`${cant}：\n` + formatIssues(v.fatal)); return null; }
   if (n) console.warn(`${found(n)}：\n` + formatIssues(v.warnings));
-  return n;
+  return v.warnings;
 }
+/** 轻提示上的「查看」：多行的数据提示一条条列在弹框里。没有可列的＝不出这个钮 */
+const viewList = (blocks: { name: string; lines: string }[]) => {
+  const text = blocks.filter(b => b.lines).map(b => `「${b.name}」\n${b.lines}`).join("\n\n");
+  return text ? { action: { label: "查看", run: () => alert(text) } } : {};
+};
 
 export interface LibraryIO {
   autosave: Autosave;
@@ -277,6 +280,8 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
     /* 换图＝旧基准作废。真值由各开图路径在本函数**之后**写入；漏写就退化成 null＝守卫放行，
        失败方向落在「不拦」这一侧（误拦会把用户锁在存不进去的死局里，比漏拦更伤）。 */
     ctx.baseVer = null;
+    /* 保存态同理：留着＝新图报上一张的「已自动保存 HH:MM」或保存失败；丢弃离开的那笔也不再算没落盘 */
+    ctx.savedAt = null; ctx.saveErr = null; autosave.dispose();
     /* 冲突同属「上一张图的事」：待决的 onOverwrite 闭包里记的是**旧图**的版本号，留到新图上
        就会把它写进新图的基准。今天没有在冲突未决时切图的路径，但这条与清基准是同一个道理。 */
     saveConflictSig.value = null;
@@ -413,48 +418,71 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
   function showHome(): void { ctx.libOpen = true; refreshLib(); }
   function hideHome(): void { if (ctx.libOpen) { ctx.libOpen = false; refreshLib(); } }
   const openMapById = (id: string): Promise<boolean> => (ctx.source === "folder" ? openFolderMap(id) : openBrowserMap(id));
+  let listErr: string | null = null;   // 文件夹这次没列完的原因（listMaps 写）；null＝列完了
   async function listMaps(): Promise<(MapEntry | FolderMapEntry)[]> {
-    if (ctx.source === "folder" && ctx.folderDir)
-      return folderList(ctx.folderDir, ctx.fcache[ctx.folderDir.name] || {}, (fn, p) => {
+    listErr = null;
+    if (ctx.source === "folder" && ctx.folderDir) {
+      const { maps, err } = await folderList(ctx.folderDir, ctx.fcache[ctx.folderDir.name] || {}, (fn, p) => {
         fcachePatch(ctx.fcache, ctx.folderDir!.name, fn, p);
         ctx.lib!.kvSet("foldercache", ctx.fcache).catch(() => {});
       });
+      if (err != null) listErr = errText(err);
+      return maps;
+    }
     return ctx.lib ? ctx.lib.list() : [];
   }
   /* 图库视图刷新：把外壳库状态灌进 libViewSig，Preact 图库组件据此渲染
      （取代旧 renderLib 的 innerHTML 拼装；库列表条目/来源/当前图高亮全走信号）。 */
   async function refreshLib(): Promise<void> {
     const entries = ctx.lib ? await listMaps() : [];
-    libViewSig.value = { available: !!ctx.lib, open: ctx.libOpen, source: ctx.source, folderName: ctx.folderDir ? ctx.folderDir.name : null,
+    libViewSig.value = { error: libErr ?? listErr, open: ctx.libOpen, source: ctx.source, folderName: ctx.folderDir ? ctx.folderDir.name : null,
       fsSupported: fsSupported(), mapId: ctx.mapId, entries };
   }
-  /** 校验 → 入库 → 打开。返回新图的 id（入库失败＝null，已 alert）；打开是否成功由调用方看 ctx.mapId */
-  async function importWorld(w: unknown, srcName: string): Promise<string | null> {
+  let libErr: string | null = null;   // 图库打不开的原因（boot 写）
+  /** 图库打不开时建图与导入都存不进去：说出原因、返 false */
+  function libReady(): boolean {
+    if (!ctx.lib) alert(`图库打不开，新建和导入都存不进去：${libErr}`);
+    return !!ctx.lib;
+  }
+  /** 校验 → 入库，不打开。返回新图的 id 与校验提示；没入库＝null，已 alert */
+  async function storeWorld(w: unknown, srcName: string): Promise<{ id: string; odd: Issue[] } | null> {
+    if (!libReady()) return null;
     const odd = admit(w, `「${srcName}」无法导入`, n => `导入「${srcName}」有 ${n} 条提示`);
     if (odd == null) return null;
-    /* 「兵力将移入说明」这类话是写给写手看的：详情多行、留在控制台，这里报个数与去处 */
-    if (odd) showToast(`「${srcName}」有 ${odd} 条数据提示　详情见浏览器控制台`);
     if (ctx.source === "folder") {
       const fn = await folderCreate(ctx.folderDir!, w, (f, p) => { fcachePatch(ctx.fcache, ctx.folderDir!.name, f, p); });
       ctx.lib!.kvSet("foldercache", ctx.fcache).catch(() => {});
       if (!fn) { alert("写入文件夹失败（权限或磁盘问题）。"); return null; }
-      await openFolderMap(fn);
-      return fn;
+      return { id: fn, odd };
     } else {
       /* ⚠ 入库失败必须说话：此前直接 await create()，配额满时这条 promise 无人接——点「创建此地图」
          或示例按钮界面纹丝不动、零反馈，终结为一条 unhandledrejection；而文件夹分支同一
          动作是有 alert 的。同一个动作在两个来源下响与不响不该不对称。 */
-      let id: string;
-      try { id = (await ctx.lib!.create(w)).id; }
+      try { return { id: (await ctx.lib!.create(w)).id, odd }; }
       catch (e) { alert(`「${srcName}」入库失败：${errText(e)}\n（浏览器存储可能已满——可先删掉几张地图，或改用「📁 链接文件夹」）`); return null; }
-      await openBrowserMap(id);
-      return id;
     }
+  }
+  /** 打开刚入库的那张。打开的过程出错时图已经在图库里：说的是打不开，不能说成没导入 */
+  async function openStored(id: string, srcName: string): Promise<boolean> {
+    let ok = false;
+    try { ok = await openMapById(id); }
+    catch (e) { alert(`「${srcName}」已经存进图库，但打开失败：${errText(e)}\n可以在图库页再打开它。`); }
+    if (!ok) refreshLib();   // 没切过去（出错，或不肯丢下当前图没存上的改动）：图库页也要列出新的这张
+    return ok;
+  }
+  /** 校验 → 入库 → 打开。返回新图的 id（没入库＝null，已 alert）；打开是否成功由调用方看 ctx.mapId */
+  async function importWorld(w: unknown, srcName: string): Promise<string | null> {
+    const got = await storeWorld(w, srcName);
+    if (!got) return null;
+    if (got.odd.length) showToast(`「${srcName}」有 ${got.odd.length} 条数据提示`, viewList([{ name: srcName, lines: formatIssues(got.odd) }]));
+    await openStored(got.id, srcName);
+    return got.id;
   }
 
   /** 新建：入库并打开。战场模板图先把地形底稿生成出来再入库（Worker 里算，加载页盖着）；没生成成功就不建这张图——
       带着模板键而没有底稿的图打开是整幅平原，设置里却写着模板。没成功时按刚填的参数重开新建面板（点创建时面板已关） */
   async function createNew(w: World): Promise<void> {
+    if (!libReady()) return;
     const name = (w.meta || ({} as Meta)).名称 || "新地图";
     if (!tplOf(w.meta) || w.terrainSnap) { await importWorld(w, name); return; }
     loadStageSig.value = { name, step: 0, first: "生成地形" };
@@ -485,24 +513,25 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
       if (f) f.paint = (f.paint || []).concat(p.layers);
     }
   }
-  /* 回执要报实得数量：静默导进去零个，比报错更难查。提示多行不适合 toast，详情留控制台（起讫的逐条由 admit 记）；
+  /* 回执要报实得数量：静默导进去零个，比报错更难查。odd＝这一批过闸时的提示，与转换的提示一起进「查看」。
      起讫相同在外部数据里常见（只存在一年的写成起讫同年），导进来永远看不见，故这一句直接进回执 */
-  function geoReceipt(r: GeoResult, srcName: string): void {
+  function geoReceipt(r: GeoResult, srcName: string, odd: Issue[]): void {
     const paint = r.paintAdd.flatMap(p => p.layers), layers = paint.length;
-    const never = [...r.nodes, ...r.edges, ...paint].filter(o => spanIssue(o, String)).length, hints = never + r.notes.length;
+    const never = [...r.nodes, ...r.edges, ...paint].filter(o => spanIssue(o, String)).length, hints = Math.max(never, odd.length) + r.notes.length;   // 清单到五十条就折叠，条数得另数
+    const view = viewList([{ name: srcName, lines: [formatIssues(odd), ...r.notes].filter(Boolean).join("\n") }]);
     const parts: string[] = [];
     if (r.nodes.length) parts.push(`${r.nodes.length} 个地点`);
     if (r.edges.length) parts.push(`${r.edges.length} 条连线`);
     if (layers) parts.push(`${layers} 层涂域`);
     if (r.notes.length) console.warn(`导入「${srcName}」的提示：\n` + r.notes.join("\n"));
-    if (!parts.length) { showToast(`「${srcName}」没有导入任何内容　详情见浏览器控制台`, { err: true }); return; }
-    showToast(`已导入 ${parts.join("、")}` + (hints ? `　⚠ ${never ? `其中 ${never} 项起讫相同或倒置，任何时刻都不会出现　` : ""}${hints} 条提示见控制台` : ""));
+    if (!parts.length) { showToast(`「${srcName}」没有导入任何内容`, { err: true, ...view }); return; }
+    showToast(`已导入 ${parts.join("、")}` + (hints ? `　⚠ ${never ? `其中 ${never} 项起讫相同或倒置，任何时刻都不会出现　` : ""}共 ${hints} 条提示` : ""), view);
   }
 
-  async function newMapFromGeo(scan: GeoScan, map: GeoMapping, srcName: string): Promise<void> {
+  async function newMapFromGeo(scan: GeoScan, map: GeoMapping, neu: GeoNewMap, srcName: string): Promise<void> {
     /* 地形留白（不是 auto）：真实地理数据底下再摇一张程序化大陆，两套地形谁也不认谁 */
     const bb: BBox = clampWorldBBox("sphere", padBBox(scan.bbox!, 0.05));
-    const w = blankWorld({ 名称: srcName.replace(/\.(geo)?json$/i, "") || "导入的地图", worldModel: "sphere", terrain: "plain", bbox: bb },
+    const w = blankWorld({ 名称: srcName.replace(/\.(geo)?json$/i, "") || "导入的地图", worldModel: "sphere", planetRadiusKm: neu.radiusKm, calendar: neu.calendar, terrain: "plain", bbox: bb },
       new Date().toISOString().slice(0, 10));
     w.meta.说明 = `由 ${srcName} 导入`;
     const r = convertGeoJSON(scan, map, {
@@ -510,8 +539,10 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
       existingIds: new Set<string>(), factionByName: new Map<string, string>(), caps: GEO_CAPS
     });
     applyGeo(w, r);
-    if (!await importWorld(w, srcName)) return;   // 没建成（它自己报过错）：不能再报「已导入」
-    geoReceipt(r, srcName);
+    const got = await storeWorld(w, srcName);
+    if (!got) return;   // 没建成（它自己报过错）：不能再报「已导入」
+    await openStored(got.id, srcName);
+    geoReceipt(r, srcName, got.odd);
   }
 
   async function mergeGeo(scan: GeoScan, map: GeoMapping, srcName: string): Promise<void> {
@@ -534,10 +565,11 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
       ["factions", cur.factions.length + r.newFactions.length]] as const).find(([k, n]) => n > worldCap(k));
     if (over) { alert(`并入后 ${over[0]} 将有 ${over[1]} 项，超出单张图 ${worldCap(over[0])} 项的上限——这批数据请「新建一张图」或分批并入。`); return; }
     /* 带进来的这一批当一份小存档过同一道闸：只看这一批，不念当前图原有的问题 */
-    if (admit({ meta: { bbox: mapFrame(cur.meta) }, nodes: r.nodes, edges: r.edges, factions: r.paintAdd.map(p => ({ id: p.fid, paint: p.layers })) },
-      `「${srcName}」无法并入`, n => `并入「${srcName}」有 ${n} 条提示`) == null) return;
+    const odd = admit({ meta: { bbox: mapFrame(cur.meta) }, nodes: r.nodes, edges: r.edges, factions: r.paintAdd.map(p => ({ id: p.fid, paint: p.layers })) },
+      `「${srcName}」无法并入`, n => `并入「${srcName}」有 ${n} 条提示`);
+    if (odd == null) return;
     mutateWorld(w => applyGeo(w, r));
-    geoReceipt(r, srcName);
+    geoReceipt(r, srcName, odd);
   }
 
   async function openGeoImport(file: File, from: "lib" | "map"): Promise<void> {
@@ -555,8 +587,8 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
       canMerge: !!cur && !readOnlySig.peek(),
       curName: (cur && cur.meta.名称) || "当前地图",
       defaultTarget: from === "map" ? "merge" : "new",
-      onApply(m, target) {
-        (target === "merge" ? mergeGeo(scan, m, file.name) : newMapFromGeo(scan, m, file.name))
+      onApply(m, into) {
+        (into === "merge" ? mergeGeo(scan, m, file.name) : newMapFromGeo(scan, m, into, file.name))
           .catch(e => alert(`「${file.name}」导入失败：${errText(e)}`));
       }
     };
@@ -737,25 +769,9 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
     createWorld(w) { createNew(w).catch(e => alert("创建失败：" + errText(e))); },
     /* 设置弹层「📂 导入 JSON」：替换当前图内容（可撤销；对齐旧 importMode="current"） */
     replaceCurrent(json, srcName) {
-      const w = worldSig.peek();
-      if (!w) { alert("当前没有打开的地图。"); return; }
+      if (!worldSig.peek()) { alert("当前没有打开的地图。"); return; }
       if (admit(json, `「${srcName}」无法导入`, n => `导入「${srcName}」有 ${n} 条提示`) == null) return;
-      pushHistoryOnce();
-      const nw = normalizeWorld(json);
-      Object.keys(w).forEach(k => { delete w[k]; });
-      Object.assign(w, nw);
-      /* 非 setWorldState 路径（保撤销栈），清理项须对齐 applyRestored：停播/清选中悬停/清分析态，
-         年份钳到新档范围——否则跨时基替换（战术日戳档↔战略年档）后时段过滤全空、开出白图（2026-07-12 P2） */
-      batch(() => {
-        stopPlay();
-        selSig.value = null; hoverSig.value = null; clearOpSel(); cancelOpDraw();
-        routePtsSig.value = []; routeResSig.value = null; linkFromSig.value = null;
-        unitLegsSig.value = new Map(); marchCheckSig.value = null;
-        worldSig.value = { ...w };     // meta 引用同步靠编排 effect（批末按最终态跑一遍）
-        yearSig.value = yearRangeOf(worldSig.peek()!, yearSig.peek()).year;
-        gridVerSig.value++;
-        editVerSig.value++;
-      });
+      if (!replaceWorld(normalizeWorld(json))) return;   // 只读：闸里已经说过
       showToast(`已导入「${srcName}」替换当前图`, { undo: true });
     },
     /* 设置弹层「📷 出图 PNG」：地形+叠加层合成一张全分辨率 PNG 下载（合成细节见 composeFrame）。 */
@@ -802,10 +818,22 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
       openGeoImport(file, from).catch(e => alert(`「${file.name}」读取失败：${errText(e)}`));
     },
     async importFiles(files) {
+      if (!libReady()) return;
+      const got: { id: string; odd: Issue[]; name: string }[] = [];
       for (const f of files) {
-        try { await importWorld(JSON.parse(await f.text()), f.name); }
-        catch (e) { alert(`「${f.name}」不是有效 JSON：${(e as Error).message}`); }
+        let raw: unknown;
+        try { raw = JSON.parse(await f.text()); }
+        catch (e) { alert(`「${f.name}」不是有效 JSON：${errText(e)}`); continue; }
+        if (files.length === 1) { await importWorld(raw, f.name); return; }
+        const r = await storeWorld(raw, f.name);
+        if (r) got.push({ ...r, name: f.name });
       }
+      /* 只开最后一张：每开一张都要等它的地形算完 */
+      const last = got[got.length - 1], lost = files.length - got.length;
+      if (!last) return;
+      const opened = await openStored(last.id, last.name), hints = got.reduce((n, x) => n + x.odd.length, 0);
+      showToast(`已导入 ${got.length} 张地图` + (lost ? `，${lost} 个文件没有导入` : "") + (opened ? `，打开的是「${worldSig.peek()!.meta.名称 || "未命名"}」` : "")
+        + (hints ? `　⚠ ${hints} 条数据提示` : ""), viewList(got.map(x => ({ name: x.name, lines: formatIssues(x.odd) }))));
     },
     exportCurrent() {
       const w = worldSig.value;
@@ -825,6 +853,10 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
     async copyShareLink() {
       const w = worldSig.peek();
       if (!w) return;
+      if (location.protocol === "file:") {   // 离线单文件的网址是本机路径：对方打不开，还带出用户名与目录
+        alert("离线版的网址是这台电脑上的文件路径，别人打不开，所以没有复制链接。\n要分享这张图：到在线版里导入它，再复制链接或导出只读网页；也可以直接发「💾 导出 JSON」。");
+        return;
+      }
       let url: string;
       try {
         const sel = selSig.peek();
@@ -838,7 +870,7 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
          超线仍复制——截不截断由对方的软件说了算，我们只把风险和出路说清楚。 */
       const long = url.length > 8000 ? `　⚠ 链接较长（约 ${kb} KB），部分聊天软件会截断——大图建议用「📄 导出只读网页」` : "";
       try { await navigator.clipboard.writeText(url); showToast("已复制只读链接" + long); }
-      catch (e) { prompt("复制这条只读链接：", url); }   // 非安全上下文（file://）没有剪贴板权限
+      catch (e) { prompt("复制这条只读链接：", url); }   // 非安全上下文（局域网 http）没有剪贴板
     },
     /* 只读网页：应用产物 + 内嵌整份数据，双击即看、不需要联网也不需要图库。
        取自身产物只能靠 fetch(location.href)——离线单文件（file://）取不到，如实说明另找出路。 */
@@ -882,7 +914,7 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
       showToast(`已存入图库「${nm}」　现在可以编辑了`);
     },
     async linkFolder() {
-      if (!fsSupported()) return;
+      if (!fsSupported() || !libReady()) return;
       if (!(await leaveCurrent())) return;   // 换库＝mapId 作废，之后当前图再也存不进去——脏着不许静默切
       let handle: FolderHandle | null = null;
       try { handle = await showDirectoryPicker({ mode: "readwrite", id: "yutu-lib" }); } catch (e) { return; }  // 取消=静默
@@ -957,7 +989,7 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
        而迁移是幂等的，下次启动照样再炸一遍。迁移/缓存失败只该少一样东西，不该连库一起赔进去。 */
     try {
       ctx.lib = await openLibrary();
-    } catch (e) { console.warn("图库打不开，退回直读示例：", e); ctx.lib = null; }
+    } catch (e) { console.warn("图库打不开，退回直读示例：", e); ctx.lib = null; libErr = errText(e); }
     if (ctx.lib) {
       try {
         const mig = await migrateFromLocalStorage(ctx.lib, localStorage);
@@ -977,7 +1009,7 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
     if (await bootShared()) return;
     if (!ctx.lib) {
       const s = dl.wantSample ? await fetchSample(dl.wantSample) : null;
-      if (s) await openDirect(s); else host.rebuild();
+      if (s) await openDirect(s); else { host.rebuild(); showHome(); }   // 开始页上写着打不开的原因
       return;
     }
     if (dl.wantSample && await bootSample(dl.wantSample)) return;   // 指定夹具优先

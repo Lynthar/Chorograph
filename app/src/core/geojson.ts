@@ -7,7 +7,7 @@ import { inFrame, type Frame } from "./frame.ts";
 import { tget } from "./util.ts";
 import { lonRefOf, mapLon } from "./geo.ts";
 import type { Pt } from "./geometry.ts";
-import type { BBox, Edge, Faction, Meta, PaintLayer, PaintRuns, WorldNode } from "./types.ts";
+import type { BBox, CalendarCfg, Edge, Faction, Meta, PaintLayer, PaintRuns, WorldNode } from "./types.ts";
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- 入参是任意外部 JSON，宽松索引即语义 */
 
@@ -181,6 +181,11 @@ export interface GeoMapping {
   simplify: boolean;
 }
 
+/** 「新建一张图」由用户定的两项：建好就锁定，里程与纪年都按它们算 */
+export interface GeoNewMap { radiusKm: number; calendar?: CalendarCfg }
+/** 缺省是地球：外部地理数据的坐标是真实经纬度，年份是公元年 */
+export const GEO_NEW: GeoNewMap = { radiusKm: 6371, calendar: { kind: "earth" } };
+
 const NAME_HINT = ["name", "名称", "name_ch", "nam", "title", "label", "名"];
 const SINCE_HINT = ["beg_yr", "start_date", "start", "begin", "since", "from", "beg", "起年", "始年"];
 const UNTIL_HINT = ["end_yr", "end_date", "end", "until", "stop", "讫年", "终年"];
@@ -249,19 +254,23 @@ export function guessNodeType(v: unknown, def: string): string {
 
 /**
  * 属性值 → 年份。认 ISO 8601（`1644-01-01` / `-0221`）、纯数字、带 BC/公元前 的写法。
+ * @param earth 目标图是公元历（内部按天文纪年，0＝前 1 年）：公元前 N 年折成 1−N，`-221` 这样的负数与整数串同此
+ *   （史地数据没有零年）；补零到四位或后面带月的是 ISO 写法，本就是天文纪年，原样收。false＝一律原样收
  * @returns 认不出返 null；量级超 1e6 一律判为坏值（同坐标之规）
  */
-export function parseGeoYear(v: unknown): number | null {
-  if (typeof v === "number") return isFinite(v) && Math.abs(v) <= 1e6 ? v : null;
+export function parseGeoYear(v: unknown, earth: boolean): number | null {
+  if (typeof v === "number") return !isFinite(v) || Math.abs(v) > 1e6 ? null : earth && v < 0 ? v + 1 : v;
   if (typeof v !== "string") return null;
   const s = v.trim();
   if (!s) return null;
-  const m = /(-?)(\d{1,7})/.exec(s);
+  const m = /(-?)(\d{1,7})(-\d\d(?!\d))?/.exec(s);
   if (!m) return null;
   const y = parseInt(m[2], 10);
   if (!isFinite(y) || y > 1e6) return null;
-  const bc = !!m[1] || /\bbce?\b|b\.c\./i.test(s) || s.includes("公元前");
-  return bc ? -y : y;
+  const bc = /\bbce?\b|b\.c\./i.test(s) || s.includes("公元前");
+  if (!y || !(bc || m[1])) return y;
+  const iso = !bc && (/^0\d{3}/.test(m[2]) || !!m[3]);
+  return earth && !iso ? 1 - y : -y;
 }
 
 /* —— 折线抽稀 —— */
@@ -461,10 +470,11 @@ export function convertGeoJSON(scan: GeoScan, map: GeoMapping, opts: GeoConvertO
   const used = new Set([map.name, map.type, map.since, map.until, map.group].filter(k => k));
   const str = (props: Record<string, unknown>, k: string): string =>
     k ? String(props[k] == null ? "" : props[k]).trim() : "";
+  const earth = opts.meta.calendar?.kind === "earth";
   const timed = (props: Record<string, unknown>): { since?: number; until?: number } => {
     const t: { since?: number; until?: number } = {};
-    const a = map.since ? parseGeoYear(props[map.since]) : null;
-    const b = map.until ? parseGeoYear(props[map.until]) : null;
+    const a = map.since ? parseGeoYear(props[map.since], earth) : null;
+    const b = map.until ? parseGeoYear(props[map.until], earth) : null;
     if (a != null) t.since = a;
     if (b != null) t.until = b;
     return t;

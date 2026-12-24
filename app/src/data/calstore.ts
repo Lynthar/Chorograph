@@ -39,6 +39,13 @@ export function pickCalendarCfg(raw: unknown): CalendarCfg {
   return c;
 }
 
+/** 历法下拉选中的那一项 → 写进新图的历法："earth"＝真实地球历，模板 id＝把那份模板整份拷一份（之后改模板不追改已建的图），
+    其余与等于内置默认的模板＝undefined（不落盘） */
+export function calendarOf(sel: string, templates: readonly CalTemplate[]): CalendarCfg | undefined {
+  const c = sel === "earth" ? { kind: "earth" as const } : pickCalendarCfg(templates.find(t => t.id === sel)?.cfg);
+  return Object.keys(c).length ? c : undefined;
+}
+
 /** 纯函数：任意值 → 模板数组（坏项跳过、名称去空、条数封顶） */
 export function parseTemplates(raw: unknown): CalTemplate[] {
   if (!Array.isArray(raw)) return [];

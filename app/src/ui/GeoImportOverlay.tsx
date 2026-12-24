@@ -1,10 +1,14 @@
 /* GeoJSON 导入弹层：扫描统计摆在最上，字段映射逐行给下拉，落点二选一。
    自动猜只是省事——外部数据的键名五花八门，改得动才是正事，故每一项都能改。 */
 import { useRef, useState } from "preact/hooks";
-import { GEO_LINE_TYPES, guessMapping, guessNodeType, type GeoLineType, type GeoMapping } from "../core/geojson.ts";
+import { GEO_LINE_TYPES, GEO_NEW, guessMapping, guessNodeType, type GeoLineType, type GeoMapping } from "../core/geojson.ts";
+import { WORLD_RADIUS_KM } from "../core/world.ts";
 import { EDGE_STYLE, NODE_CATS, NODE_CAT_ORDER, NODE_STYLE } from "../core/constants.ts";
+import { calendarOf } from "../data/calstore.ts";
+import { calendarOptions } from "./calendarOptions.tsx";
 import { useModalFocus } from "./modal.ts";
-import { geoImportSig, type GeoImportReq } from "../app/state.ts";
+import { snapNumInput } from "./numfield.ts";
+import { calTemplatesSig, geoImportSig, type GeoImportReq } from "../app/state.ts";
 
 /** 某个属性键的前几个互异值（类型映射与派系分组的行内提示用）。
     只扫前 SCAN_HEAD 个要素：这行提示每次改选都重算，为它遍历六万条要素不值得。 */
@@ -26,6 +30,9 @@ function GeoImportCard({ req }: { req: GeoImportReq }) {
   useModalFocus(box);
   const [map, setMap] = useState<GeoMapping>(() => guessMapping(req.scan));
   const [target, setTarget] = useState<"new" | "merge">(req.canMerge ? req.defaultTarget : "new");
+  /* 新建一张图的星球半径与历法（缺省见 GEO_NEW：地球、公元历） */
+  const [radius, setRadius] = useState(GEO_NEW.radiusKm), [radiusWarn, setRadiusWarn] = useState("");
+  const [calSel, setCalSel] = useState("earth");
   const set = (p: Partial<GeoMapping>): void => { setMap(m => ({ ...m, ...p })); };
   const close = (): void => { geoImportSig.value = null; };
 
@@ -85,6 +92,20 @@ function GeoImportCard({ req }: { req: GeoImportReq }) {
             ? "按要素范围新开一张图（地形留白，可再自己涂）"
             : "并进当前地图，算一步撤销；图幅外的点和整条在图幅外的线不导入"}</span>
         </div>
+        {target === "new" && <>
+          <div class="setrow">
+            <label for="gj_radius">星球半径 km</label>
+            <input type="number" id="gj_radius" min={WORLD_RADIUS_KM[0]} max={WORLD_RADIUS_KM[1]} step={1} defaultValue={String(radius)}
+              onChange={e => { const el = e.currentTarget as HTMLInputElement; setRadiusWarn(snapNumInput(el, WORLD_RADIUS_KM[0], WORLD_RADIUS_KM[1], GEO_NEW.radiusKm, "星球半径", " km")); setRadius(+el.value); }} />
+            {radiusWarn ? <span class="sub" style={{ color: "var(--q-zhu)" }}>⚠ {radiusWarn}</span>
+              : <span class="sub">地球 6371；架空数据填那颗星球的半径。里程与行军天数都按它算，创建后锁定</span>}
+          </div>
+          <div class="setrow">
+            <label for="gj_cal">纪年历法</label>
+            <select id="gj_cal" onChange={e => setCalSel((e.currentTarget as HTMLSelectElement).value)}>{calendarOptions(calSel)}</select>
+            <span class="sub">创建后锁定{calSel === "earth" ? "。年份 -221 读作前 221 年，补零的 -0221（ISO 写法）读作前 222 年，0 读作前 1 年" : ""}</span>
+          </div>
+        </>}
 
         <div class="mo-sec">字段映射</div>
         {keyRow("名称", map.name, v => set({ name: v }))}
@@ -150,7 +171,7 @@ function GeoImportCard({ req }: { req: GeoImportReq }) {
       <div class="mo-foot">
         <button class="bt ghost tr" onClick={close}>关闭</button>
         <span class="sp" />
-        <button class="bt zhu tr" onClick={() => { req.onApply(map, target); close(); }}>✔ 导入</button>
+        <button class="bt zhu tr" onClick={() => { req.onApply(map, target === "merge" ? "merge" : { radiusKm: radius, calendar: calendarOf(calSel, calTemplatesSig.peek()) }); close(); }}>✔ 导入</button>
       </div>
     </div>
   );

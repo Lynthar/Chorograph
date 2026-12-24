@@ -7,8 +7,11 @@ import { createLibraryIO, type LibraryIO } from "../src/shell/library.ts";
 import { parseHash } from "../src/shell/deeplink.ts";
 import type { FolderHandle, ShellCtx } from "../src/shell/ctx.ts";
 import type { Host } from "../src/shell/host.ts";
-import { canUndoSig, geoImportSig, libActionsSig, loadStageSig, readOnlySig, setWorldState, toastSig, undoWorld, worldSig } from "../src/app/state.ts";
-import { guessMapping } from "../src/core/geojson.ts";
+import { canUndoSig, detectSig, geoImportSig, gridVerSig, libActionsSig, libViewSig, loadStageSig, readOnlySig, selSig, setWorldState, toastSig, undoWorld, visFailSig, visMaskSig, worldSig, yearSig } from "../src/app/state.ts";
+import { GEO_NEW, guessMapping, type GeoNewMap } from "../src/core/geojson.ts";
+import { errText } from "../src/core/util.ts";
+import { distKm } from "../src/core/geo.ts";
+import { calOf, fmtYear } from "../src/core/calendar.ts";
 import { normalizeWorld } from "../src/core/world.ts";
 import type { World } from "../src/core/types.ts";
 
@@ -115,9 +118,41 @@ describe("外来数据进图前的闸：五条入口各说什么", () => {
     await io.boot();
     const before = (await ctx.lib!.list()).length;
     await act().importFiles([file("甲.json", odd("导入甲")), file("坏.json", BROKEN)]);
-    assert.deepStrictEqual(said, ["控制台 导入「甲.json」有 1 条提示：\n" + ODD, "提示 「甲.json」有 1 条数据提示　详情见浏览器控制台", "弹框 「坏.json」无法导入：\n" + FATAL]);
+    assert.deepStrictEqual(said, ["控制台 导入「甲.json」有 1 条提示：\n" + ODD, "弹框 「坏.json」无法导入：\n" + FATAL,
+      "提示 已导入 1 张地图，1 个文件没有导入，打开的是「导入甲」　⚠ 1 条数据提示"]);
     assert.strictEqual(worldSig.peek()!.meta.名称, "导入甲");
     assert.strictEqual((await ctx.lib!.list()).length, before + 1);
+    said.length = 0;
+    toastSig.peek()!.action!.run();
+    assert.deepStrictEqual(said, ["弹框 「甲.json」\n" + ODD], "「查看」逐条列出，不用开控制台");
+    said.length = 0;
+    await act().importFiles([file("乙.json", odd("导入乙"))]);
+    assert.deepStrictEqual(said, ["控制台 导入「乙.json」有 1 条提示：\n" + ODD, "提示 「乙.json」有 1 条数据提示"]);
+    said.length = 0;
+    toastSig.peek()!.action!.run();
+    assert.deepStrictEqual(said, ["弹框 「乙.json」\n" + ODD]);
+  });
+  it("一次导入多张：都入库，只开最后一张，回执报张数", async () => {
+    const { ctx, io } = mk();
+    await io.boot();
+    const before = (await ctx.lib!.list()).length, opened: string[] = [], at = ctx.lib!.getWorldAt;
+    ctx.lib!.getWorldAt = async id => { const r = await at(id); opened.push(r.entry!.name); return r; };
+    await act().importFiles(["甲", "乙", "丙"].map(n => file(n + ".json", { meta: { 名称: n }, nodes: [] })));
+    assert.deepStrictEqual(opened, ["丙"]);
+    assert.strictEqual((await ctx.lib!.list()).length, before + 3);
+    assert.deepStrictEqual(said, ["提示 已导入 3 张地图，打开的是「丙」"]);
+  });
+  it("不是 JSON 的只报那一个，其余照导；入了库而打不开，说的是打不开", async () => {
+    const { ctx, io } = mk();
+    await io.boot();
+    const bad = { name: "烂.json", text: async () => "{x" } as unknown as File;
+    await act().importFiles([bad, file("好.json", { meta: { 名称: "好" }, nodes: [] })]);
+    assert.match(said[0], /^弹框 「烂\.json」不是有效 JSON：/);
+    assert.deepStrictEqual(said.slice(1), ["提示 已导入 1 张地图，1 个文件没有导入，打开的是「好」"]);
+    said.length = 0;
+    ctx.lib!.getWorldAt = async () => { throw new Error("读坏了"); };
+    await act().importFiles([file("好.json", { meta: { 名称: "好" }, nodes: [] })]);
+    assert.deepStrictEqual(said, ["弹框 「好.json」已经存进图库，但打开失败：读坏了\n可以在图库页再打开它。"]);
   });
   it("替换当前图：有提示只进控制台、不另出轻提示；致命就弹框、一字不改；没开着图先说这一句", async () => {
     mk();
@@ -152,13 +187,132 @@ describe("外来数据进图前的闸：五条入口各说什么", () => {
   });
 });
 
+describe("图库打不开", () => {
+  /** 开库就抛的浏览器里启动 */
+  const booted = async (f: (ctx: ShellCtx) => Promise<void>): Promise<void> => {
+    const idb = g.indexedDB;
+    g.indexedDB = { open() { throw new Error("被别的标签占着"); } };
+    try { const { ctx, io } = mk(); await io.boot(); await f(ctx); } finally { g.indexedDB = idb; }
+  };
+  it("进开始页，页上带着打不开的原因", () => booted(async () => {
+    const v = libViewSig.peek();
+    assert.deepStrictEqual([v.open, v.error, v.entries], [true, "被别的标签占着", []]);
+  }));
+  it("新建与导入：都说图库打不开和原因，不说成存储已满", () => booted(async () => {
+    const down = "弹框 图库打不开，新建和导入都存不进去：被别的标签占着";
+    said.length = 0;
+    act().createWorld(normalizeWorld({ meta: { 名称: "新" }, nodes: [] }));
+    await until(() => said.length > 0, "弹框");
+    assert.deepStrictEqual(said, [down]);
+    said.length = 0;
+    await act().importFiles([file("甲.json", odd("甲")), file("乙.json", odd("乙"))]);
+    assert.deepStrictEqual(said, [down]);
+  }));
+  it("打得开时没有这句", async () => {
+    libViewSig.value = { ...libViewSig.peek(), open: false };
+    await mk().io.boot();
+    await until(() => libViewSig.peek().open, "开始页");
+    assert.strictEqual(libViewSig.peek().error, null);
+  });
+});
+
+it("文件夹图库失效：图库页带着读不到的原因，不当成空文件夹；切回浏览器图库就没有了", async () => {
+  const { ctx, io } = mk();
+  await io.boot();
+  ctx.source = "folder";
+  ctx.folderDir = { ...folder({}), async *entries() { throw new Error("找不到文件夹"); } } as unknown as FolderHandle;
+  await io.refreshLib();
+  assert.deepStrictEqual([libViewSig.peek().error, libViewSig.peek().entries], ["找不到文件夹", []]);
+  ctx.source = "browser"; ctx.folderDir = null;
+  await io.refreshLib();
+  assert.strictEqual(libViewSig.peek().error, null);
+});
+
+describe("换图", () => {
+  it("上一张图的保存时刻与保存失败不带到新图上", async () => {
+    const { ctx, io } = mk();
+    await io.boot();
+    await act().importFiles([file("甲.json", { meta: { 名称: "甲" }, nodes: [] })]);
+    io.autosave.touch(); await io.autosave.flush();
+    ctx.lib!.save = async () => { throw new Error("满了"); };
+    io.autosave.touch(); await io.autosave.flush();
+    assert.deepStrictEqual([!!ctx.savedAt, errText(ctx.saveErr), io.autosave.pending], [true, "满了", true], "前提：甲存过一次、后来存不进去");
+    await act().importFiles([file("乙.json", { meta: { 名称: "乙" }, nodes: [] })]);   // 确认框恒答「离开并丢弃」
+    assert.strictEqual(worldSig.peek()!.meta.名称, "乙");
+    assert.deepStrictEqual([ctx.savedAt, ctx.saveErr, io.autosave.pending], [null, null, false]);
+  });
+});
+
+describe("导入 JSON 替换当前图", () => {
+  const snap = (h: string) => ({ bb: { lonMin: 0, lonMax: 1, latMin: 0, latMax: 1 }, step: 1, cols: 1, rows: 1, names: [], sea: 0, runs: [], hstep: 1, hcols: 1, hrows: 1, h });
+  const img = (名称: string, h: string) => ({ meta: { 名称, terrain: "snapshot", bbox: { lonMin: 0, lonMax: 1, latMin: 0, latMax: 1 } }, nodes: [], terrainSnap: snap(h) });
+  it("只读态：世界一字不动，只说改不了，不说已导入", () => {
+    mk();
+    setWorldState(normalizeWorld({ meta: { 名称: "原图" }, nodes: [] }));
+    const w0 = worldSig.peek(), text = JSON.stringify(w0);
+    readOnlySig.value = true;
+    act().replaceCurrent({ meta: { 名称: "替换" }, nodes: [] }, "甲.json");
+    assert.strictEqual(worldSig.peek(), w0);
+    assert.strictEqual(JSON.stringify(w0), text);
+    assert.strictEqual(canUndoSig.peek(), false);
+    assert.strictEqual(said.length, 1);
+    assert.match(said[0], /只读分享的地图，未作改动/);
+  });
+  it("上一份的选中与视域结果一并清掉，年份钳进新档的范围；撤销回到原图", () => {
+    mk();
+    setWorldState(normalizeWorld({ meta: { 名称: "原图" }, nodes: [{ id: "a", type: "city", lon: 1, lat: 2 }] }));
+    selSig.value = { kind: "node", id: "a" };
+    visMaskSig.value = { unit: new Map([["u", []]]), node: new Map() } as never;
+    detectSig.value = new Map([["u", []]]); visFailSig.value = true; yearSig.value = 99999;
+    act().replaceCurrent({ meta: { 名称: "替换" }, nodes: [{ id: "e", type: "event", evtype: "battle", lon: 1, lat: 2, year: 3100 }] }, "甲.json");
+    assert.deepStrictEqual([selSig.peek(), visMaskSig.peek().unit.size, detectSig.peek().size, visFailSig.peek(), yearSig.peek()], [null, 0, 0, false, 3100]);
+    undoWorld();
+    assert.deepStrictEqual([worldSig.peek()!.meta.名称, canUndoSig.peek()], ["原图", false]);
+  });
+  it("两份只有地形底稿不同：替换与撤销都让地形重建", () => {
+    mk();
+    setWorldState(normalizeWorld(img("图", "AAAA")));
+    const s0 = worldSig.peek()!.terrainSnap, v0 = gridVerSig.peek();
+    act().replaceCurrent(img("图", "AAAB"), "甲.json");
+    assert.strictEqual(gridVerSig.peek(), v0 + 1);
+    undoWorld();
+    assert.strictEqual(worldSig.peek()!.terrainSnap, s0);
+    assert.strictEqual(gridVerSig.peek(), v0 + 2);
+  });
+});
+
+describe("复制只读链接", () => {
+  const nav = Object.getOwnPropertyDescriptor(globalThis, "navigator")!;
+  let copied: string[] = [];
+  const at = async (href: string): Promise<void> => {
+    copied = [];
+    mk();
+    setWorldState(normalizeWorld({ meta: { 名称: "图" }, nodes: [] }));
+    g.location = new URL(href);
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: { clipboard: { writeText: async (t: string) => { copied.push(t); } } } });
+    try { await act().copyShareLink(); }
+    finally { delete g.location; Object.defineProperty(globalThis, "navigator", nav); }
+  };
+  it("在线版：复制的是当前网址加数据", async () => {
+    await at("https://example.org/a/#map=x");
+    assert.deepStrictEqual(said, ["提示 已复制只读链接"]);
+    assert.match(copied[0], /^https:\/\/example\.org\/a\/#ro=1&/);
+  });
+  it("离线单文件：网址是本机路径，别人打不开——不复制，说清能怎么分享", async () => {
+    await at("file:///C:/%E5%9B%BE/Chorograph.html");
+    assert.deepStrictEqual(copied, []);
+    assert.strictEqual(said.length, 1);
+    assert.match(said[0], /^弹框 .*没有复制[^]*在线版[^]*导出 JSON/);
+  });
+});
+
 describe("导入 GeoJSON：起讫相同的进回执、没建成不报已导入", () => {
   const feat = (geometry: unknown, properties: object) => ({ type: "Feature", geometry, properties });
   const GEO = { type: "FeatureCollection", features: [
     feat({ type: "Point", coordinates: [100, 40] }, { name: "甲", beg: 221, end: 221 }),
     feat({ type: "Point", coordinates: [101, 41] }, { name: "乙", beg: 221, end: 280 }),
     feat({ type: "Polygon", coordinates: [[[100, 40], [102, 40], [102, 42], [100, 40]]] }, { name: "丙", beg: 230, end: 221 })] };
-  const run = async (data: unknown, target: "new" | "merge"): Promise<void> => {
+  const run = async (data: unknown, target: "merge" | GeoNewMap): Promise<void> => {
     act().importGeoFile(file("县治.geojson", data), "lib");
     await until(() => !!geoImportSig.peek(), "映射弹层");
     const req = geoImportSig.peek()!;
@@ -166,15 +320,35 @@ describe("导入 GeoJSON：起讫相同的进回执、没建成不报已导入",
     req.onApply(guessMapping(req.scan), target);
   };
   const span = (path: string, a: number, b: number) => `${path}：起讫倒置（起 ${a} ≥ 讫 ${b}），该项在任何时刻都不会出现`;
-  const DONE = "提示 已导入 2 个地点、1 层涂域　⚠ 其中 2 项起讫相同或倒置，任何时刻都不会出现　2 条提示见控制台";
+  const DONE = "提示 已导入 2 个地点、1 层涂域　⚠ 其中 2 项起讫相同或倒置，任何时刻都不会出现　共 2 条提示";
 
   it("新建一张图：逐条进控制台，回执最后说", async () => {
     await mk().io.boot();
-    await run(GEO, "new");
+    await run(GEO, GEO_NEW);
     await until(() => said.some(t => t.includes("已导入")), "回执");
-    assert.deepStrictEqual(said, ["控制台 导入「县治.geojson」有 2 条提示：\n" + span("factions[0].paint[0]", 230, 221) + "\n" + span("nodes[0]", 221, 221),
-      "提示 「县治.geojson」有 2 条数据提示　详情见浏览器控制台", DONE]);
+    const list = span("factions[0].paint[0]", 230, 221) + "\n" + span("nodes[0]", 221, 221);
+    assert.deepStrictEqual(said, ["控制台 导入「县治.geojson」有 2 条提示：\n" + list, DONE]);
+    said.length = 0;
+    toastSig.peek()!.action!.run();
+    assert.deepStrictEqual(said, ["弹框 「县治.geojson」\n" + list]);
     assert.deepStrictEqual(worldSig.peek()!.nodes.map(n => [n.名称, n.since, n.until]), [["甲", 221, 221], ["乙", 221, 280]], "数据照原样进来");
+  });
+  it("新建一张图：缺省按地球半径与公元历建，量距对得上真实里程", async () => {
+    await mk().io.boot();
+    await run({ ...GEO, features: [
+      feat({ type: "Point", coordinates: [108.94, 34.26] }, { name: "长安", beg: "公元前202年", end: 9 }),
+      feat({ type: "Point", coordinates: [112.45, 34.62] }, { name: "洛阳", beg: 25, end: 220 })] }, GEO_NEW);
+    await until(() => said.some(t => t.includes("已导入")), "回执");
+    const w = worldSig.peek()!, [a, b] = w.nodes;
+    assert.ok(Math.abs(distKm(w.meta, a.lon, a.lat, b.lon, b.lat) - 324) < 2, String(distKm(w.meta, a.lon, a.lat, b.lon, b.lat)));
+    assert.strictEqual(fmtYear(calOf(w.meta.calendar), a.since!), "公元前202");
+  });
+  it("新建一张图：半径与历法照面板上定的来", async () => {
+    await mk().io.boot();
+    await run(GEO, { radiusKm: 3390 });
+    await until(() => said.some(t => t.includes("已导入")), "回执");
+    const m = worldSig.peek()!.meta;
+    assert.deepStrictEqual([m.planetRadiusKm, m.calendar], [3390, undefined]);
   });
   it("并入当前图：同样的回执，只说带进来的、不念当前图原有的，仍是一步撤销", async () => {
     mk();
@@ -187,6 +361,13 @@ describe("导入 GeoJSON：起讫相同的进回执、没建成不报已导入",
     undoWorld();
     assert.deepStrictEqual([worldSig.peek()!.nodes.length, canUndoSig.peek()], [1, false]);
   });
+  it("起讫相同的多过清单的五十条上限：回执的条数照实报", async () => {
+    mk();
+    setWorldState(normalizeWorld({ meta: { 名称: "原图" }, nodes: [] }));
+    await run({ ...GEO, features: Array.from({ length: 60 }, () => GEO.features[0]) }, "merge");
+    await until(() => said.length > 1, "回执");
+    assert.strictEqual(said[1], "提示 已导入 60 个地点　⚠ 其中 60 项起讫相同或倒置，任何时刻都不会出现　共 60 条提示");
+  });
   it("没有这种要素：回执与原来一字不差", async () => {
     mk();
     setWorldState(normalizeWorld({ meta: { 名称: "原图" }, nodes: [] }));
@@ -198,7 +379,7 @@ describe("导入 GeoJSON：起讫相同的进回执、没建成不报已导入",
     const { ctx, io } = mk();
     await io.boot();
     ctx.lib!.create = async () => { throw new Error("满了"); };
-    await run(GEO, "new");
+    await run(GEO, GEO_NEW);
     await until(() => said.some(t => t.startsWith("弹框")), "弹框");
     await new Promise(r => setTimeout(r, 30));
     assert.deepStrictEqual(said.slice(-1), ["弹框 「县治.geojson」入库失败：满了\n（浏览器存储可能已满——可先删掉几张地图，或改用「📁 链接文件夹」）"]);

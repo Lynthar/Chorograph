@@ -10,7 +10,7 @@ import { fcachePatch, fcacheRemove, folderCreate, folderList, folderMtime, folde
   folderReadWorldAt, folderUniqueFilename, folderWriteWorld, type DirHandleLike, type FolderCache, type FolderCacheEntry } from "../src/data/folder.ts";
 import { isStaleError, staleError, staleWrite } from "../src/data/guard.ts";
 import { openDB, reqP, txDone } from "../src/data/idb.ts";
-import { parseTemplates, pickCalendarCfg, removeTemplate, upsertTemplate, type CalTemplate } from "../src/data/calstore.ts";
+import { calendarOf, parseTemplates, pickCalendarCfg, removeTemplate, upsertTemplate, type CalTemplate } from "../src/data/calstore.ts";
 import { createTabSync, tabMapKey, TAB_WARN_OPEN, TAB_WARN_SAVED, type TabHello, type TabMsg } from "../src/data/tabsync.ts";
 
 let seq = 0;
@@ -261,22 +261,29 @@ describe("文件夹图库", () => {
     const dir = memDir("夹", { "甲.json": W("玄甲图"), "乙.json": W("乙图"), "备注.txt": "x", "子目录/": "" });
     const cache: Record<string, FolderCacheEntry> = {};
     const onCache = (fn: string, p: Partial<FolderCacheEntry>) => { fcachePatch({ 夹: cache }, "夹", fn, p); };
-    let ls = await folderList(dir, cache, onCache);
+    let ls = (await folderList(dir, cache, onCache)).maps;
     assert.deepStrictEqual(ls.map(e => e.id).sort(), ["乙.json", "甲.json"]);
     assert.strictEqual(ls.find(e => e.id === "甲.json")!.name, "玄甲图");
     assert.strictEqual(ls.find(e => e.id === "甲.json")!.counts.nodes, 1);
     const readsAfterFirst = dir._reads;
-    ls = await folderList(dir, cache, onCache);
+    ls = (await folderList(dir, cache, onCache)).maps;
     assert.strictEqual(dir._reads, readsAfterFirst, "缓存命中不应再读文件");
     dir._touch("乙.json", W("乙图新"));
-    ls = await folderList(dir, cache, onCache);
+    ls = (await folderList(dir, cache, onCache)).maps;
     assert.strictEqual(dir._reads, readsAfterFirst + 1, "外部改过的文件读一次刷新");
     assert.strictEqual(ls[0].id, "乙.json", "按修改时间倒序");
     assert.strictEqual(ls[0].name, "乙图新");
   });
+  it("列到一半文件夹失效：已列出的照给，连同出的错；列完了与空文件夹都没有错", async () => {
+    const dir = memDir("夹", { "甲.json": W("甲图") });
+    const gone = { ...dir, async *entries() { yield* dir.entries(); throw new Error("找不到文件夹"); } } as typeof dir;
+    const r = await folderList(gone, {});
+    assert.deepStrictEqual([r.maps.map(m => m.name), (r.err as Error).message], [["甲图"], "找不到文件夹"]);
+    assert.deepStrictEqual([(await folderList(dir, {})).err, await folderList(memDir("空"), {})], [null, { maps: [], err: null }]);
+  });
   it("坏 JSON 不炸：按文件名列出", async () => {
     const dir = memDir("夹", { "烂.json": "{x" });
-    const ls = await folderList(dir, {});
+    const ls = (await folderList(dir, {})).maps;
     assert.strictEqual(ls.length, 1);
     assert.strictEqual(ls[0].name, "烂");
   });
@@ -818,6 +825,8 @@ describe("侵蚀场缓存（data/fieldcache）", () => {
 });
 
 /* —— 中尺度稳态缓存（data/mesocache）：解逐位往返、换代清场、LRU 封顶 —— */
+import { tileCacheGet, tileCachePut } from "../src/data/tilecache.ts";
+import { TILE_VER } from "../src/core/tiles.ts";
 import { mesoCacheGet, mesoCachePut, MESO_CACHE_CAP } from "../src/data/mesocache.ts";
 import { MESO_VER } from "../src/core/gen2.ts";
 
@@ -854,6 +863,58 @@ describe("中尺度稳态缓存（data/mesocache）", () => {
   });
 });
 
+describe("图库写遇配额满：先清缓存库再写一次", () => {
+  const K = ERODE_VER + "-room", MK = "m" + MESO_VER + ":room", TK = ERODE_VER + "-room~t" + TILE_VER;
+  const fill = async (): Promise<void> => {
+    await fieldCachePut(K, { data: new Float32Array(4), eroded: true, cols: 2, rows: 2, step: 1, bb: { lonMin: 0, lonMax: 2, latMin: 0, latMax: 2 } });
+    await mesoCachePut(MK, { h: new Float64Array(2), rcv: new Int32Array(2) });
+    await tileCachePut(TK, new Float32Array(4));
+  };
+  const left = async (): Promise<boolean[]> => [!!await fieldCacheGet(K), !!await mesoCacheGet(MK), !!await tileCacheGet(TK)];
+  /** 往 maps 表的前 n 次写按 err 失败 */
+  const failing = async (n: number, err: () => Error, f: () => Promise<void>): Promise<void> => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (this: IDBObjectStore, ...a: Parameters<typeof put>) {
+      if (this.name === "maps" && n-- > 0) throw err();
+      return put.apply(this, a);
+    };
+    try { await f(); } finally { IDBObjectStore.prototype.put = put; }
+  };
+  const quota = () => new DOMException("", "QuotaExceededError");
+  const W = (名称: string) => ({ meta: { 名称 }, factions: [], nodes: [], edges: [], decor: [], terrainOverrides: [], units: [] }) as never;
+
+  it("新建与保存：三个缓存库清空，这一笔存得进去", async t => {
+    t.mock.method(console, "warn", () => {});
+    const lib = await freshLib();
+    await fill();
+    assert.deepStrictEqual(await left(), [true, true, true]);
+    let id = "";
+    await failing(1, quota, async () => { id = (await lib.create(W("甲"))).id; });
+    assert.deepStrictEqual(await left(), [false, false, false]);
+    assert.strictEqual((await lib.getWorld(id))!.meta.名称, "甲");
+    await fill();
+    await failing(1, quota, async () => { await lib.save(id, W("乙")); });
+    assert.deepStrictEqual(await left(), [false, false, false]);
+    assert.strictEqual((await lib.getWorld(id))!.meta.名称, "乙");
+    assert.strictEqual((await lib.list()).length, 1);
+    lib.close();
+  });
+  it("清了还是满：照旧报配额错，只再试一次", async t => {
+    t.mock.method(console, "warn", () => {});
+    const lib = await freshLib();
+    await failing(2, quota, async () => { await assert.rejects(lib.create(W("甲")), { name: "QuotaExceededError" }); });
+    assert.deepStrictEqual(await lib.list(), []);
+    lib.close();
+  });
+  it("别的写失败不动缓存", async () => {
+    const lib = await freshLib();
+    await fill();
+    await failing(1, () => new Error("坏了"), async () => { await assert.rejects(lib.create(W("甲")), /坏了/); });
+    assert.deepStrictEqual(await left(), [true, true, true]);
+    lib.close();
+  });
+});
+
 describe("历法模板库 data/calstore（2026-08-19：图库页存模具，建图时整份拷进 meta）", () => {
   it("pickCalendarCfg 只留认得的键，坏值当没给（模板是本机自由数据）", () => {
     assert.deepStrictEqual(pickCalendarCfg({ months: 10, dpm: 36, era: " 启 ", junk: 1, __proto__: { x: 1 } } as never),
@@ -865,6 +926,15 @@ describe("历法模板库 data/calstore（2026-08-19：图库页存模具，建�
       {}, "与缺省同值不落盘；已退役的旧键（年号/时段）一并当没给");
     assert.deepStrictEqual(pickCalendarCfg({ kind: "earth", months: 10 } as never), { kind: "earth" }, "earth 不读其余键，同 calOf");
     assert.deepStrictEqual(pickCalendarCfg("坏" as never), {});
+  });
+  it("calendarOf：下拉选中的一项折成历法；内置默认、空模板与找不到的模板都不落盘；拿到的是拷贝", () => {
+    const list: CalTemplate[] = [{ id: "a", 名称: "启元", cfg: { era: "启", monthLens: [31, 28] } }, { id: "b", 名称: "空", cfg: {} }];
+    assert.deepStrictEqual(calendarOf("earth", list), { kind: "earth" });
+    const c = calendarOf("a", list)!;
+    assert.deepStrictEqual(c, { era: "启", monthLens: [31, 28] });
+    c.monthLens!.push(9);
+    assert.deepStrictEqual(list[0].cfg.monthLens, [31, 28]);
+    for (const s of ["default", "b", "没有"]) assert.strictEqual(calendarOf(s, list), undefined, s);
   });
 
   it("parseTemplates：缺 id/名称的跳过、cfg 过筛、非数组返空", () => {

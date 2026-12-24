@@ -1,7 +1,7 @@
 /* 分块精修的块缓存：按 core/tiles.tileKey 内容寻址存块心（每块约 1 MB，一张大陆级图一百多块）。
    与侵蚀场缓存分库：块的写入量大，配额出事只清本库，不连累整场缓存；同为性能层，任何失败都静默降级为「未命中→照旧重算」。
    条目按 touch 表的时间戳 LRU 封顶；开库时清掉算法代号或块代号不同的存货。 */
-import { openDB, reqP, txDone } from "./idb.ts";
+import { clearStores, openDB, reqP, txDone } from "./idb.ts";
 import { ERODE_VER } from "../core/erode.ts";
 import { TILE_VER } from "../core/tiles.ts";
 
@@ -76,6 +76,12 @@ export async function tileCachePut(key: string, data: Float32Array, now = Date.n
     await txDone(t2);
   } catch (e) {
     moan(e);
-    try { const t = db.transaction(STORES, "readwrite"); for (const s of STORES) t.objectStore(s).clear(); await txDone(t); } catch { /* 尽力而为 */ }
+    await tileCacheClear();
   }
+}
+
+/** 整库清空，把地方让给图库（尽力而为，永不抛） */
+export async function tileCacheClear(): Promise<void> {
+  const db = await open();
+  if (db) try { await clearStores(db, STORES); } catch (e) { moan(e); }
 }

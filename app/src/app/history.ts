@@ -15,8 +15,17 @@ export function terrMetaKey(m: Meta): string {
   return JSON.stringify([m.bbox, m.terrain, m.genSeed, m.reliefSeed, m.genStyle, m.genVer, m.genLand, m.genMtn, m.genIsl, m.relief, m.outside, m.gridN, m.worldModel, m.mapKind,
     m.elevUnitM, m.kmPerDeg, m.planetRadiusKm, m.erode]);
 }
+/** 地形底稿不可变且大，按对象记个号代替串化：换了一份就是换了号 */
+const snapIds = new WeakMap<TerrainSnap, number>();
+let snapSeq = 0;
+function snapId(s: TerrainSnap | undefined): number {
+  if (!s) return 0;
+  let id = snapIds.get(s);
+  if (id == null) snapIds.set(s, id = ++snapSeq);
+  return id;
+}
 export function terrKey(w: World): string {
-  return terrMetaKey(w.meta || {}) + JSON.stringify([w.terrainOverrides, w.heightOverrides, w.upliftOverrides, w.baseOverrides]);
+  return terrMetaKey(w.meta || {}) + JSON.stringify([w.terrainOverrides, w.heightOverrides, w.upliftOverrides, w.baseOverrides, snapId(w.terrainSnap)]);
 }
 
 /** 地形域键（体积大头且多数编辑步不动）；其余键全归对象域 */

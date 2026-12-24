@@ -50,10 +50,12 @@ export interface FolderMapEntry {
   thumb?: string; view?: FolderCacheEntry["view"]; year?: number; updatedAt: number;
 }
 
-/** 列目录：仅 .json 文件；缓存命中且 mtime 未变则不读文件，否则读一次刷新名称+统计。 */
+/** 列目录：仅 .json 文件；缓存命中且 mtime 未变则不读文件，否则读一次刷新名称+统计。
+    err＝列到一半出的错（文件夹没了、权限被收回），maps 是已列出的那部分；列完了＝null */
 export async function folderList(dir: DirHandleLike, cache: Record<string, FolderCacheEntry>,
-  onCache?: (fn: string, patch: Partial<FolderCacheEntry>) => void): Promise<FolderMapEntry[]> {
+  onCache?: (fn: string, patch: Partial<FolderCacheEntry>) => void): Promise<{ maps: FolderMapEntry[]; err: unknown }> {
   const out: FolderMapEntry[] = [];
+  let err: unknown = null;
   try {
     for await (const [name, h] of dir.entries()) {
       if (h.kind !== "file" || !/\.json$/i.test(name)) continue;
@@ -74,8 +76,8 @@ export async function folderList(dir: DirHandleLike, cache: Record<string, Folde
       }
       out.push(ent);
     }
-  } catch { /* 句柄失效/权限被收回：返回已收集部分 */ }
-  return out.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  } catch (e) { err = e; }
+  return { maps: out.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)), err };
 }
 
 /** 读世界连同它的版本号。⚠ **必须出自同一个 File 对象**：File 是取得那一刻的快照，

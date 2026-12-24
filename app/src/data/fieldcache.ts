@@ -13,7 +13,7 @@
    可到 ~79MB＝最坏 ~630MB，超配额由下述清仓兜底）；
    开库时清掉算法代号不同的存货（键前缀即代号，openKeyCursor 不掏兆级的值）；
    配额写失败时整仓清空——省时层绝不挤占数据层的存储余量。 */
-import { openDB, reqP, txDone } from "./idb.ts";
+import { clearStores, openDB, reqP, txDone } from "./idb.ts";
 import { ERODE_VER } from "../core/erode.ts";
 import type { ElevField } from "../core/elev.ts";
 
@@ -111,11 +111,12 @@ export async function fieldCachePut(key: string, f: ElevField, now = Date.now())
     await txDone(t2);
   } catch (e) {
     moan(e);
-    /* 配额吃紧的环境里主动清仓让位给图库（写都写不进＝缓存已无意义） */
-    try {
-      const t = db.transaction(STORES, "readwrite");
-      for (const s of STORES) t.objectStore(s).clear();
-      await txDone(t);
-    } catch { /* 尽力而为 */ }
+    await fieldCacheClear();   // 写都写不进＝配额吃紧，缓存已无意义
   }
+}
+
+/** 整库清空，把地方让给图库（尽力而为，永不抛） */
+export async function fieldCacheClear(): Promise<void> {
+  const db = await open();
+  if (db) try { await clearStores(db, STORES); } catch (e) { moan(e); }
 }

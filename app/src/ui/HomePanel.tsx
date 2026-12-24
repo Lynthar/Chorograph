@@ -64,7 +64,10 @@ export function HomePanel() {
               </article>
             );
           })}
-          {!v.entries.length && (v.source === "folder"
+          {v.error != null && <div class="hm-empty">{v.source === "folder"
+            ? <>⚠ <b>文件夹「{v.folderName}」读不到了</b>：{v.error}<br />硬盘拔了、文件夹被移走或删除、读写权限被收回都会这样。接回来之后刷新本页，或用上面的「📁 更换文件夹」重新选。</>
+            : <>⚠ <b>图库打不开</b>：{v.error}<br />已有的地图读不到，新建和导入也存不进去；处理好之后刷新本页。</>}</div>}
+          {!v.entries.length && v.error == null && (v.source === "folder"
             ? <div class="hm-empty">文件夹 <b>{v.folderName}</b> 里还没有地图。<br />点「🆕 新建地图」在此创建一张，或把导出的 .json 放进这个文件夹。</div>
             /* 首启二选一：图库为空＝首次到访（删光地图后重现属合理），给两张大卡代替空态小字 */
             : <div class="hm-choice">

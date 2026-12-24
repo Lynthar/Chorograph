@@ -56,6 +56,11 @@ describe("撤销栈", () => {
     const c = mkWorld({ terrainOverrides: [{ lon: 1, lat: 2, t: "forest" }] });
     assert.notStrictEqual(terrKey(a), terrKey(c));
     assert.notStrictEqual(terrKey(a), terrKey(mkWorld({ ...a, upliftOverrides: [{ lon: 1, lat: 2, peakM: 3000 }] })), "画抬升进地形键（撤销它要重建）");
+    const snap = (h: string) => ({ bb: { lonMin: 0, lonMax: 1, latMin: 0, latMax: 1 }, step: 1, cols: 1, rows: 1, names: [], sea: 0, runs: [], hstep: 1, hcols: 1, hrows: 1, h });
+    const s1 = snap("AAAA"), withSnap = mkWorld({ ...a, terrainSnap: s1 });
+    assert.notStrictEqual(terrKey(a), terrKey(withSnap), "地形底稿进地形键（换掉或撤回它要重建）");
+    assert.notStrictEqual(terrKey(withSnap), terrKey(mkWorld({ ...a, terrainSnap: snap("AAAB") })));
+    assert.strictEqual(terrKey(withSnap), terrKey(mkWorld({ ...a, terrainSnap: s1 })), "同一份底稿＝地形没变");
     for (const m of [{ outside: "land" }, { gridN: 300 }, { relief: 0.5 }, { worldModel: "flat" }, { kmPerDeg: 50 }, { elevUnitM: 1000 }, { genSeed: 7 }, { reliefSeed: 9 }, { erode: "base" }] as const)
       assert.notStrictEqual(terrKey(a), terrKey(mkWorld({ ...a, meta: { ...a.meta, ...m } })), JSON.stringify(m));
   });

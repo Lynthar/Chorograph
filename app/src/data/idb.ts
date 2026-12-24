@@ -28,3 +28,10 @@ export function txDone(t: IDBTransaction): Promise<void> {
     t.onabort = () => rej(t.error);
   });
 }
+
+/** 清空几张表 */
+export function clearStores(db: IDBDatabase, names: readonly string[]): Promise<void> {
+  const t = db.transaction(names as string[], "readwrite");
+  for (const n of names) t.objectStore(n).clear();
+  return txDone(t);
+}

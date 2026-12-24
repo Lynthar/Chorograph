@@ -7,6 +7,7 @@ import {
   convertGeoJSON, GEO_CAPS, GEO_LINE_TYPES, guessMapping, guessNodeType, padBBox,
   parseGeoYear, rasterizePolys, scanGeoJSON, simplifyLine, type GeoMapping
 } from "../src/core/geojson.ts";
+import { calOf, fmtYear } from "../src/core/calendar.ts";
 import { eachPaintCenter } from "../src/core/territory.ts";
 import { mapFrame } from "../src/core/frame.ts";
 import { validateWorld } from "../src/core/validate.ts";
@@ -148,20 +149,33 @@ describe("字段映射猜测（guessMapping / guessNodeType）", () => {
 });
 
 describe("年份解析（parseGeoYear）", () => {
-  it("数字、纯年、ISO 日期、负年、BC 与公元前", () => {
-    assert.equal(parseGeoYear(1644), 1644);
-    assert.equal(parseGeoYear("1644"), 1644);
-    assert.equal(parseGeoYear("1644-01-01"), 1644);
-    assert.equal(parseGeoYear("-0221"), -221);
-    assert.equal(parseGeoYear("221 BC"), -221);
-    assert.equal(parseGeoYear("公元前221年"), -221);
-    assert.equal(parseGeoYear("AD 1644"), 1644);
-    assert.equal(parseGeoYear(0), 0);
+  const custom = calOf({}), earth = calOf({ kind: "earth" });
+  /** [原值, 非公元历收成几, 公元历的图上读作] */
+  const table = (rows: [unknown, number, string][]): void => {
+    for (const [v, raw, shown] of rows) {
+      const say = `${typeof v} ${String(v)}`;
+      assert.equal(parseGeoYear(v, false), raw, say);
+      assert.equal(fmtYear(custom, parseGeoYear(v, false)!), "SE" + raw, say);
+      assert.equal(fmtYear(earth, parseGeoYear(v, true)!), shown, say);
+    }
+  };
+  it("公元后与 0 两种历法同样收：数值、纯年、ISO 日期、AD；公元历没有 0 年，0＝前 1 年", () => {
+    table([[1644, 1644, "公元1644"], ["1644", 1644, "公元1644"], ["0221", 221, "公元221"], ["1644-01-01", 1644, "公元1644"],
+      ["AD 1644", 1644, "公元1644"], [1, 1, "公元1"], [0, 0, "公元前1"], ["0", 0, "公元前1"], ["0000", 0, "公元前1"]]);
+  });
+  it("带负号的数值与不补零的整数串：公元历读成公元前 N 年", () => {
+    table([[-221, -221, "公元前221"], ["-221", -221, "公元前221"], [-1, -1, "公元前1"], ["-1", -1, "公元前1"], ["-1046", -1046, "公元前1046"]]);
+  });
+  it("ISO 写法（补零到四位，或后面带月）：公元历按天文纪年读，-0221＝前 222 年", () => {
+    table([["-0221", -221, "公元前222"], ["-0001", -1, "公元前2"], ["-0221-08", -221, "公元前222"], ["-0221-08-02", -221, "公元前222"], ["-1046-01-20", -1046, "公元前1047"]]);
+  });
+  it("写明 BC / 公元前 N：公元历读出来还是公元前 N", () => {
+    table([["221 BC", -221, "公元前221"], ["221 BCE", -221, "公元前221"], ["221 B.C.", -221, "公元前221"], ["公元前221年", -221, "公元前221"], ["公元前1年", -1, "公元前1"]]);
   });
 
   it("认不出与离谱量级一律 null（不能让坏值当成合法年份落盘）", () => {
     for (const v of ["", "   ", "未详", null, undefined, {}, [], NaN, Infinity, 1e7, "12345678"])
-      assert.equal(parseGeoYear(v), null, String(v));
+      for (const e of [false, true]) assert.equal(parseGeoYear(v, e), null, String(v));
   });
 });
 

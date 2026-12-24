@@ -19,15 +19,17 @@ import { DEFAULT_BBOX } from "../core/types.ts";
 import type { CalendarCfg, Climate, GenStyle, MarkShape, Meta, TerrainMode, TplKind, WorldModel } from "../core/types.ts";
 import { CLIMATE, CLIMATE_ORDER, MARK_PX, MARK_SHAPES, PERIOD_NAME } from "../core/constants.ts";
 import { SNOW_M, exagFor, exagSetOf } from "../render/material.ts";
-import { tget } from "../core/util.ts";
+import { errText, tget } from "../core/util.ts";
 import { gridGeom, gridStepDeg } from "../core/grid.ts";
 import { frameLonRef, kmPerDeg, flatKmPerDeg, lonRefOf } from "../core/geo.ts";
 import { brushRadiusCells, brushActualKm, fmtBrushKm, BRUSH_NOTCHES } from "../core/brush.ts";
 import { calOverlaySig, calTemplatesSig, closeSettings, edgeSeaSig, isTacSig, libActionsSig, mutateWorld, prefsOpenSig, selSig, settingsSig, showToast, worldSig, readOnlySig, type SettingsMode } from "../app/state.ts";
 import { regenRivers, setErodeMode, setLonRef } from "../app/editops.ts";
-import { pickCalendarCfg } from "../data/calstore.ts";
+import { calendarOf, pickCalendarCfg } from "../data/calstore.ts";
 import { fmtBytes, requestPersist, storageState, type StorageState } from "../data/persist.ts";
 import { useModalFocus } from "./modal.ts";
+import { snapNumInput } from "./numfield.ts";
+import { calendarOptions } from "./calendarOptions.tsx";
 import { ERODE_MODES, erodeMode, workScaleOf, type ErodeMode } from "../core/erode.ts";
 
 const randSeed = (v2: boolean) => Math.floor(Math.random() * (v2 ? GEN2_SEED_MAX : GEN_SEED_MAX)) + 1;
@@ -162,19 +164,7 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
      战术分支恒平面，故有效形态＝tacNew ? flat : model。 */
   const [model, setModel] = useState<WorldModel>((base?.worldModel === "flat" ? "flat" : "sphere") as WorldModel);
   const snapNum = (lo: number, hi: number, dflt: number, 名: string, unit = "") =>
-    (e: Event): void => {
-      const el = e.currentTarget as HTMLInputElement;
-      let v = parseFloat(el.value), msg = "";
-      if (el.validity.badInput || !isFinite(v)) { v = dflt; msg = `${名}只收数字，已回到 ${dflt}${unit}`; }
-      else if (v < lo || v > hi) {
-        const c = Math.min(hi, Math.max(lo, v));
-        msg = `${名} ${v}${unit} 超出 ${lo}~${hi}${unit}，已钳到 ${c}${unit}`;
-        v = c;
-      }
-      el.value = String(v);
-      setNumWarn(msg);
-      bumpRo();
-    };
+    (e: Event): void => { setNumWarn(snapNumInput(e.currentTarget as HTMLInputElement, lo, hi, dflt, 名, unit)); bumpRo(); };
   /** 经纬四框是**一体**的（跨度红线管的是两两之差），故一处改动即整框过 clampWorldBBox 再写回 */
   const snapBox = (): void => {
     const el = box.current;
@@ -327,16 +317,8 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
     /* 历法（仅 create 模式有选择器）：全默认（custom·SE·12×30）不落盘，保持旧档形状 */
     const kindEl = box.current!.querySelector<HTMLSelectElement>("#sw_calkind");
     if (kindEl) {
-      const v = kindEl.value;
-      if (v === "earth") spec.calendar = { kind: "earth" };
-      else if (v === "keep") { const c = pickCalendarCfg((base && base.calendar) || {}); if (Object.keys(c).length) spec.calendar = c; }
-      else if (v !== "default") {
-        /* 模板整份拷进 meta.calendar 并就此冻结——之后改模板不追改已建的图（历法一改，
-           已存日戳全要重释）。空配置（等于内置默认）照旧不落盘，保持旧档形状。 */
-        const t = calTemplatesSig.peek().find(x => x.id === v);
-        const c = t ? pickCalendarCfg(t.cfg) : {};
-        if (Object.keys(c).length) spec.calendar = c;
-      }
+      const c = kindEl.value === "keep" ? pickCalendarCfg((base && base.calendar) || {}) : calendarOf(kindEl.value, calTemplatesSig.peek());
+      if (c && Object.keys(c).length) spec.calendar = c;
     }
     return spec;
   };
@@ -713,11 +695,7 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
             {/* ⚠ 选中态落在 option 的 selected 上：核心 Preact 的 <select defaultValue> 不生效 */}
             <select id="sw_calkind" aria-label="纪年历法" onChange={e => setCalSel((e.currentTarget as HTMLSelectElement).value)}>
               {baseCalKeep && <option value="keep" selected={calSel === "keep"}>沿用原图的历法</option>}
-              <option value="default" selected={calSel === "default"}>默认架空历法（12 月 × 30 日）</option>
-              {calTemplatesSig.value.map(t => (
-                <option key={t.id} value={t.id} selected={calSel === t.id}>{t.名称}</option>
-              ))}
-              <option value="earth" selected={calSel === "earth"}>真实地球历法（公元）</option>
+              {calendarOptions(calSel)}
             </select>
             <button type="button" class="tbtn" title="自定义架空历法（月名/月长/每日时数）并命名存下"
               onClick={() => { calOverlaySig.value = true; }}>📅 编辑历法…</button>
@@ -770,8 +748,10 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
                 const f = el.files && el.files[0];
                 el.value = "";
                 if (!f) return;
-                try { acts?.replaceCurrent(JSON.parse(await f.text()), f.name); closeSettings(); }
-                catch (err) { alert("JSON 解析失败：" + (err as Error).message); }
+                let raw: unknown;
+                try { raw = JSON.parse(await f.text()); }
+                catch (err) { alert(`「${f.name}」不是有效 JSON：${errText(err)}`); return; }
+                acts?.replaceCurrent(raw, f.name); closeSettings();
               }} />
           </div>
           <div class="hint">{ro

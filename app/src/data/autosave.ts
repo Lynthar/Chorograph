@@ -14,6 +14,7 @@ export interface Autosave {
    */
   adopt(write: Promise<void>): void;
   readonly pending: boolean;
+  /** 作废防抖、不再算脏，什么都不写（换图之后，脏的是上一张） */
   dispose(): void;
 }
 

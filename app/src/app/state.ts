@@ -15,7 +15,7 @@ import { createHistory, terrKey } from "./history.ts";
 import { opsOf, removeDecor, removeEdgeAt, removeFaction, removeNode, removeUnit } from "./editops.ts";
 import { loadTemplates, type CalTemplate } from "../data/calstore.ts";
 import type { Climate } from "../core/types.ts";
-import type { GeoMapping, GeoScan } from "../core/geojson.ts";
+import type { GeoMapping, GeoNewMap, GeoScan } from "../core/geojson.ts";
 import type { DemEstimate, DemFileInfo, DemImportReq, DemKind, DemProgress } from "../core/demimport.ts";
 import type { ComputedRoute, RoutePoint } from "../core/route.ts";
 import type { Leg } from "../core/units.ts";
@@ -112,7 +112,7 @@ export const flyReqSig = signal<FlyReq | null>(null);
 export interface LibCounts { nodes?: number; factions?: number; events?: number; tac?: number; units?: number }
 export interface LibEntry { id: string; name: string; counts?: LibCounts; updatedAt?: number; thumb?: string | null }
 export interface LibView {
-  available: boolean;                    // IndexedDB 打得开
+  error: string | null;                  // 图库读不到的原因（浏览器库打不开，或文件夹失效）；null＝读得到
   open: boolean;                         // 开始界面可见
   source: "browser" | "folder";
   folderName: string | null;
@@ -120,7 +120,7 @@ export interface LibView {
   mapId: string | null;                  // 当前图（决定「↩ 返回当前地图」）
   entries: LibEntry[];
 }
-export const libViewSig = signal<LibView>({ available: false, open: false, source: "browser", folderName: null, fsSupported: false, mapId: null, entries: [] });
+export const libViewSig = signal<LibView>({ error: null, open: false, source: "browser", folderName: null, fsSupported: false, mapId: null, entries: [] });
 export interface LibActions {
   toggle(): void; open(id: string): void; remove(id: string): void;
   importFiles(files: File[]): void; exportCurrent(): void; newFromSample(kind?: SampleKind): void;
@@ -207,7 +207,7 @@ export interface GeoImportReq {
   canMerge: boolean;                 // 有打开的图、且不是只读态
   curName: string;
   defaultTarget: "new" | "merge";
-  onApply(map: GeoMapping, target: "new" | "merge"): void;
+  onApply(map: GeoMapping, into: "merge" | GeoNewMap): void;   // 并入当前图，或按给的半径与历法新建一张
 }
 export const geoImportSig = signal<GeoImportReq | null>(null);
 export type SettingsMode = "app" | "create";
@@ -452,6 +452,34 @@ export function endStroke(): void {
   strokeVer = -1;
 }
 
+/** 整份世界换掉时作废的会话态：选中、分析与视域的结果都指着换掉的那份。撤销重做、替换当前图、换图共用，在 batch 里调 */
+function dropWorldRefs(): void {
+  stopPlay();   // 停播：计时器会接着推新世界的时刻
+  selSig.value = null;
+  routePtsSig.value = []; routeResSig.value = null;
+  linkFromSig.value = null;
+  cancelOpDraw(); clearOpSel();
+  unitLegsSig.value = new Map();
+  visMaskSig.value = noMasks(); detectSig.value = new Map(); visFailSig.value = false;
+}
+
+/** 用另一份世界（已规范化）替换当前图的内容，算一步撤销。没开图或只读＝不动，返 false */
+export function replaceWorld(next: World): boolean {
+  let done = false;
+  batch(() => {
+    mutateWorld(w => {
+      for (const k of Object.keys(w)) delete w[k];
+      Object.assign(w, next);
+      done = true;
+    }, { grid: true });
+    if (!done) return;
+    dropWorldRefs();
+    hoverSig.value = null; marchCheckSig.value = null;
+    yearSig.value = yearRangeOf(next, yearSig.peek()).year;   // 两份的时基可能不同（日戳与年份），不钳＝时段过滤全空、一片白图
+  });
+  return done;
+}
+
 function applyRestored(cur: World, snapshot: World): void {
   const restored = normalizeWorld(snapshot);
   /* 地貌涂改内容没变就沿用当前数组（现状与手动档下侵蚀看到的那份互相也认）：host 按引用认类型网格，
@@ -462,13 +490,7 @@ function applyRestored(cur: World, snapshot: World): void {
   if (restored.baseOverrides?.terrain) restored.baseOverrides.terrain = kept(restored.baseOverrides.terrain);
   const gridChanged = terrKey(cur) !== terrKey(restored);   // 地形没变就不重建（撤销秒回）
   batch(() => {
-    stopPlay();                                            // 撤销/重做换世界：停播，避免计时器推新态
-    selSig.value = null;                                    // 旧引用失效，与旧版一致
-    routePtsSig.value = []; routeResSig.value = null;
-    linkFromSig.value = null;
-    cancelOpDraw(); clearOpSel();
-    unitLegsSig.value = new Map();                          // 部队可达性缓存失效（外壳按新网格重算）
-    visMaskSig.value = noMasks(); detectSig.value = new Map(); visFailSig.value = false;
+    dropWorldRefs();
     worldSig.value = restored;
     yearSig.value = yearRangeOf(restored, yearSig.peek()).year;
     if (gridChanged) gridVerSig.value++;
@@ -492,15 +514,10 @@ export function redoWorld(): void {
 /** 换世界：赋值 + 年份按新世界范围钳制 + 清撤销栈/选中/分析态（对应旧 enterWorld） */
 export function setWorldState(w: World): void {
   batch(() => {
-    stopPlay();                        // 换图：停播（覆盖战术图父子导航/replaceCurrent 等非 goHome 路径）
+    dropWorldRefs();
     hist.clear();
     syncHistFlags();
-    selSig.value = null; hoverSig.value = null;
-    routePtsSig.value = []; routeResSig.value = null;
-    linkFromSig.value = null;
-    cancelOpDraw(); clearOpSel();
-    unitLegsSig.value = new Map(); marchCheckSig.value = null;
-    visMaskSig.value = noMasks(); detectSig.value = new Map(); visFailSig.value = false;
+    hoverSig.value = null; marchCheckSig.value = null;
     spotTableSig.value = null;
     ruleFieldSig.value = null; ruleLanded = null;   // 新图的规则场还没落定：上一张图的场不留给新图的规则消费者
     worldSig.value = w;

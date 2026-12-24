@@ -1,7 +1,7 @@
 /* 中尺度稳态缓存：按 core/gen2.mesoKey 内容寻址存稳态解（高程 Float64 + 流向 Int32，整球图约 18 MB），重开图免去 6–30 s 的求解。
    存解本身而不是派生的基底：画抬升的影响带重解要求起点与现算逐位同。同为性能层，任何失败都静默降级为「未命中→照旧现算」。
    独立成库：侵蚀场缓存开库时会清掉不是侵蚀算法代号开头的键。条目按 touch 表的时间戳 LRU 封顶；开库时清掉中尺度代号不同的存货。 */
-import { openDB, reqP, txDone } from "./idb.ts";
+import { clearStores, openDB, reqP, txDone } from "./idb.ts";
 import { MESO_VER, type Gen2Sg } from "../core/gen2.ts";
 
 const DB = "yutu2-mesocache";
@@ -75,6 +75,12 @@ export async function mesoCachePut(key: string, sg: Gen2Sg, now = Date.now()): P
     await txDone(t2);
   } catch (e) {
     moan(e);
-    try { const t = db.transaction(STORES, "readwrite"); for (const s of STORES) t.objectStore(s).clear(); await txDone(t); } catch { /* 尽力而为 */ }
+    await mesoCacheClear();
   }
+}
+
+/** 整库清空，把地方让给图库（尽力而为，永不抛） */
+export async function mesoCacheClear(): Promise<void> {
+  const db = await open();
+  if (db) try { await clearStores(db, STORES); } catch (e) { moan(e); }
 }

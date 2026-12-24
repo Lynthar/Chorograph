@@ -9,6 +9,9 @@ import type { World } from "../core/types.ts";
 import { openDB, reqP, txDone } from "./idb.ts";
 import { staleError, staleWrite } from "./guard.ts";
 import { newId } from "../core/util.ts";
+import { fieldCacheClear } from "./fieldcache.ts";
+import { mesoCacheClear } from "./mesocache.ts";
+import { tileCacheClear } from "./tilecache.ts";
 
 export const LIB_DB = "yutu2";
 
@@ -67,6 +70,17 @@ function applyDefined<T extends object>(dst: T, patch: Partial<T>): T {
   return dst;
 }
 
+/** 图库写遇配额满：清掉三个缓存库（重算得回来，最多能占一个多 GB）再写一次；还是写不进就照抛 */
+async function withRoom<T>(write: () => Promise<T>): Promise<T> {
+  try { return await write(); }
+  catch (e) {
+    if ((e as { name?: unknown } | null)?.name !== "QuotaExceededError") throw e;
+    console.warn("浏览器存储满了：清空地形缓存后重写图库，下次开图要重算地形");
+    await Promise.all([fieldCacheClear(), mesoCacheClear(), tileCacheClear()]);
+    return write();
+  }
+}
+
 export async function openLibrary(dbName: string = LIB_DB): Promise<Library> {
   const db = await openDB(dbName, 1, d => {
     if (!d.objectStoreNames.contains("maps")) d.createObjectStore("maps");
@@ -102,38 +116,42 @@ export async function openLibrary(dbName: string = LIB_DB): Promise<Library> {
         id: newMapId(), name: (w.meta && w.meta.名称) || "未命名",
         createdAt: now, updatedAt: now, counts: countsOf(w), thumb: null
       }, over);
-      const t = db.transaction(["maps", "meta"], "readwrite");
-      t.objectStore("maps").put(w, entry.id);
-      t.objectStore("meta").put(entry);
-      await txDone(t);
+      await withRoom(async () => {
+        const t = db.transaction(["maps", "meta"], "readwrite");
+        t.objectStore("maps").put(w, entry.id);
+        t.objectStore("meta").put(entry);
+        await txDone(t);
+      });
       seen.set(entry.id, { ...entry });
       return entry;
     },
-    async save(id, world, snap = {}, at, base) {
-      /* 读比写同事务（IDB 对同一 store 的 readwrite 事务串行）＝守卫真原子；
-         ⚠ 先读后写：拦下时 t.abort() 才有东西可回滚，原先「先 put maps 再读 meta」拦不干净。 */
-      const t = db.transaction(["maps", "meta"], "readwrite");
-      const metaStore = t.objectStore("meta");
-      const e = (await reqP(metaStore.get(id))) as MapEntry | undefined;
-      if (staleWrite(base, e ? e.updatedAt : null)) {
-        t.abort();   // ⚠ 不能再走 txDone：abort 会让它 reject，没人 await 即成 unhandled rejection
-        throw staleError({ base: base as number, cur: (e as MapEntry).updatedAt });
-      }
-      const now = at ?? Date.now();
-      /* 条目不存在＝这张图已被移出图库（另一处删了）。原先只 put maps 不写 meta，留下的是
-         列表里看不见、却占着配额的孤儿 world，底栏还报「已自动保存」＝假已保存（审计修过的
-         同一类症）。按守卫「无证据不拦」之规，这里把条目一并重建＝把图恢复回图库。 */
-      const ent: MapEntry = e ?? { id, name: "未命名", createdAt: now, updatedAt: now, counts: countsOf(world), thumb: null };
-      ent.name = (world.meta && world.meta.名称) || "未命名";
-      ent.counts = countsOf(world);
-      applyDefined(ent, snap);
-      ent.updatedAt = now;
-      t.objectStore("maps").put(world, id);
-      metaStore.put(ent);
-      t.commit();   // 写完就提交：离页时这一单若还在途，等不到页面自己收尾
-      await txDone(t);
-      seen.set(id, { ...ent });
-      return now;
+    save(id, world, snap = {}, at, base) {
+      return withRoom(async () => {
+        /* 读比写同事务（IDB 对同一 store 的 readwrite 事务串行）＝守卫真原子；
+           ⚠ 先读后写：拦下时 t.abort() 才有东西可回滚，原先「先 put maps 再读 meta」拦不干净。 */
+        const t = db.transaction(["maps", "meta"], "readwrite");
+        const metaStore = t.objectStore("meta");
+        const e = (await reqP(metaStore.get(id))) as MapEntry | undefined;
+        if (staleWrite(base, e ? e.updatedAt : null)) {
+          t.abort();   // ⚠ 不能再走 txDone：abort 会让它 reject，没人 await 即成 unhandled rejection
+          throw staleError({ base: base as number, cur: (e as MapEntry).updatedAt });
+        }
+        const now = at ?? Date.now();
+        /* 条目不存在＝这张图已被移出图库（另一处删了）。原先只 put maps 不写 meta，留下的是
+           列表里看不见、却占着配额的孤儿 world，底栏还报「已自动保存」＝假已保存（审计修过的
+           同一类症）。按守卫「无证据不拦」之规，这里把条目一并重建＝把图恢复回图库。 */
+        const ent: MapEntry = e ?? { id, name: "未命名", createdAt: now, updatedAt: now, counts: countsOf(world), thumb: null };
+        ent.name = (world.meta && world.meta.名称) || "未命名";
+        ent.counts = countsOf(world);
+        applyDefined(ent, snap);
+        ent.updatedAt = now;
+        t.objectStore("maps").put(world, id);
+        metaStore.put(ent);
+        t.commit();   // 写完就提交：离页时这一单若还在途，等不到页面自己收尾
+        await txDone(t);
+        seen.set(id, { ...ent });
+        return now;
+      });
     },
     saveNow(id, world, snap = {}) {
       const prev = seen.get(id);
