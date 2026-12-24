@@ -1,7 +1,7 @@
 /* 程序化生成第二版（meta.terrain==="auto" 且 genVer===2）：宏观格上 骨架 → 抬升 → 稳态河流地形 → 高原与盆地 → 水汽 → 湖，
    再逐格派生地类、生态与连续基底。v1（core/terrain）一字不动，按 genVer 分流。
    ⚠ 跨引擎逐位确定：只用 + − × ÷ √、floor、整数哈希与字面常数；Math.sin/cos/exp/pow/log/hypot 不许进——流向树会把 1 ULP 放大成整片流域翻转。 */
-import { CLIMATE_ORDER, FP_CORE, FP_KW, LANDFORM_ORDER, MZ_MAX, RIV_WIDTH } from "./constants.ts";
+import { CLIMATE_ORDER, FP_CORE, FP_KW, LANDFORM_ORDER, MZ_MAX, RIV_WIDTH, sstep } from "./constants.ts";
 import { DEFAULT_BBOX, type BBox, type Climate, type Landform, type Meta } from "./types.ts";
 import type { FieldGeom } from "./elev.ts";
 import { buildMesh, cellRand, meshLocate, type Gen2Mesh } from "./gen2mesh.ts";
@@ -45,7 +45,6 @@ function sinR(x: number): number {
 const sinD = (d: number): number => sinR(d * D2R);
 export const cosD = (d: number): number => sinR((d + 90) * D2R);
 const clamp01 = (x: number): number => x < 0 ? 0 : x > 1 ? 1 : x;
-const sstep = (x: number): number => { const t = clamp01(x); return t * t * (3 - 2 * t); };
 
 /** mulberry32：种子 → [0,1) 序列 */
 function rng(seed: number): () => number {

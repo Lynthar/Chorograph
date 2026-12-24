@@ -51,6 +51,16 @@ describe("生成器 v2：确定性", () => {
       rivers: riverDigest(v2("multi", 7)),
     }, { mono: "1bac1d29", multi: "deb1e73e", isles: "6bd1d1ac", flat: "c19475bc", rivers: "b19d85d9" });
   });
+  /* 滑杆居中、纬度不过 54° 的图读不到各张数表的两头：改了那里，上面几枚哈希照旧，拉过滑杆的图与整球图的地形却变了 */
+  it("滑杆拉到两端的图、整球图与河流滑杆各档的哈希冻结", () => {
+    const ends = (st: "mono" | "multi" | "isles") => [0, 1].map(t => digest(v2(st, 7, { genLand: t, genMtn: t, genIsl: t }))).join(" ");
+    const globe = v2("multi", 7, { bbox: { lonMin: -180, lonMax: 180, latMin: -90, latMax: 90 } });
+    assert.deepStrictEqual({
+      mono: ends("mono"), multi: ends("multi"), isles: ends("isles"), globe: digest(globe) + " " + riverDigest(globe),
+      rivers: [[0, 0], [0.25, 0], [0.75, 1], [1, 1]].map(([genRiv, genWater]) => riverDigest(v2("multi", 7, { genRiv, genWater }))).join(" "),
+    }, { mono: "deadf949 57063280", multi: "328bbe9 9479981e", isles: "c97a8769 ed5fd9ee", globe: "3464723e bfd2a346", rivers: "faedfba bc6ed21c 9d580c17 78a490c" },
+      "已有的图下次打开地形或河就不是原来那张——生成数据要改得开新的 genVer，旧的那条路原样留着");
+  });
   /* 规则宏观格的双线性在每条节点线上折出整列同号的二阶差分（一致度≈1，晕渲成直缝）；节点抖开后折痕随节点弯折。
      一致度＝某列（行）陆格上二阶差分减去 ±3 格两处的均值后 |Σ| ÷ Σ|·|，取全图最大：大片缓坡整体弯曲时处处同号，不减会误报；
      ±3 格落在一个宏观格（缺省分辨率约 7–9 细格）之内，折痕不会被减掉。网格要用缺省分辨率，粗网格量不出格线 */

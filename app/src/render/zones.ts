@@ -4,7 +4,7 @@ import { CLIMATE, CLIMATE_ORDER } from "../core/constants.ts";
 import { elevUnitM } from "../core/elev.ts";
 import type { ZoneField } from "../core/climzone.ts";
 import type { BBox, Climate, Meta } from "../core/types.ts";
-import { CLIM_STOPS, FX, climLook, climRampColor, rampColor, snowSpec } from "./material.ts";
+import { CLIM_STOPS, FX, climLook, climRampColor, rampColor, snowSpec, sstep01 } from "./material.ts";
 
 /** 档数：[0]＝未涂（meta.climate 那一档，可为出厂），1..6＝CLIMATE_ORDER */
 export const ZONE_N = 1 + CLIMATE_ORDER.length;
@@ -125,7 +125,6 @@ export function zoneLookTexels(Z: ZoneLooks): Float32Array {
 
 /** 权重低于它的档不算（省逐像素循环；最多丢千分之二的权重） */
 const W_EPS = 0.002;
-const sstep = (a: number, b: number, x: number): number => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
 /** 林线淡出与草甸色（CPU；GL 的 zoneTree 同式）：ecd＝未扭曲点的双线性画面场高程，dl＝未涂那一档的纬度改正。out＝[淡出, r, g, b(0..255)] */
 export function zoneTreeMix(Z: ZoneLooks, w: Float32Array, ecd: number, dl: number, out: Float32Array): Float32Array {
@@ -133,7 +132,7 @@ export function zoneTreeMix(Z: ZoneLooks, w: Float32Array, ecd: number, dl: numb
   for (let k = 0; k < ZONE_N; k++) {
     const L = Z.L[k];
     if (w[k] < W_EPS || !L.tree) continue;
-    const d = k === 0 ? dl : 0, t = w[k] * sstep(L.treeE + d, L.treeE + d + L.band, ecd);
+    const d = k === 0 ? dl : 0, t = w[k] * sstep01(L.treeE + d, L.treeE + d + L.band, ecd);
     f += t; r += t * L.meadow[0]; g += t * L.meadow[1]; b += t * L.meadow[2];
   }
   out[0] = f;
@@ -147,7 +146,7 @@ export function zoneColMix(Z: ZoneLooks, w: Float32Array, e: number, dl: number,
   for (let k = 0; k < ZONE_N; k++) {
     if (w[k] < W_EPS) continue;
     const L = Z.L[k], d = k === 0 ? dl : 0, c = L.n > 0 ? climRampColor(L, e, d) : rampColor(e), snE = Math.max(0, L.snow + d);
-    r += w[k] * c[0]; g += w[k] * c[1]; b += w[k] * c[2]; s += w[k] * sstep(snE, snE + FX.snowBand, e); ws += w[k];
+    r += w[k] * c[0]; g += w[k] * c[1]; b += w[k] * c[2]; s += w[k] * sstep01(snE, snE + FX.snowBand, e); ws += w[k];
   }
   out[0] = r / ws; out[1] = g / ws; out[2] = b / ws; out[3] = s / ws;
   return out;

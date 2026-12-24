@@ -1,7 +1,7 @@
 /* 曲流：带逐点强度 mz 的河在柔化后的底线上合成弯道（Kinoshita 正弦生成曲线 θ = θ0·sin φ + J·θ0³·cos 3φ）。
    与缩放无关、只进画面：rivers.riverGeom 把它当这条河的几何，叠加层、拾取与两个地形渲染器同读；
    叠加层按河的屏幕真宽把偏移渐入（edges.riverShape），宽到画成水面的段恒是满幅。 */
-import { FP_CORE, FP_KW, MZ_MAX, RIV_WIDTH } from "../core/constants.ts";
+import { FP_CORE, FP_KW, MZ_MAX, RIV_WIDTH, sstep } from "../core/constants.ts";
 import { kmPerDeg, lonCos } from "../core/geo.ts";
 import type { Meta } from "../core/types.ts";
 
@@ -9,7 +9,6 @@ import type { Meta } from "../core/types.ts";
     正弦生成曲线上窄河的这个倍数与「曲率半径 2–3 倍河宽」不可兼得，取倍数 */
 export const MEANDER_K_MAX = 21, MEANDER_K_MIN = 9;
 const MEANDER_W0 = 90, MEANDER_W1 = 500;
-const sstep = (x: number): number => { const t = x < 0 ? 0 : x > 1 ? 1 : x; return t * t * (3 - 2 * t); };
 /** 弯的谷向波长（米）＝倍数 × 河宽，随河宽单调不减：riverShape 按最宽处判要不要合成、点数预算按最窄处估，都靠这一点 */
 export function meanderLamM(wM: number): number {
   const t = (Math.log(wM) - Math.log(MEANDER_W0)) / (Math.log(MEANDER_W1) - Math.log(MEANDER_W0));

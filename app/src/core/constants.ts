@@ -12,6 +12,9 @@ export const SHORE_LAND = -WATER_EPS + 1e-4;
 /** 没有水面（画的盆地里没有水邻的陆格）：「高程 < 水面 − WATER_EPS」恒不成立、陆地钳不到它；取有限值，Float32 与纹理照常装得下 */
 export const NO_WATER = -1000;
 
+/** 平滑阶：x 钳到 0..1 再取 3t² − 2t³。生成链的产出逐位靠它，换一种算法或次序＝已有的自动生成图地形全变 */
+export const sstep = (x: number): number => { const t = x < 0 ? 0 : x > 1 ? 1 : x; return t * t * (3 - 2 * t); };
+
 /* 8 种地形：显示名 / 陆军寻路代价 / 底色 */
 export const TERRAIN: Record<TerrainId, { 名: string; land: number; color: string }> = {
   plain:    { 名: "平原", land: 1.0, color: "#d7e3b8" },

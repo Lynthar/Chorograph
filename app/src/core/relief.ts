@@ -5,6 +5,7 @@
      而 100 m 战术格上同一条带只有几十米＝两种图像两个产品（2026-09-02 实拍）。
    ⚠ 山地度由**基面高程**给（不由类型表 relief 给）：高处更起伏是连续的，手雕出来的高山因此自动
      获得山地质感，不必再为雕体另开一条系数通道。 */
+import { sstep } from "./constants.ts";
 
 /* —— 整数哈希梯度噪声（确定性；与 core/noise 的 sin-hash 无关＝不入平价）——
    ridged=(1−|g|)² ＝尖脊宽谷的经典山系形（Musgrave）；平方锐化撑得起山系读感，单次 1−|g| 是软枕头。
@@ -87,8 +88,6 @@ export const RELIEF_STRIKE = 2.2;
 export const RELIEF_E0 = 0.22, RELIEF_E1 = 0.85;
 /** 雕体高度 → 山地度：dh=1.25 抽象（2500 m）即满档 */
 export const RELIEF_CARVE_K = 0.8;
-
-const sstep = (t: number): number => { const x = t < 0 ? 0 : t > 1 ? 1 : t; return x * x * (3 - 2 * x); };
 
 /** 山地度（基面高程 → 0..1） */
 export function mountainness(baseE: number): number {

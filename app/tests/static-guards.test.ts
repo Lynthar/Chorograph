@@ -20,6 +20,17 @@ function walk(dir: string): string[] {
   });
 }
 
+/** 源码里的每条引入：说明符、行号、取的运行时名字（整个模块＝*）、是不是只引类型。
+    export … from、动态 import 与只为副作用的引入同算 */
+function importsOf(src: string): { from: string; line: number; names: string[]; typeOnly: boolean }[] {
+  const s = stripComments(src), re = /^[ \t]*(?:import|export)\b([^;"']*?)\bfrom\s*["']([^"']+)["']|^[ \t]*import\s*["']([^"']+)["']|\bimport\s*\(\s*(?:["']([^"']+)["'])?/gm;
+  return [...s.matchAll(re)].map(m => {
+    const clause = m[1] ?? "", braces = /\{([^}]*)\}/.exec(clause), whole = /[^\s,]/.test(clause.replace(/\{[^}]*\}/, "")) || !braces;
+    const names = (braces?.[1] ?? "").split(",").map(x => x.trim()).filter(x => x && !/^type\b/.test(x)).map(x => x.split(/\s+as\s+/)[0]);
+    return { from: m[2] ?? m[3] ?? m[4] ?? "（算出来的路径）", line: s.slice(0, m.index).split("\n").length, names: whole ? ["*", ...names] : names, typeOnly: /^\s*type\b/.test(clause) };
+  });
+}
+
 describe("静态守卫：src/ 不得回归 @ts-nocheck / @ts-ignore", () => {
   it("全部源文件在 tsc 视野内", () => {
     const bad = walk(SRC)
@@ -82,6 +93,9 @@ describe("静态守卫：单一真源", () => {
     });
     assert.deepStrictEqual(hits, [], "渲染器里又手写了表里的数——同义就从 material 的表取（GL 经 glslF 注入），异义才进 SKIP：\n" + hits.join("\n"));
   });
+  it("平滑阶只有两份：一参的 core/constants.sstep、三参（两沿与取值）的 render/material.sstep01", () => {
+    assert.deepStrictEqual(hitsOutside(/\bsstep\w*\s*=\s*\(|function sstep/, ["core/constants.ts", "render/material.ts"]), [], "又抄了一份平滑阶——core 与 render 都能引 core/constants 的 sstep");
+  });
   it("外来数据进图的校验在外壳里只有 library.admit 一处调用", () => {
     const calls = files.flatMap(([f, ls]) => f.startsWith("shell/") ? ls.flatMap((l, i) => /\bvalidateWorld\(/.test(l) ? [`${f}:${i + 1}`] : []) : []);
     assert.strictEqual(calls.length, 1, "又有一条入口自己调校验、各写各的弹框与警告——走 admit：" + calls.join("、"));
@@ -94,70 +108,83 @@ describe("静态守卫：单一真源", () => {
   });
 });
 
-/* 分层依赖只许自下而上：core < worker < data < render < app < shell < ui。
+/* 分层依赖只许自下而上，次序与各层的理由在 LAYERS 一处。
    按源码文本取相对 import 的说明符，import type、export … from 与动态 import 同算。 */
 describe("静态守卫：分层依赖", () => {
-  /** 每条相对 import：[源文件, 说明符, 目标（相对 src/）] */
+  /** 自下而上的层序：[src 下的目录, 引错了会怎么坏, 层序放得过、但也不许引的下层] */
+  const LAYERS: [dir: string, why: string, never?: string[]][] = [
+    ["core", "core 是最底层的纯逻辑，Worker 与 node:test 直接加载它——引上层会把渲染、状态或外壳一起拖进去"],
+    ["worker", "Worker 是单独打的一份内联包——引上层＝把渲染或状态整块再带一遍"],
+    ["data", "data 只管存取，画面与应用状态建在它上面——它反引上层就成环"],
+    ["render", "render 只管画，要的状态由调用方传进来——它反引 app 以上就成环"],
+    ["app", "app 是应用状态与写入口层，外壳与组件都依赖它——它反引 shell / ui 就成环"],
+    ["shell", "外壳在组件之下，只有组合根 shell/boot.ts 挂载组件——别的外壳模块要组件的东西，先把它下沉到 app/"],
+    ["ui", "shell/boot 挂载组件，组件与外壳之间只经 app 层的信号与写入口交换——组件反引外壳就成环", ["shell"]]
+  ];
+  /** 放行的上引：「源文件 → 目标」 */
+  const ALLOW = ["shell/boot.ts → ui/mount.tsx"];
+  const dirs = LAYERS.map(l => l[0]), top = (f: string): string => f.split("/")[0];
+  /** 每条相对 import：在哪儿（文件:行）、源文件、目标（相对 src/） */
   const edges = walk(SRC).flatMap(abs => {
     const f = path.relative(SRC, abs).replace(/\\/g, "/");
-    const src = readFileSync(abs, "utf8");
-    const re = /^\s*(?:import|export)\b[^;]*?\bfrom\s*["']([^"']+)["']|^\s*import\s*["']([^"']+)["']|\bimport\(\s*["']([^"']+)["']\s*\)/gm;
-    return [...src.matchAll(re)].map(m => m[1] ?? m[2] ?? m[3]).filter(s => s.startsWith("."))
-      .map(s => [f, s, path.posix.join(path.posix.dirname(f), s)] as const);
+    return importsOf(readFileSync(abs, "utf8")).filter(m => m.from.startsWith("."))
+      .map(m => ({ at: `${f}:${m.line}`, f, to: path.posix.join(path.posix.dirname(f), m.from) }));
   });
-  /** from 目录下引到 bad(目标顶层目录) 为真的边，allow 里的「源文件 → 目标」不计 */
-  const crossing = (from: string, bad: (top: string) => boolean, allow: string[] = []): string[] =>
-    edges.filter(([f, , t]) => f.startsWith(from + "/") && bad(t.split("/")[0]) && !allow.includes(`${f} → ${t}`))
-      .map(([f, s]) => `${f} import 了 "${s}"`);
   const none = (hits: string[], why: string) => assert.deepStrictEqual(hits, [], `${why}\n${hits.join("\n")}`);
 
-  it("core/ 只引 core/ 内部（import type 也算）", () => {
-    none(crossing("core", d => d !== "core"),
-      "core 是最底层的纯逻辑，Worker 与 node:test 直接加载它——引上层会把渲染、状态或外壳一起拖进去：");
+  it("src/ 下的每个目录都在层序里", () => {
+    none(readdirSync(SRC, { withFileTypes: true }).filter(d => d.isDirectory() && !dirs.includes(d.name)).map(d => `src/${d.name}/`),
+      "新目录没有定层：想清楚它能引谁、谁能引它，再插进 LAYERS：");
   });
-  it("app/ 不引 shell/ 与 ui/", () => {
-    none(crossing("app", d => d === "shell" || d === "ui"),
-      "app 是应用状态与写入口层，外壳与组件都依赖它——它反引 shell / ui 就成环：");
-  });
-  it("ui/ 不引 shell/", () => {
-    none(crossing("ui", d => d === "shell"),
-      "shell/boot 挂载组件，组件与外壳之间只经 app 层的信号与写入口交换——组件反引外壳就成环：");
-  });
-  it("shell/ 不引 ui/，组合根 boot.ts 挂载组件的那一条除外", () => {
-    none(crossing("shell", d => d === "ui", ["shell/boot.ts → ui/mount.tsx"]),
-      "外壳在组件之下，只有组合根 shell/boot.ts 挂载组件——别的外壳模块要组件的东西，先把它下沉到 app/：");
-  });
-});
-
-/* 生成器 v2 的跨引擎确定性：流向树会把 1 ULP 放大成整片流域翻转，而 Math.sin / exp / pow 这类函数各引擎可差 1 ULP——
-   单测在 Node 里永远绿，只有在另一个浏览器上才翻，所以靠正则守住纪律。 */
-describe("静态守卫：生成器 v2 只用四则、开方与整数哈希", () => {
-  /* 生成链与块层嵌套解的文件、各自许引的运行时模块（noise / relief / geo / elev / erode 内部都用 Math.sin 或 Math.cos，一个都不许进） */
-  const FILES: [string, string[]][] = [["core/gen2.ts", ["./constants.ts", "./gen2mesh.ts", "./steady.ts", "./types.ts"]], ["core/gen2mesh.ts", []], ["core/steady.ts", []],
-    ["core/nested.ts", ["./constants.ts", "./gen2.ts", "./gen2mesh.ts", "./steady.ts"]]];
-  for (const [f, allowed] of FILES) {
-    const src = readFileSync(path.join(SRC, f), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
-    it(`${f} 不调超越函数`, () => {
-      const hits = src.match(/\bMath\.(sin|cos|tan|asin|acos|atan2?|sinh|cosh|tanh|exp|expm1|log|log1p|log2|log10|pow|hypot|cbrt)\s*\(/g) || [];
-      assert.deepStrictEqual(hits, [], `${f} 用了各引擎结果可差 1 ULP 的函数——正余弦走 sinR/cosD 多项式`);
-    });
-    it(`${f} 不用 ** 运算符（等同 Math.pow）`, () => {
-      assert.deepStrictEqual(src.match(/[\w)\]]\s*\*\*=?\s*[\w(+-]/g) || [], [], `${f} 出现了 ** 或 **=——整数次幂写成连乘`);
-    });
-    it(`${f} 运行时只引 ${allowed.join("、") || "（无）"}`, () => {
-      const mods = [...src.matchAll(/^import\s+(?!type\b)[^;]*?from\s+"([^"]+)"/gm)].map(m => m[1]).sort();
-      assert.deepStrictEqual(mods, allowed);
+  for (const [k, [dir, why, never = []]] of LAYERS.entries()) {
+    const ok = dirs.slice(0, k + 1).filter(d => !never.includes(d));
+    it(`${dir}/ 只引 ${ok.join("、")}`, () => {
+      none(edges.filter(e => top(e.f) === dir && !ok.includes(top(e.to)) && !ALLOW.includes(`${e.f} → ${e.to}`)).map(e => `${e.at} 引了 ${e.to}`), why + "：");
     });
   }
+  it("放行的上引都还在用", () => {
+    none(ALLOW.filter(a => !edges.some(e => `${e.f} → ${e.to}` === a)), "这几条已经没有了，从 ALLOW 里删掉：");
+  });
 });
 
-/* 战场模板的结果存进存档、建图之后不重算：同一个模板、种子与边长要在各浏览器出同一片地形，
-   所以模板自己的算式同样不许用各引擎可差 1 ULP 的函数（它解的也是稳态，流向树照样放大舍入）。 */
-describe("静态守卫：战场模板只用四则、开方与整数哈希", () => {
-  const src = readFileSync(path.join(SRC, "core/battlefield.ts"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
-  it("core/battlefield.ts 不调超越函数、不用 ** 运算符", () => {
-    assert.deepStrictEqual(src.match(/\bMath\.(sin|cos|tan|asin|acos|atan2?|sinh|cosh|tanh|exp|expm1|log|log1p|log2|log10|pow|hypot|cbrt)\s*\(/g) || [], []);
-    assert.deepStrictEqual(src.match(/[\w)\]]\s*\*\*=?\s*[\w(+-]/g) || [], []);
+/* 跨引擎确定性：流向树会把 1 ULP 放大成整片流域翻转，而 Math.sin / exp / hypot 这类函数各引擎可差 1 ULP——单测在 Node 里永远绿，
+   只有在另一个浏览器上才翻，所以靠正则守住纪律。生成器 v2 的图只存参数、每次开图重算；战场模板的结果存进存档，
+   但同一个模板、种子与边长要在各浏览器出同一片地形：两条链同一套规矩。 */
+describe("静态守卫：生成链只用四则、开方与整数哈希", () => {
+  /** 取 Math 而取的不是各引擎逐位一致的那几个成员。放行的写成白名单：换个取法（Math["sin"]、解构、别名）与将来的新函数都过不去 */
+  const BAD_MATH = /\bMath\b(?!\.(?:floor|ceil|round|trunc|sign|abs|min|max|sqrt|fround|imul|clz32|PI|SQRT2|SQRT1_2)\b)/;
+  /** 一份源码里出了格的行：[行号, 原文] */
+  const offending = (src: string): [number, string][] => stripComments(src).split("\n").flatMap((l, i) => BAD_MATH.test(l) || l.includes("**") ? [[i + 1, l.trim().slice(0, 100)] as [number, string]] : []);
+  /* 生成链的文件与各自许引的运行时模块。链内的文件自己也受扫描，引它什么都行；链外的（noise / relief / geo / elev / erode 这些内部用着
+     Math.sin 或 Math.cos）要逐个写明取哪几个名字，写之前先确认那几个函数自己守这条纪律 */
+  const CHAIN: Record<string, string[]> = {
+    "core/constants.ts": ["./util.ts { tget }"],
+    "core/steady.ts": [], "core/gen2mesh.ts": [],
+    "core/gen2.ts": ["./constants.ts", "./gen2mesh.ts", "./steady.ts", "./types.ts { DEFAULT_BBOX }"],
+    "core/nested.ts": ["./constants.ts", "./gen2.ts", "./gen2mesh.ts", "./steady.ts"],
+    "core/snap.ts": ["./constants.ts"],
+    /* rdp 按 Math.hypot 比距离，是这条链上唯一的例外：它只定画出来的河线留哪些折点（容差 0.2 格），底稿与河道不读它的结果 */
+    "core/rivroute.ts": ["./geometry.ts { rdp }", "./snap.ts"],
+    "core/battlefield.ts": ["./constants.ts", "./gen2mesh.ts", "./geo.ts { kmPerDeg }", "./rivroute.ts", "./snap.ts", "./steady.ts", "./util.ts { tget }"]
+  };
+  const inChain = (f: string, from: string): boolean => Object.hasOwn(CHAIN, path.posix.join(path.posix.dirname(f), from));
+  for (const [f, allowed] of Object.entries(CHAIN)) {
+    const src = readFileSync(path.join(SRC, f), "utf8");
+    it(`${f} 只用各引擎逐位一致的运算`, () => {
+      const bad = offending(src).map(([n, l]) => `${f}:${n} 「${l}」`);
+      assert.deepStrictEqual(bad, [], "这几行用了各引擎末位可能不同的运算（或绕开点号去取 Math 的成员）——正余弦走 gen2 的 sinR / cosD 多项式，整数次幂写成连乘，斜边写 Math.sqrt(x * x + y * y)：\n" + bad.join("\n"));
+    });
+    it(`${f} 运行时只引 ${allowed.join("、") || "（无）"}`, () => {
+      const got = importsOf(src).filter(m => !m.typeOnly).map(m => inChain(f, m.from) ? m.from : `${m.from} { ${m.names.join(", ")} }`).sort();
+      assert.deepStrictEqual(got, allowed, `${f} 的运行时引入与登记的不同——新引的模块先确认它（或取的那几个函数）也只用四则、开方与整数哈希，再改 CHAIN`);
+    });
+  }
+  it("这两条守卫认得出绕路的写法", () => {
+    const bad = ['Math["sin"](x)', "const { sin, cos } = Math;", "const M = Math;", "xs.map(Math.exp)", "Math.hypot(a, b)", "x ** 2", "x **= 2", "Math.random()"];
+    assert.deepStrictEqual(bad.filter(l => !offending(l).length), [], "这几种写法没拦住");
+    assert.deepStrictEqual(offending("const y = Math.sqrt(x * x) + Math.floor(z); // Math.sin\n/** Math.cos */"), [], "正常写法与注释不该拦");
+    const seen = importsOf(`import "./a.ts";\nexport { x } from "./b.ts";\nconst m = await import("./c.ts"), n = await import(p);\nimport * as D from './d.ts';\nimport { type T, u as v } from "./e.ts";\nimport type { W } from "./f.ts";\nexport type { X } from "./g.ts";`);
+    assert.deepStrictEqual(seen.filter(m => !m.typeOnly).map(m => `${m.from}:${m.names}`), ["./a.ts:*", "./b.ts:x", "./c.ts:*", "（算出来的路径）:*", "./d.ts:*", "./e.ts:u"]);
   });
 });
 

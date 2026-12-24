@@ -1,6 +1,7 @@
 /* 战场模板：独立新建的战术战场按模板生成地形底稿与河。模板给抬升、岩性、出口与图外来水，在比战场大一圈的范围里
    按高程样点的间距解河流侵蚀的稳态，裁出战场、标定高差，存成母图快照同一种底稿（TerrainSnap）。
    只在建图那一刻跑一次，结果进存档、之后不重算；本文件只用四则、开方与整数哈希，同一份输入在各浏览器出同一张图。 */
+import { sstep } from "./constants.ts";
 import { buildMesh, cellRand } from "./gen2mesh.ts";
 import { steady } from "./steady.ts";
 import { kmPerDeg } from "./geo.ts";
@@ -31,7 +32,6 @@ const TPL_RIV_W_K = 5, TPL_RIV_W_MIN_M = 4, TPL_RIV_W_MAX_M = 600;
 /** 谷坡（米/米）＝模板高差 ÷ TPL_SLOPE_REF_M，钳在两头之间：刻谷把河两侧陡过它的坡削到它，山越高要给得越陡 */
 const TPL_SLOPE_REF_M = 1200, TPL_SLOPE_MIN = 0.15, TPL_SLOPE_MAX = 0.8;
 
-const sstep = (a: number, b: number, x: number): number => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 /** 钟形（0 处为 1，x＝1 处约 0.37） */
 const bell = (x: number): number => { const q = 1 + x * x / 2.56; return 1 / (q * q * q); };
 /** 分形值噪声（约 −1..1）：L＝最粗一档的波长（公里） */
@@ -63,7 +63,7 @@ const TEMPLATES: Record<TplKind, (R: Rand, D: number) => Tpl> = {
     const ab = (x: number, y: number): [number, number] => { const a = x * ca + y * sa; return [a, -x * sa + y * ca - 1.7 * amp * fbm(a, 0, 28, sd + 3, 2)]; };
     return {
       relief: R(380, 680), floor: R(80, 300), rivKm2: 40, inflowKm2: R(2500, 9000), out: "axis",
-      u: (x, y) => { const b = ab(x, y)[1], t = sstep(w0, w1, Math.abs(b)); return (0.05 + 0.95 * t) * (1 + asym * Math.sign(b) * t) * (1 + 0.4 * fbm(x, y, 18, sd)); },
+      u: (x, y) => { const b = ab(x, y)[1], t = sstep((Math.abs(b) - w0) / (w1 - w0)); return (0.05 + 0.95 * t) * (1 + asym * Math.sign(b) * t) * (1 + 0.4 * fbm(x, y, 18, sd)); },
       k: (x, y) => 1 + 0.3 * fbm(x, y, 6, sd + 11),
       guide: (x, y) => { const [a, b] = ab(x, y); return 0.02 * Math.abs(b) / D + 0.01 * (1 - a / D) + 0.003 * fbm(x, y, 12, sd + 23); },
       axis: (x, y) => { const [a, b] = ab(x, y); return [a, Math.abs(b)]; },
@@ -184,10 +184,11 @@ export function templateTerrain(meta: Meta, cg: { bb: BBox; step: number; cols: 
     const x = Math.max(0, Math.min(hc - 1.001, fx)), y = Math.max(0, Math.min(hr - 1.001, fy)), x0 = Math.floor(x), y0 = Math.floor(y), tx = x - x0, ty = y - y0, i = y0 * hc + x0;
     return (F[i] + (F[i + 1] - F[i]) * tx) * (1 - ty) + (F[i + hc] + (F[i + hc + 1] - F[i + hc]) * tx) * ty;
   };
+  const thin0 = tp.floor + 0.75 * tp.relief, thin1 = tp.floor + 1.05 * tp.relief;   // 林自这么高开始稀、到这么高稀到底
   for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
     const x = (c + 0.5) * cellKm, y = (r + 0.5) * cellKm, fx = (c + 0.5) / H - 0.5 + 0.35 * fbm(x, y, 1.6, seed + 61) / KM, fy = (r + 0.5) / H - 0.5 + 0.35 * fbm(x, y, 1.6, seed + 67) / KM;
     const v = bil(rl, fx, fy), lf = v >= TPL_MTN_M ? "mountain" : v >= TPL_HILL_M ? "hill" : "plain";
-    const wood = lf !== "plain" && fbm(x, y, 7, seed + 71, 4) + (lf === "mountain" ? 0.12 : 0) - 0.25 * sstep(tp.floor + 0.75 * tp.relief, tp.floor + 1.05 * tp.relief, bil(hm, fx, fy)) > 0.02;
+    const wood = lf !== "plain" && fbm(x, y, 7, seed + 71, 4) + (lf === "mountain" ? 0.12 : 0) - 0.25 * sstep((bil(hm, fx, fy) - thin0) / (thin1 - thin0)) > 0.02;
     cls[r * cols + c] = id(wood ? lf + "/forest" : lf);
   }
   const bb = { lonMin: cg.bb.lonMin, latMin: cg.bb.latMin, lonMax: cg.bb.lonMin + cols * step, latMax: cg.bb.latMin + rows * step };

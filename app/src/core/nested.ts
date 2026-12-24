@@ -1,7 +1,7 @@
 /* 嵌套解（带中尺度的 v2 战略图）：照外层（中尺度或画抬升）的稳态解在细格上再解一层河流功率律，外层干流钉成骨架，收尾回到目标面的大形。工作档细分 ≥ 2 倍的图
    全图一窗就是工作档（core/erode.workNest），块的目标面随之取工作档；整球（工作档 1 倍）的块目标面取父基底，工作档与别的图照旧走 core/erode。
    ⚠ 跨引擎逐位确定（同 core/gen2）：只用四则、开方、floor 与整数哈希；窗口里的一切按全图细格号与全图坐标取，相邻两窗的公共格才同值。 */
-import { SHORE_E, WATER_EPS } from "./constants.ts";
+import { SHORE_E, sstep, WATER_EPS } from "./constants.ts";
 import { BAND_BEND, BAND_BEND_KM, BAND_CONTRAST, BAND_KM, BOWL_MAX, MESO_ACRIT_KM2, MESO_HEAD, MESO_KAPPA_M, MESO_PLAIN_U0, MESO_PLAIN_U1, MESO_U_MIN, bandMultAt, cosD, peakCapM, pointOf, type MesoState, type UpliftPeak } from "./gen2.ts";
 import { cellRand } from "./gen2mesh.ts";
 import { steady, type SteadyGraph, type SteadyResult } from "./steady.ts";
@@ -212,7 +212,6 @@ export function nestKeyParts(ne: NestInput): (Uint32Array | Uint8Array)[] {
   return parts;
 }
 
-const sstep = (x: number): number => { const t = x < 0 ? 0 : x > 1 ? 1 : x; return t * t * (3 - 2 * t); };
 /** 格心对齐的双线性（同 core/elev.elevBilinear）：fx / fy 以格为单位、0 是第一格的格心，出界钳边 */
 function bil(f: ArrayLike<number>, cols: number, rows: number, fx: number, fy: number): number {
   const c0 = Math.max(0, Math.min(cols - 1, Math.floor(fx))), r0 = Math.max(0, Math.min(rows - 1, Math.floor(fy)));
