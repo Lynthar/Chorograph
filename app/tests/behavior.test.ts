@@ -30,7 +30,7 @@ import { drawFactions, type LoopBudget } from "../src/render/factions.ts";
 import { blankWorld, clampWorldBBox, countsOf, normalizeWorld, sampleWorld, SAMPLE_WORLDS, WORLD_KM_PER_DEG, WORLD_RADIUS_KM } from "../src/core/world.ts";
 import { BAKE_CAP, blankTacticalWorld, createTacticalWorld, TAC_DIA_KM, TPL_DIA_MAX_KM } from "../src/core/tactical.ts";
 import { reliefSeedOf } from "../src/core/relief.ts";
-import { MAX_RUN_DIM, eachPaintCenter, paintCellSet, paintDims, paintStep, resamplePaintRuns, runsDims, territoryLoops } from "../src/core/territory.ts";
+import { MAX_RUN_DIM, eachPaintCenter, paintCellSet, paintCount, paintDims, paintStep, resamplePaintRuns, runsDims, territoryLoops } from "../src/core/territory.ts";
 import { layerOn, nodesInBox, pickEdge, pickNode, pinnedStackH } from "../src/render/overlay.ts";
 import { DECOR_CAP, decorSizePx, drawDecor, pickDecor } from "../src/render/decor.ts";
 import { legendItems } from "../src/render/legend.ts";
@@ -3493,6 +3493,11 @@ describe("同刻航点：改写与显示指同一点", () => {
 describe("涂域行程编码的解码工作量与自报 pd 脱钩（校验通过的对象在消费端必须有界完成）", () => {
   const bb = { lonMin: 100, lonMax: 101, latMin: 30, latMax: 31 };
   const count = (runs: unknown): number => { let n = 0; eachPaintCenter({ runs: runs as never }, bb, () => { n++; }); return n; };
+  it("一层有多少格：与逐格数的一样，重叠的只算一次；旧式逐格写法与空层也认", () => {
+    const d = [1, 5, 3, 0, 0, 4, 1, 2, 4, 0, 2, 1];
+    assert.equal(paintCount({ runs: { pd: 0.25, d } }, bb), count({ pd: 0.25, d })); assert.ok(count({ pd: 0.25, d }) < 12);
+    assert.deepEqual([paintCount({ cells: [[1, 2], [3, 4]] }, bb), paintCount({ cells: [] }, bb), paintCount({}, undefined)], [2, 0, 0]);
+  });
   it("起列超过安全整数（i+1===i）与 pd 极小都不能让循环不终止；行号在网格外的三元组跳过", () => {
     assert.strictEqual(count({ pd: 1e-20, d: [0, 1e16, 4] }), 0, "pd 把图幅切成 1e20 格＝该层按空处理");
     assert.strictEqual(count({ pd: 0.5, d: [0, 1e16, 4] }), 0, "起列在自报网格之外＝钳到上界后长度为零");

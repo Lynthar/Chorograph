@@ -132,7 +132,7 @@ before(() => {
 /** 一个界面态：先回到浏览态再按 f 布置 */
 function reset(): void {
   S.modeSig.value = "browse"; S.editSubSig.value = "select"; S.terrainAxisSig.value = "lf"; S.upliftModeSig.value = "sculpt";
-  S.selSig.value = null; S.hoverSig.value = null; S.opDrawSig.value = null; S.linkFromSig.value = null; S.paintFactionSig.value = null; S.brushEraseSig.value = false;
+  S.selSig.value = null; S.hoverSig.value = null; S.opDrawSig.value = null; S.linkFromSig.value = null; S.paintFactionSig.value = null; S.brushEraseSig.value = false; S.heightWipeSig.value = false;
   S.saveConflictSig.value = null; S.readOnlySig.value = false; S.playingSig.value = false; S.playClockSig.value = null; S.yearSig.value = 0;
   Object.assign(ptrRaw, { mxy: null, opStroke: null, boxSel: null });
   Object.assign(ctxRaw, { lib: null, source: "browser", folderDir: null, saveErr: null, savedAt: null });
@@ -146,6 +146,7 @@ const STATES: [string, () => void][] = [
   ["寻路", () => { S.modeSig.value = "route"; }],
   ["涂域（有涂层、光标在图上）", () => { S.modeSig.value = "edit"; S.editSubSig.value = "paint"; S.paintFactionSig.value = "f"; ptrRaw.mxy = [400, 300]; }],
   ["地形 · 高程 · 造山", () => { S.modeSig.value = "edit"; S.editSubSig.value = "terrain"; S.terrainAxisSig.value = "height"; S.upliftModeSig.value = "peak"; ptrRaw.mxy = [400, 300]; }],
+  ["地形 · 高程 · 擦回原样", () => { S.modeSig.value = "edit"; S.editSubSig.value = "terrain"; S.terrainAxisSig.value = "height"; S.heightWipeSig.value = true; ptrRaw.mxy = [400, 300]; }],
   ["地形 · 气候页（战术图退回地貌）", () => { S.modeSig.value = "edit"; S.editSubSig.value = "terrain"; S.terrainAxisSig.value = "clim"; ptrRaw.mxy = [400, 300]; }],
   ["画作战线", () => { S.modeSig.value = "edit"; S.opDrawSig.value = { evId: "e", kind: "attack" }; ptrRaw.opStroke = { pts: [[100.02, 30.02], [100.04, 30.03]], lastX: 0, lastY: 0 }; ptrRaw.mxy = [420, 310]; }],
   ["自由画河", () => { S.modeSig.value = "edit"; ptrRaw.opStroke = { pts: [[100.02, 30.02], [100.04, 30.03]], lastX: 0, lastY: 0, free: "river" }; ptrRaw.mxy = [420, 310]; }],

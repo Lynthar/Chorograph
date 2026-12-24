@@ -19,8 +19,14 @@ function writePool(p: Asset[]): void { try { localStorage.setItem(KEY, JSON.stri
 
 /** 印章池信号（DecorCtx 订阅） */
 export const stampPoolSig = signal<Asset[]>(readPool());
-export function poolAdd(a: Asset): void { const p = poolInsert(readPool(), a); writePool(p); stampPoolSig.value = p; }
-export function poolRemove(id: string): void { const p = readPool().filter(x => x.id !== id); writePool(p); stampPoolSig.value = p; }
+const setPool = (p: Asset[]): void => { writePool(p); stampPoolSig.value = p; };
+export function poolAdd(a: Asset): void { setPool(poolInsert(readPool(), a)); }
+/** 从常用移除，返回放回原处的动作（回执上的「撤销」用：常用列表在本机，不进这张图的撤销栈） */
+export function poolRemove(id: string): () => void {
+  const p = readPool(), i = p.findIndex(x => x.id === id);
+  setPool(p.filter(x => x.id !== id));
+  return () => { const q = readPool().filter(x => x.id !== id); if (i >= 0) { q.splice(i, 0, p[i]); setPool(q.slice(0, CAP)); } };
+}
 export function poolGet(id: string): Asset | undefined { return stampPoolSig.peek().find(x => x.id === id); }
 
 /** 上传的 File → 降采样 ≤maxPx 长边、WebP-alpha（回退 PNG）→ Asset。id 带随机位：render/decor 的贴图缓存按 id 键，跨存档同 id 会串图 */

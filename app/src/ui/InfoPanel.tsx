@@ -6,22 +6,25 @@ import { useRef, useState } from "preact/hooks";
 import { ARM_NAME, ARR_L, ARR_W, CERTAINTY, DECOR, EDGE_STYLE, EVENT_TYPES, NODE_STYLE, NOTE_MARKS, nodeTitle, UNIT_STATUS } from "../core/constants.ts";
 import { TAC_DIA_KM, TAC_DIA_TIP } from "../core/tactical.ts";
 import { edgeLenKm, polylineKm } from "../core/geometry.ts";
-import { calOf, fmtT, fmtWhen } from "../core/calendar.ts";
-import { fmtStrength, isModern, arcDegOf, nodeEyeM, nodeVisionKm, rangeDirect, unitAltAt, unitArm, unitEyeM, type TrackKey, unitFacingAt, unitFireDirect, unitFireKm, unitFootKm, unitInheritedAt, unitKind, unitMoraleAt, unitPos, radarKmOf, radarMOf, radarTgtMOf, unitSpeedAt, unitStateAt, unitStrengthAt, unitOrg, unitFactionAt, unitOrgAt, unitFireKmAt, unitVisionKmAt, unitRadarKmAt, unitFootKmAt, unitInheritedText } from "../core/units.ts";
+import { calOf, fmtT, fmtWhen, fmtWhenForm } from "../core/calendar.ts";
+import { arrowMul, fmtStrength, isModern, arcDegOf, nodeEyeM, nodeVisionKm, rangeDirect, unitAltAt, unitArm, unitEyeM, type TrackKey, unitFacingAt, unitFireDirect, unitFireKm, unitFootKm, unitInheritedAt, unitKind, unitMoraleAt, unitPos, radarKmOf, radarMOf, radarTgtMOf, unitSpeedAt, unitStateAt, unitStrengthAt, unitOrg, unitFactionAt, unitOrgAt, unitFireKmAt, unitVisionKmAt, unitRadarKmAt, unitFootKmAt, unitInheritedText } from "../core/units.ts";
 import { activeAt, fmtPeriod, ownerAt, paintLayersAt } from "../core/time.ts";
 import { fmtKm, inkOn, tget } from "../core/util.ts";
 import { fmtDur } from "../core/march.ts";
 import type { Decor, Edge, Faction, TrackPt, Unit, World, WorldNode } from "../core/types.ts";
 import { detectedBy, type VisMask } from "../core/viewshed.ts";
 import type { SightRes } from "../worker/routeProto.ts";
-import { clearOpSel, readOnlySig, deleteDecorAt, deleteEdgeIdx, deleteFactionAt, deleteNodeAt, deleteUnitAt, inspEditSig, isTacSig, modeSig, mutateWorld, routePtsSig, routeResSig, selectOp, selDecor, selEdge, selFaction, selMulti, selMultiDecor, selNode, selSig, selUnit, setMode, showToast, noteFormWarn, tacReqSig, unitLegsSig, visMaskSig, detectSig, visFailSig, worldSig, yearSig, warnNumInput } from "../app/state.ts";
+import { clearOpSel, commitEdit, parseWhenInput, pickFaction, readOnlySig, deleteDecorAt, deleteEdgeIdx, deleteFactionAt, deleteNodeAt, deleteUnitAt, inspEditSig, isTacSig, modeSig, mutateWorld, routePtsSig, routeResSig, selectOp, selDecor, selEdge, selFaction, selMulti, selMultiDecor, selNode, selSig, selTurnSig, selUnit, setMode, showToast, noteFormWarn, tacReqSig, unitLegsSig, visMaskSig, detectSig, visFailSig, worldSig, yearSig } from "../app/state.ts";
 import { inFrame, mapFrame } from "../core/frame.ts";
 import { geoLon, mapLon } from "../core/geo.ts";
-import { deleteUnitWaypoint, removeDecor, removeNode, removeUnit, setUnitWaypointAt, shownLon, setUnitWaypointArrow, setUnitWaypointFacing, setUnitWaypointNum, setUnitWaypointStatus, setUnitWaypointText } from "../app/editops.ts";
+import { deleteUnitWaypoint, removeDecor, removeNode, removeUnit, setUnitWaypointAt, shownLon, setUnitWaypointArrow, setUnitWaypointFacing, setUnitWaypointNum, setUnitWaypointStatus, setUnitWaypointText, setUnitWaypointTime } from "../app/editops.ts";
 import { NodeForm, TacErodeSelect, readTacErode } from "./NodeForm.tsx";
 import { EdgeForm } from "./EdgeForm.tsx";
 import { FactionForm } from "./FactionForm.tsx";
 import { UnitForm } from "./UnitForm.tsx";
+import { FactionOptions, Fold } from "./FormParts.tsx";
+import { useLiveForm } from "./liveform.ts";
+import { inheritPh, trackNumIssue, unitNowLine } from "./unitnow.ts";
 
 /** 卡片标题行：✕＝清选中（检查器随之收起） */
 function CardHead({ title }: { title: string }) {
@@ -176,7 +179,7 @@ function NodeCard({ n, world }: { n: WorldNode; world: World }) {
         </div>
       )}
       {typeof n.note === "string" && n.note && <div class="sub" style={{ lineHeight: 1.7 }}>{n.note}</div>}
-      <LinkRow target={n.link} />
+      <LinkRow target={n.link ?? (n.type === "label" ? "" : n.名称)} />
       <div class="in-actions">
         {isEv && n.year != null && y !== n.year && (
           <button class="bt gold tr" onClick={() => { yearSig.value = n.year as number; }}>⇢ 跳到{tac ? "当日" : "当年"} {fmtWhen(cal, tac, n.year)}</button>
@@ -225,12 +228,12 @@ function FactionCard({ f, world }: { f: Faction; world: World }) {
       </div>
       <div class="kv2">
         <b>存续</b><span class="num">{fmtPeriod(cal, tac, f)}</span>
-        <b>据点({fmtWhen(cal, tac, y)})</b><span>{ns.length ? ns.map(n => n.名称 || n.id).join("、") : "—"}</span>
+        <b>据点（{fmtWhen(cal, tac, y)}）</b><span>{ns.length ? ns.map(n => n.名称 || n.id).join("、") : "—"}</span>
       </div>
       {nb > 0
         ? <div class="hint">涂绘疆域 {nb} 层生效（绘 → 域 可改）</div>
         : (f.territory
-          ? <div class="hint">范围为显式指定(territory)——地下网络/影响范围(虚线)，非领土</div>
+          ? <div class="hint">范围为显式指定（territory）——地下网络/影响范围（虚线），非领土</div>
           : <div class="hint">范围为据点凸包近似；可在 绘 → 域 用笔刷涂出精确疆域</div>)}
       {typeof f.note === "string" && f.note && <div class="sub" style={{ lineHeight: 1.7 }}>{f.note}</div>}
       <LinkRow target={f.link} />
@@ -251,7 +254,7 @@ function EdgeCard({ e, idx, world }: { e: Edge; idx: number; world: World }) {
   const own = e.type === "rail" && e.faction ? world.factions.find(f => f.id === e.faction) : undefined;
   const len = free ? polylineKm(world.meta, e.pts!) : (a && b ? edgeLenKm(world.meta, a, b, e.type, (e.from || "") + (e.to || "")) : 0);
   if (editingNow()) {
-    return <><CardHead title={`编辑 · ${e.名称 || st.名}`} /><EdgeForm key={`${e.from}|${e.to}|${e.type}|${idx}`} e={e} idx={idx} /></>;
+    return <><CardHead title={`编辑 · ${e.名称 || st.名}`} /><EdgeForm key={selTurnSig.value} e={e} idx={idx} /></>;
   }
   const del = () => deleteEdgeIdx(idx);
   return (
@@ -283,16 +286,22 @@ function EdgeCard({ e, idx, world }: { e: Edge; idx: number; world: World }) {
 
 /** 动向里「更多」一行的五个数值格：键、名、填 0 时的说法 */
 const MORE_NUM = [["frontKm", "正面", "收起阵形"], ["depthKm", "纵深", "纵深按正面算"], ["range", "火力", "没有火力"], ["vision", "视野", "没有视野"], ["radar", "雷达", "没有雷达"]] as const;
+/** 动向数值格的名字（回执与可及名称用） */
+const TRACK_NAME: Record<TrackKey, string> = { strength: "兵力", speed: "速度", morale: "士气", altM: "高度", ...Object.fromEntries(MORE_NUM.map(([k, 名]) => [k, 名])) } as Record<TrackKey, string>;
 /** 阵营下拉里「无所属」的选项值（派系 id 不会是它；空值留给「沿用」） */
 const NO_FAC = "::none";
-/** 航点动向（沿旧行内编辑语义：坐标数字栏/状态选择/删航点；editable=编辑态） */
+/** 动向行里的小格 */
+const cell = (width: string) => ({ width, display: "inline-block", padding: "1px 3px", margin: 0 });
+/** 动向行里「名 + 格」的一组：不拆行 */
+const GRP = { marginRight: "6px", whiteSpace: "nowrap" };
+
+/** 航点动向（editable=编辑态：改完一格即存，留空＝沿用上一次声明或回到自动判定，见各格占位符）。格的 id＝tk行号_键 */
 function TrackList({ u, editable }: { u: Unit; editable: boolean }) {
   const world = worldSig.value!;
   const tac = isTacSig.value;
   const cal = calOf((world.meta || {}).calendar);
   const legs = unitLegsSig.value.get(u.id) || [];
   const track = u.track || [];
-  const inh = (i: number, key: TrackKey) => unitInheritedAt(u, i, key);
   const air = unitArm(u) === "air";
   const [open, setOpen] = useState<ReadonlySet<number>>(new Set());   // 展开着「更多」的航点，按时刻记（删掉前面的航点不串行）
   const toggle = (t: number): void => { const n = new Set(open); if (!n.delete(t)) n.add(t); setOpen(n); };
@@ -306,93 +315,107 @@ function TrackList({ u, editable }: { u: Unit; editable: boolean }) {
     return out.join(" · ");
   };
   const noFire = !!(unitKind(u) || {} as { noFire?: boolean }).noFire, modern = isModern(world.meta);
-  /** 「更多」里数值格的提交：打不进数或负数＝报一声、回到沿用、框里不留字；这一格本来就没声明过就不动存档（免得白占一步撤销）。
-      空格子里敲坏字符浏览器不发 change，离焦时补这一下 */
-  const moreNum = (el: HTMLInputElement, i: number, key: TrackKey, 名: string): void => {
-    const bad = !!el.validity?.badInput || parseFloat(el.value) < 0;
-    warnNumInput(el, 名, "该航点已回到沿用", true);
-    if (!bad || track[i][key] != null) mutateWorld(w => { setUnitWaypointNum(w, u.id, i, key, el.value); });
-    if (bad) el.value = "";
+
+  const edit = (fn: (w: World) => void): boolean => commitEdit("unit", w => (w.units || []).find(x => x.id === u.id), (_, w) => fn(w));
+  /** 提交第 i 行的一格：收不下的不存、说为什么，框里由 useLiveForm 还原。返回改没改 */
+  const put = (i: number, key: string, v: string, bad: boolean): boolean => {
+    const q = track[i];
+    if (key === "t") {
+      const t = parseWhenInput(cal, tac, v, "　时刻未改");
+      if (t == null) { if (!v.trim()) noteFormWarn("航点总得有个时刻　时刻未改"); return false; }
+      let ok = false;
+      edit(w => { ok = setUnitWaypointTime(w, u.id, i, t); });
+      if (!ok) noteFormWarn("这一刻已有另一个航点　时刻未改");
+      else if (open.has(q.t)) setOpen(new Set([...open].map(x => x === q.t ? t : x)));
+      return ok;
+    }
+    if (key === "lon" || key === "lat") {
+      const x = parseFloat(v);
+      if (!isFinite(x)) { noteFormWarn(`${key === "lon" ? "经度" : "纬度"}要填数　坐标未改`); return false; }
+      const lon = key === "lon" ? mapLon(world.meta, x) : q.lon, lat = key === "lat" ? x : q.lat;
+      if (!inFrame(mapFrame(world.meta), lon, lat)) noteFormWarn("航点坐标在图幅外　已移到图廓边上");   // setUnitWaypointAt 会钳进图幅
+      return edit(w => { setUnitWaypointAt(w, u.id, i, lon, lat); });
+    }
+    if (key === "st") return edit(w => { setUnitWaypointStatus(w, u.id, i, v); });
+    if (key === "org") return edit(w => { setUnitWaypointText(w, u.id, i, "org", v.trim() === "" ? null : v.trim() === "无" ? "" : v); });
+    if (key === "faction") return edit(w => { setUnitWaypointText(w, u.id, i, "faction", v === "" ? null : v === NO_FAC ? "" : pickFaction(w, v)); });
+    if (key === "facing") {
+      if (bad) { noteFormWarn("朝向不是数值　没有存"); return false; }
+      return edit(w => { setUnitWaypointFacing(w, u.id, i, v); });
+    }
+    if (key === "arrL" || key === "arrW") {
+      const [lo, hi] = key === "arrL" ? ARR_L : ARR_W, x = parseFloat(v), 名 = key === "arrL" ? "箭头长" : "箭头粗";
+      if (bad || (v.trim() && !(x > 0))) { noteFormWarn(`${名}须为正数　没有存`); return false; }
+      if (x < lo || x > hi) noteFormWarn(`${名}只到 ${lo}–${hi} 倍　已按 ${arrowMul(x, [lo, hi])} 存`);
+      return edit(w => { setUnitWaypointArrow(w, u.id, i, key, v); });
+    }
+    const k = key as TrackKey, why = trackNumIssue(k, v, bad);
+    if (why) { noteFormWarn(`${TRACK_NAME[k]}${why}　没有存`); return false; }
+    if (k === "morale" && parseFloat(v) > 100) noteFormWarn("士气最高 100　已按 100 存");
+    return edit(w => { setUnitWaypointNum(w, u.id, i, k, v); });
+  };
+  const { form } = useLiveForm(r => {
+    let done = false;
+    for (const id of r.ids) {
+      const [, row, key] = /^tk(\d+)_(\w+)$/.exec(id) || [];
+      if (key && track[+row]) done = put(+row, key, r.raw(id), r.bad(id)) || done;
+    }
+    return done;
+  });
+
+  /** 一个存量数值格：留空＝沿用（不是回默认），占位符写沿用的是多少 */
+  const num = (i: number, key: TrackKey, unit: string, none?: string) => {
+    const v = track[i][key], cur = unitInheritedAt(u, i, key), 名 = TRACK_NAME[key];
+    return (
+      <span key={key} style={GRP}>{名}{" "}
+        <input class="fld" type="number" min={0} step="any" id={`tk${i}_${key}`} aria-label={`航点 ${i + 1} · ${名} ${unit}`} style={cell("6.8em")}
+          title={`${名}（${unit}）：自该航点起生效；留空＝沿用 ${cur ?? "—"}${none ? `，填 0＝${none}` : ""}`}
+          placeholder={inheritPh(cur)} defaultValue={v != null ? String(v) : ""} />
+      </span>
+    );
   };
   /* 战场尺度的逐航点控件（坐标微调/状态/朝向/逐航点存量）只在战术图出——战略图的部队是基础摆件，
      动向只保留「看得见的年份+位置」与删除（误记一笔总得能清掉，改写则直接再拖一次）。 */
   const full = editable && tac;
-  return (
-    <>
-      <div class="sec" style={{ marginTop: "4px" }}>动向<span class="cnt">{track.length} 航点</span></div>
+  const body = (
+    <div {...form} data-own="" style={{ display: "contents" }}>
       {track.length === 0 && <div class="sub">（尚无航点——拖动部队即记录{tac ? "当日" : "当年"}位置）</div>}
       {track.map((q, i) => {
-        const L = legs.find(g => g.i === i);
-        const setPt = (lon: number, lat: number) => {   // 行内编辑按行下标（同刻两行时按时刻会改到首行）
-          if (!inFrame(mapFrame(world.meta), lon, lat)) noteFormWarn("航点坐标在图幅外　已移到图廓边上");   // setUnitWaypointAt 会钳进图幅
-          mutateWorld(w => { setUnitWaypointAt(w, u.id, i, lon, lat); });
-        };
+        const L = legs.find(g => g.i === i), nth = `航点 ${i + 1} · `;
         return (
           <div key={i} class="kv">
             {/* .time＝这一条 .link 确实把时间轴拨到该时刻,是金的正当用处（其余 .link 已退回墨色） */}
-            <button type="button" class="link time" onClick={() => { yearSig.value = q.t; }}>{fmtWhen(cal, tac, q.t)}</button>
+            <button type="button" class="link time" title="时间轴跳到这一刻" onClick={() => { yearSig.value = q.t; }}>{fmtWhen(cal, tac, q.t)}</button>
             {full ? <>{" "}
-              <input class="fld" type="number" step={0.0001} title="经度°" key={i + ":lon" + q.lon}
-                style={{ width: "5.4em", display: "inline-block", padding: "1px 3px", margin: 0 }}
-                defaultValue={String(shownLon(world.meta, q.lon))}
-                onChange={e => { const v = parseFloat((e.currentTarget as HTMLInputElement).value); if (isFinite(v)) setPt(mapLon(world.meta, v), q.lat); }} />{" "}
-              <input class="fld" type="number" step={0.0001} title="纬度°" key={i + ":lat" + q.lat}
-                style={{ width: "5.4em", display: "inline-block", padding: "1px 3px", margin: 0 }}
-                defaultValue={String(q.lat)}
-                onChange={e => { const v = parseFloat((e.currentTarget as HTMLInputElement).value); if (isFinite(v)) setPt(q.lon, v); }} />
-            </> : <> · {shownLon(world.meta, q.lon)}°, {q.lat}°</>}
-            {full ? <>{" "}
-              <select class="fld" title="自该航点起的状态（到下一航点为止）；自动＝在走就算行进" key={i + ":st" + (q.st || "")}
-                style={{ width: "4.4em", display: "inline-block", padding: "1px 2px", margin: 0 }}
-                onChange={e => { const v = (e.currentTarget as HTMLSelectElement).value; mutateWorld(w => { setUnitWaypointStatus(w, u.id, i, v); }); }}>
+              <input class="fld" type="number" step={0.0001} id={`tk${i}_lon`} title="经度°" aria-label={nth + "经度°"} style={cell("5.4em")} defaultValue={String(shownLon(world.meta, q.lon))} />{" "}
+              <input class="fld" type="number" step={0.0001} id={`tk${i}_lat`} title="纬度°" aria-label={nth + "纬度°"} style={cell("5.4em")} defaultValue={String(q.lat)} />{" "}
+              <select class="fld" id={`tk${i}_st`} title="自该航点起的状态（到下一航点为止）；自动＝在走就算行进" aria-label={nth + "状态"} style={cell("4.4em")}>
                 <option value="" selected={!q.st}>自动</option>
                 {/* 旧档的状态（对峙）只在当前就是它时列出：不列＝什么都不改就换掉的那一行会被存成别的 */}
                 {Object.entries(UNIT_STATUS).filter(([k, d]) => !d.old || q.st === k).map(([k, d]) => <option key={k} value={k} selected={q.st === k}>{d.名}{d.old ? "（旧）" : ""}</option>)}
                 {q.st && !tget(UNIT_STATUS, q.st) && <option value={q.st} selected>{q.st}（未知）</option>}
-              </select>
-            </> : (() => { const sd = tget(UNIT_STATUS, q.st);
-              return sd ? <> <span class="tg" style={{ ...chip(sd.color), padding: "1px 6px" }}>{sd.名}</span></> : null; })()}
-            {/* 朝向：图上的朝向箭头照它画（留空＝行进方向） */}
-            {full
-              ? <>{" "}
-                <input class="fld" type="number" min={0} max={359} step={1} title="朝向°（0=正北顺时针；留空＝行进方向）" key={i + ":fc" + (q.facing ?? "")}
-                  style={{ width: "3.8em", display: "inline-block", padding: "1px 3px", margin: 0 }}
-                  placeholder="向°" defaultValue={q.facing != null ? String(q.facing) : ""}
-                  onChange={e => { const v = (e.currentTarget as HTMLInputElement).value; mutateWorld(w => { setUnitWaypointFacing(w, u.id, i, v); }); }} />
-              </>
-              : (q.facing != null ? <> · 朝向 {+(+q.facing).toFixed(0)}°</> : null)}
-            {L && <span class="sub" style={L.ok ? undefined : { color: "var(--q-zhu)" }}> {Math.round(L.km)}km{L.route ? "" : "(直线)"}/{fmtDur(L.days, cal.hpd)}·需{fmtDur(L.need, cal.hpd)}{L.ok ? "" : " ⚠"}</span>}
-            {editable && <button type="button" class="link" style={{ color: "var(--q-zhu)" }} title="删此航点" onClick={() => { mutateWorld(w => { deleteUnitWaypoint(w, u.id, i); }); }}> ✕</button>}
-            {/* 逐航点存量：兵力/速度/士气自该航点起生效。⚠ 留空＝「没变」而非回默认，故占位符显示的是
-                「此刻实际生效的值」——沿用上一次声明或部队级基线，所见即留空后的结果。另起一行是因为
-                主行已排到删钮，六个控件挤一行会把日期与腿账压没。 */}
+              </select>{" "}
+              {/* 朝向：图上的朝向箭头照它画 */}
+              <input class="fld" type="number" min={0} max={359} step={1} id={`tk${i}_facing`} title="朝向°（0＝正北，顺时针）；留空＝自动，取行进方向" aria-label={nth + "朝向°"} style={cell("3.8em")}
+                placeholder="自动" defaultValue={q.facing != null ? String(q.facing) : ""} />
+            </> : <>
+              {" "}· {shownLon(world.meta, q.lon)}°, {q.lat}°
+              {(() => { const sd = tget(UNIT_STATUS, q.st);
+                return sd ? <> <span class="tg" style={{ ...chip(sd.color), padding: "1px 6px" }}>{sd.名}</span></> : null; })()}
+              {q.facing != null ? <> · 朝向 {+(+q.facing).toFixed(0)}°</> : null}
+            </>}
+            {L && <span class="sub" style={L.ok ? undefined : { color: "var(--q-zhu)" }}> {Math.round(L.km)}km{L.route ? "" : "（直线）"}/{fmtDur(L.days, cal.hpd)}·需{fmtDur(L.need, cal.hpd)}{L.ok ? "" : " ⚠"}</span>}
+            {editable && <button type="button" class="link" style={{ color: "var(--q-zhu)" }} title="删此航点" aria-label={`删除航点 ${i + 1}`} onClick={() => { mutateWorld(w => { deleteUnitWaypoint(w, u.id, i); }); }}> ✕</button>}
             {full && <div class="sub" style={{ paddingLeft: "2px", marginTop: "2px" }}>
-              {([["strength", "兵力", "人", inh(i, "strength")], ["speed", "速度", "km/日", inh(i, "speed")],
-                 ["morale", "士气", "0–100", inh(i, "morale")], ...(air ? [["altM", "高度", "海拔 m", inh(i, "altM")]] as const : [])] as const).map(([key, 名, unit, cur]) => (
-                <span key={key} style={{ marginRight: "6px", whiteSpace: "nowrap" }}>{名}{" "}
-                  <input class="fld" type="number" min={0} step="any" title={`${名}（${unit}）：自该航点起生效；留空＝沿用 ${cur ?? "—"}`}
-                    key={i + ":" + key + (q[key] ?? "")}
-                    style={{ width: "4.6em", display: "inline-block", padding: "1px 3px", margin: 0 }}
-                    placeholder={cur != null ? String(cur) : "—"} defaultValue={q[key] != null ? String(q[key]) : ""}
-                    onChange={e => {
-                      const el = e.currentTarget as HTMLInputElement, v = el.value;
-                      /* 静默变形要报回执（同 UnitForm 之规）：type=number 打不进合法值时 .value 恒为空串，
-                         而空＝删键＝这一航点悄悄回到「沿用上一次声明」，全程无声。 */
-                      if (el.validity?.badInput) noteFormWarn(`${名}不是数值　该航点已回到沿用`);
-                      const lessThanOne = key === "strength" && parseFloat(v) > 0 && Math.round(parseFloat(v)) < 1;   // 凑不满一人：存不下，当没填
-                      if (lessThanOne) { noteFormWarn("兵力不足一人　该航点已回到沿用"); el.value = ""; }
-                      if (!lessThanOne || q[key] != null) mutateWorld(w => { setUnitWaypointNum(w, u.id, i, key, v); });   // 本来就没声明过的不动存档，免得白占一步撤销
-                    }} />
-                </span>
-              ))}
-              {/* 朝向箭头的长短与粗细（倍数）：同朝向，只管这一段，留空＝1 倍 */}
+              <span style={GRP}>时刻{" "}
+                <input class="fld" type="text" id={`tk${i}_t`} title="这个航点的时刻：年-月-日，可带时分。改完仍按先后排" aria-label={nth + "时刻"} style={cell("10em")} defaultValue={fmtWhenForm(cal, tac, q.t)} /></span>
+              {num(i, "strength", "人")}{num(i, "speed", "km/日")}{num(i, "morale", "0–100")}{air && num(i, "altM", "海拔 m")}
+              {/* 朝向箭头的长短与粗细（倍数）：同朝向，只管这一段 */}
               {([["arrL", "箭头长", ARR_L], ["arrW", "粗", ARR_W]] as const).map(([key, 名, [lo, hi]]) => (
-                <span key={key} style={{ marginRight: "6px", whiteSpace: "nowrap" }}>{名}{" "}
-                  <input class="fld" type="number" min={lo} max={hi} step={0.1} title={`朝向箭头的${名 === "粗" ? "粗细" : "长短"}（倍数 ${lo}–${hi}）：只管这一段；留空＝1 倍。图上拖箭头尖也能改长短`}
-                    key={i + ":" + key + (q[key] ?? "")}
-                    style={{ width: "3.6em", display: "inline-block", padding: "1px 3px", margin: 0 }}
-                    placeholder="1" defaultValue={q[key] != null ? String(q[key]) : ""}
-                    onChange={e => { const v = (e.currentTarget as HTMLInputElement).value; mutateWorld(w => { setUnitWaypointArrow(w, u.id, i, key, v); }); }} />
+                <span key={key} style={GRP}>{名}{" "}
+                  <input class="fld" type="number" min={lo} max={hi} step={0.1} id={`tk${i}_${key}`} aria-label={`${nth}朝向箭头${名 === "粗" ? "粗细" : "长短"}（倍数）`} style={cell("3.6em")}
+                    title={`朝向箭头的${名 === "粗" ? "粗细" : "长短"}（倍数 ${lo}–${hi}）：只管这一段；留空＝自动，1 倍。图上拖箭头尖也能改长短`}
+                    placeholder="自动" defaultValue={q[key] != null ? String(q[key]) : ""} />
                 </span>
               ))}
             </div>}
@@ -402,39 +425,28 @@ function TrackList({ u, editable }: { u: Unit; editable: boolean }) {
               <button type="button" class="link" aria-expanded={open.has(q.t)} title="自该航点起改上级、阵营、阵形与各圈半径（换隶属、倒戈、展开收拢、失去火力或雷达）"
                 onClick={() => toggle(q.t)}>{open.has(q.t) ? "▾ 更多" : "▸ 更多"}</button>
               {open.has(q.t) && <>{" "}
-                <span style={{ marginRight: "6px", whiteSpace: "nowrap" }}>上级{" "}
-                  <input class="fld" type="text" aria-label="上级" title={`上级：自该航点起改隶；留空＝沿用 ${unitInheritedText(u, i, "org") || "—"}，填「无」＝脱离上级`}
-                    key={i + ":org" + (q.org ?? "~")} style={{ width: "6.5em", display: "inline-block", padding: "1px 3px", margin: 0 }}
-                    placeholder={unitInheritedText(u, i, "org") || "—"} defaultValue={q.org == null ? "" : q.org || "无"}
-                    onChange={e => { const v = (e.currentTarget as HTMLInputElement).value.trim(); mutateWorld(w => { setUnitWaypointText(w, u.id, i, "org", v === "" ? null : v === "无" ? "" : v); }); }} />
+                <span style={GRP}>上级{" "}
+                  <input class="fld" type="text" id={`tk${i}_org`} aria-label={nth + "上级"} title={`上级：自该航点起改隶；留空＝沿用 ${unitInheritedText(u, i, "org") || "—"}，填「无」＝脱离上级`}
+                    style={cell("8em")} placeholder={inheritPh(unitInheritedText(u, i, "org"))} defaultValue={q.org == null ? "" : q.org || "无"} />
                 </span>
-                <span style={{ marginRight: "6px", whiteSpace: "nowrap" }}>阵营{" "}
-                  <select class="fld" aria-label="阵营" title="阵营：自该航点起改属" key={i + ":fac" + (q.faction ?? "~")}
-                    style={{ width: "7em", display: "inline-block", padding: "1px 2px", margin: 0 }}
-                    onChange={e => { const v = (e.currentTarget as HTMLSelectElement).value; mutateWorld(w => { setUnitWaypointText(w, u.id, i, "faction", v === "" ? null : v === NO_FAC ? "" : v); }); }}>
+                <span style={GRP}>阵营{" "}
+                  <select class="fld" id={`tk${i}_faction`} aria-label={nth + "阵营"} title="阵营：自该航点起改属" style={cell("8em")}>
                     <option value="" selected={q.faction == null}>沿用（{facName(unitInheritedText(u, i, "faction")) || "无所属"}）</option>
                     <option value={NO_FAC} selected={q.faction === ""}>无所属</option>
-                    {world.factions.map(x => <option key={x.id} value={x.id} selected={q.faction === x.id}>{x.名称 || x.id}</option>)}
                     {q.faction && !world.factions.some(x => x.id === q.faction) && <option value={q.faction} selected>{q.faction}（未知）</option>}
+                    <FactionOptions cur={q.faction} />
                   </select>
                 </span>
-                {MORE_NUM.filter(([k]) => (k !== "range" || !noFire) && (k !== "radar" || modern)).map(([key, 名, none]) => { const cur = inh(i, key); return (
-                  <span key={key} style={{ marginRight: "6px", whiteSpace: "nowrap" }}>{名}{" "}
-                    <input class="fld" type="number" min={0} step="any" aria-label={`${名} km`} title={`${名}（km）：自该航点起生效；留空＝沿用 ${cur ?? "—"}，填 0＝${none}`}
-                      key={i + ":" + key + (q[key] ?? "")}
-                      style={{ width: "4.6em", display: "inline-block", padding: "1px 3px", margin: 0 }}
-                      placeholder={cur != null ? String(cur) : "—"} defaultValue={q[key] != null ? String(q[key]) : ""}
-                      onChange={e => moreNum(e.currentTarget as HTMLInputElement, i, key, 名)}
-                      onBlur={e => { const el = e.currentTarget as HTMLInputElement; if (el.validity?.badInput) moreNum(el, i, key, 名); }} />
-                  </span>
-                ); })}
+                {MORE_NUM.filter(([k]) => (k !== "range" || !noFire) && (k !== "radar" || modern)).map(([key, , none]) => num(i, key, "km", none))}
               </>}
             </div>}
           </div>
         );
       })}
-    </>
+    </div>
   );
+  return editable ? <Fold name="动向" cnt={`${track.length} 航点`}>{body}</Fold>
+    : <><div class="sec" style={{ marginTop: "4px" }}>动向<span class="cnt">{track.length} 航点</span></div>{body}</>;
 }
 
 function UnitCard({ u, world }: { u: Unit; world: World }) {
@@ -449,7 +461,11 @@ function UnitCard({ u, world }: { u: Unit; world: World }) {
   const strength = fmtStrength(unitStrengthAt(u, T));
   const morale = unitMoraleAt(u, T);
   if (editingNow()) {
-    return <><CardHead title={`编辑 · ${u.名称 || "未命名部队"}`} /><UnitForm key={u.id} u={u} /><TrackList key={u.id} u={u} editable={true} /></>;
+    return <>
+      <CardHead title={`编辑 · ${u.名称 || "未命名部队"}`} />
+      <div class="sub">此刻（{fmtWhen(cal, tac, T)}）：{unitNowLine(u, T) ?? "未入场 / 已离场"}</div>
+      <UnitForm key={u.id} u={u}><TrackList key={u.id} u={u} editable={true} /></UnitForm>
+    </>;
   }
   const del = () => deleteUnitAt(u.id);
   return (
@@ -466,7 +482,7 @@ function UnitCard({ u, world }: { u: Unit; world: World }) {
         {strength && <><b>兵力</b><span class="num">{strength}</span></>}
         {morale != null && <><b>士气</b><span class="num">{morale} / 100</span></>}
         <b>速度</b><span class="num">{unitSpeedAt(u, T)} km/日 · {tget(ARM_NAME, unitArm(u)) || "陆行"}</span>
-        <b>当前({fmtWhen(cal, tac, T)})</b><span class="num">{p ? `${geoLon(world.meta, p.lon).toFixed(3)}° · ${p.lat.toFixed(3)}°` : "未入场 / 已离场"}</span>
+        <b>当前（{fmtWhen(cal, tac, T)}）</b><span class="num">{p ? `${geoLon(world.meta, p.lon).toFixed(3)}° · ${p.lat.toFixed(3)}°` : "未入场 / 已离场"}</span>
         {(() => {   // 视域读数：各圈带「可达」占比（掩膜由外壳算好，未到＝不显示占比；飞行部队按飞行高度判，没填不判）
           const mk = visMaskSig.value.unit.get(u.id), air = unitArm(u) === "air", alt = air ? unitAltAt(u, T) : null;
           const noAlt = air && alt == null, skip = " · 未填飞行高度，不判";

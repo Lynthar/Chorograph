@@ -70,7 +70,7 @@ export function SearchBox() {
   };
   return (
     <>
-      <input id="searchBox" type="text" placeholder="🔎 搜地点/派系/战役/河流" autocomplete="off"
+      <input id="searchBox" type="text" placeholder="🔎 搜地点/派系/战役/河流" aria-label="搜地点、派系、战役、河流" autocomplete="off"
         role="combobox" aria-expanded={items.length > 0} aria-controls="searchDrop" aria-autocomplete="list"
         aria-activedescendant={items.length ? `sd-${active}` : undefined}
         onInput={e => {

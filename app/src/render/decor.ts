@@ -7,7 +7,7 @@ import { tget } from "../core/util.ts";
 import { fract } from "../core/noise.ts";
 import { activeAt } from "../core/time.ts";
 import { project, visibleWorldCopies, type Camera } from "../core/projection.ts";
-import type { Asset, Decor, Meta, World } from "../core/types.ts";
+import type { Asset, Decor, Meta, Timed, World } from "../core/types.ts";
 
 type C = CanvasRenderingContext2D;
 
@@ -289,12 +289,16 @@ function boxDist(x: number, y: number, x0: number, y0: number, x1: number, y1: n
   return Math.hypot(Math.max(x0, Math.min(x, x1)) - x, Math.max(y0, Math.min(y, y1)) - y);
 }
 
+/** 一枚布景归不归这一笔管：带时段的一笔（span）看与 [起, 止) 有没有重叠（倒置的一枚也不碰），不带的看当刻在不在 */
+const inReach = (d: Timed, yearNow: number, span: readonly [number, number] | null | undefined): boolean =>
+  span ? span[0] < span[1] && (d.since ?? -Infinity) < span[1] && (d.until ?? Infinity) > span[0] : activeAt(d, yearNow);
+
 /** 橡皮笔刷扫除：返回投影后距 ≤ r 像素的全部布景 id（对齐旧 decorEraseAt 的半径判定）。 */
 export function decorIdsInRadius(cam: Camera, meta: Meta | undefined, world: World, yearNow: number,
-  x: number, y: number, r: number): string[] {
+  x: number, y: number, r: number, span?: readonly [number, number] | null): string[] {
   const ids: string[] = [];
   for (const d of world.decor || []) {
-    if (!activeAt(d, yearNow)) continue;
+    if (!inReach(d, yearNow, span)) continue;
     for (const shift of visibleWorldCopies(cam, meta)) {
       const c2: Camera = { ...cam, lonShift: shift };
       const [px, py] = project(c2, d.lon, d.lat);
@@ -309,10 +313,10 @@ export function decorIdsInRadius(cam: Camera, meta: Meta | undefined, world: Wor
     不用屏幕 px 圈：缩放不同两者可差一个量级）；keep=当前生态自己的 kind 集（刷森林不扫自家树）；
     并集外的种类（山峰/丘/自定义图章…）永不入选＝手摆的地物不遭殃；时段外的印章不动（同雕痕之规）。 */
 export function ecoForeignIdsInDisc(cam: Camera, meta: Meta | undefined, world: World, yearNow: number,
-  lon: number, lat: number, rDeg: number, keep: ReadonlySet<string>): string[] {
+  lon: number, lat: number, rDeg: number, keep: ReadonlySet<string>, span?: readonly [number, number] | null): string[] {
   const ids: string[] = [];
   for (const d of world.decor || []) {
-    if (!ECO_SCATTER_KINDS.has(d.kind) || keep.has(d.kind) || !activeAt(d, yearNow)) continue;
+    if (!ECO_SCATTER_KINDS.has(d.kind) || keep.has(d.kind) || !inReach(d, yearNow, span)) continue;
     for (const shift of visibleWorldCopies(cam, meta)) {
       const dx = d.lon + shift - lon, dy = d.lat - lat;
       if (dx * dx + dy * dy <= rDeg * rDeg) { ids.push(d.id); break; }

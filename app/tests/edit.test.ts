@@ -148,7 +148,7 @@ describe("编辑操作内核", () => {
     assert.strictEqual(dataLon({}, 190), -170);
     assert.strictEqual(dataLon({ worldModel: "flat" }, 190), 190);
   });
-  it("addNode：city 起步、四位小数（⚠ 期望有意翻转：原三位＝111m 量子，粗于 100m 战术格）、link=名称", () => {
+  it("addNode：city 起步、四位小数（⚠ 期望有意翻转：原三位＝111m 量子，粗于 100m 战术格）、不写双链（读端用当前名称）", () => {
     const w = mkWorld();
     const n = addNode(w, "洛城", 100.12345, 30.9876);
     assert.strictEqual(n.type, "city", "缺省仍 city 起步（旧行为）");
@@ -156,7 +156,7 @@ describe("编辑操作内核", () => {
     assert.strictEqual(n.type, "city");
     assert.strictEqual(n.lon, 100.1235);
     assert.strictEqual(n.lat, 30.9876);
-    assert.strictEqual(n.link, "洛城");
+    assert.ok(!("link" in n));
     assert.strictEqual(w.nodes[0], n);
   });
   it("addLabel：type=label、文本=名称、经度折回四位小数（同 addNode 期望翻转）、无 link/字段", () => {
@@ -169,9 +169,9 @@ describe("编辑操作内核", () => {
     assert.ok(!("link" in n) && !("字段" in n), "标注不预填 link/字段");
     assert.strictEqual(w.nodes[0], n);
   });
-  it("addEventNear：偏移 +0.4/+0.3、战役默认、年份=当前年", () => {
+  it("addEventNear：按给的偏移挪开、战役默认、年份=当前年", () => {
     const w = mkWorld({ nodes: [{ id: "a", 名称: "洛城", type: "city", lon: 100, lat: 30 }] });
-    const ev = addEventNear(w, w.nodes[0], "之战", 3100);
+    const ev = addEventNear(w, w.nodes[0], "之战", 3100, 0.4, 0.3);
     assert.strictEqual(ev.type, "event");
     assert.strictEqual(ev.evtype, "battle");
     assert.strictEqual(ev.year, 3100);
@@ -734,14 +734,14 @@ describe("signals 变更管线", () => {
     mutateWorld(w => { addPhaseAt(w, 3); });
     assert.deepStrictEqual(worldSig.value!.meta.phases!.map(p => p && p.t), [null, 3, 5]);
   });
-  it("undo/redo：世界回滚、选中清空、地形变化才动 gridVer", () => {
+  it("undo/redo：世界回滚、选着的对象还在就留着、地形变化才动 gridVer", () => {
     setWorldState(mkWorld({ nodes: [{ id: "a", type: "city", lon: 1, lat: 2 }] }));
     mutateWorld(w => { w.nodes[0].lon = 77; });
     selSig.value = { kind: "node", id: "a" };
     const gv = gridVerSig.value;
     undoWorld();
     assert.strictEqual(worldSig.value!.nodes[0].lon, 1);
-    assert.strictEqual(selSig.value, null, "撤销后选中清空（旧引用失效）");
+    assert.deepStrictEqual(selSig.value, { kind: "node", id: "a" }, "按 id 认，读的是撤销后的那份");
     assert.strictEqual(gridVerSig.value, gv, "地点移动的撤销不重建网格");
     assert.strictEqual(canRedoSig.value, true);
     redoWorld();
@@ -840,7 +840,7 @@ describe("单对象删除 helper（即时删 + 精准清选中；三门面带可
     deleteFactionAt("f1", () => true);
     assert.strictEqual(worldSig.value!.factions.length, 0, "派系已删");
     assert.strictEqual(worldSig.value!.nodes[0].faction, null, "地点归属中立化");
-    assert.strictEqual(worldSig.value!.nodes[0].owners, undefined, "沿革条目剔除（空则删键）");
+    assert.deepStrictEqual(worldSig.value!.nodes[0].owners, [{ faction: null, since: 3000 }], "沿革那一段留着、改成中立");
     assert.strictEqual(paintFactionSig.value, null, "涂域目标同步清空");
     assert.strictEqual(paintLayerSig.value, 0, "涂域层归零");
     assert.strictEqual(selSig.value, null, "被删的正是选中项→清选中");
@@ -889,7 +889,7 @@ describe("派系与涂域", () => {
     assert.strictEqual(nf.color, FAC_PALETTE[2], "第三个派系用调色板第 3 色");
     assert.strictEqual(removeFaction(w, "f1"), true);
     assert.strictEqual(w.nodes[0].faction, null);
-    assert.deepStrictEqual(w.nodes[1].owners!.map(o => o.faction), ["f2"], "沿革中 f1 条目剔除");
+    assert.deepStrictEqual(w.nodes[1].owners!.map(o => o.faction), [null, "f2"], "沿革中 f1 那一段改成中立");
     assert.strictEqual(w.nodes[2].ops![0].side, null);
     assert.strictEqual(w.units[0].faction, null, "部队 f1 归属清空（旧版同漏，一并修）");
     assert.strictEqual(w.units[1].faction, "f2", "非该派系的部队归属不动");

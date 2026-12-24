@@ -4,11 +4,11 @@
    标题栏可拖动改位置；渲染进 #canvasWrap 的 #opMount。
    部队/标注用非受控输入 + key=选中标识：切换选中即重置，实时输入不被重渲打断（IME 友好）。 */
 import { useRef, useState } from "preact/hooks";
-import { calOf, eraPh, eraTy, fmtWhenForm, untilPh } from "../core/calendar.ts";
 import { OP_KIND } from "../core/constants.ts";
 import { tget } from "../core/util.ts";
-import { clearOpSel, deleteSelOp, editObject, isTacSig, opEdit, opSelSig, parseWhenInput, worldSig } from "../app/state.ts";
-import { opsOf } from "../app/editops.ts";
+import { clearOpSel, deleteSelOp, editObject, isTacSig, opEdit, opSelSig, pickFaction, worldSig } from "../app/state.ts";
+import { opsOf, putSpan } from "../app/editops.ts";
+import { FactionOptions, SpanOwn } from "./FormParts.tsx";
 
 export function OpBox() {
   const sel = opSelSig.value;
@@ -21,13 +21,6 @@ export function OpBox() {
   if (!op) return null;
   const tac = isTacSig.value, fixed = op.kind === "trail" || op.kind === "supply" || op.kind === "fire";
   const locked = tac && op.kind === "attack";   // 旧战术图里的攻势线：照旧显示、能删、不能改
-  const cal = calOf((world.meta || {}).calendar);
-  /* 存在·起/止（分相位）：日期/「前N」经历法解析；空/非法=删键（对齐各表单空删语义）。改完一格即存：
-     先改起、再改止时中途可能报一次倒置 */
-  const setSpan = (key: "since" | "until") => (e: Event) => {
-    const v = parseWhenInput(cal, tac, (e.currentTarget as HTMLInputElement).value);
-    opEdit(x => editObject(world, "op", x, o => { if (v == null) delete o[key]; else o[key] = v; }));
-  };
 
   const onHeadDown = (e: PointerEvent) => {
     const box = (e.currentTarget as HTMLElement).parentElement!;
@@ -66,9 +59,9 @@ export function OpBox() {
       {!locked && <>
       <div class="bb-row"><label for="obSide">派系</label>
         <select class="fld" id="obSide" style={{ flex: "1" }} title="所属派系（决定线色）" value={op.side || ""}
-          onChange={e => opEdit(o => { o.side = (e.currentTarget as HTMLSelectElement).value || null; })}>
+          onChange={e => { const v = (e.currentTarget as HTMLSelectElement).value; opEdit((o, w) => { o.side = pickFaction(w, v) || null; }); }}>
           <option value="">（默认红）</option>
-          {world.factions.map(f => <option key={f.id} value={f.id}>{f.名称 || f.id}</option>)}
+          <FactionOptions cur={op.side} />
         </select>
       </div>
       <div class="bb-row"><label for="obTroop">部队</label>
@@ -92,16 +85,11 @@ export function OpBox() {
         </label>
       </div>}
       <div class="bb-row"><label>存在</label>
-        <input class="fld" id="obSince" aria-label="存在 · 起" type={eraTy(cal, tac)} style={{ flex: "1", minWidth: "0" }} key={k + ":s"}
-          placeholder={`起(${eraPh(cal, tac)})`} defaultValue={op.since != null ? fmtWhenForm(cal, tac, op.since) : ""}
-          onChange={setSpan("since")} />
-        <input class="fld" id="obUntil" aria-label="存在 · 止" type={eraTy(cal, tac)} style={{ flex: "1", minWidth: "0" }} key={k + ":u"}
-          placeholder={untilPh(cal, tac)} defaultValue={op.until != null ? fmtWhenForm(cal, tac, op.until) : ""}
-          onChange={setSpan("until")} />
+        <SpanOwn key={k + ":span"} id="ob_" name="存在" span={op} onSet={v => { opEdit((x, w) => editObject(w, "op", x, o => putSpan(o, v))); return true; }} />
       </div>
-      <div class="bb-row sub" style={{ paddingTop: "0" }}>{ev ? <>留空=只在事件{tac ? "当日" : "当年"}显示</> : "留空＝一直显示"}；填起/止=按时段显隐，止不含（战役分相位）。</div>
+      <div class="bb-row sub" style={{ paddingTop: "0" }}>{ev ? <>留空＝只在事件{tac ? "当日" : "当年"}显示</> : "留空＝一直显示"}；填起/止＝按时段显隐，止不含（战役分相位）。</div>
       <div class="bb-row">
-        {op.kind === "defense" && <button type="button" class="tbtn" id="obFlip" title="防线齿=正面(对敌)，翻到另一侧" onClick={() => opEdit(o => { o.reverse = !o.reverse; })}>⇄ 翻转正面</button>}
+        {op.kind === "defense" && <button type="button" class="tbtn" id="obFlip" title="防线齿＝正面（对敌），翻到另一侧" onClick={() => opEdit(o => { o.reverse = !o.reverse; })}>⇄ 翻转正面</button>}
         {op.kind === "supply" && <button type="button" class="tbtn" id="obFlip" title="小箭头＝补给流向，掉个头" onClick={() => opEdit(o => { o.reverse = !o.reverse; })}>⇄ 翻转方向</button>}
         {op.kind === "fire" && <button type="button" class="tbtn" id="obFlip" title="星芒＝被打的一头，掉个头" onClick={() => opEdit(o => { o.reverse = !o.reverse; })}>⇄ 翻转方向</button>}
         <button type="button" class="tbtn" id="obDel" style={{ color: "var(--q-zhu)" }} title="删除这条作战线 (Delete)" onClick={deleteSelOp}>🗑 删此线</button>

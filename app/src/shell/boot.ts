@@ -1,13 +1,14 @@
 /* 启动编排：渲染器创建 → Preact 组件挂载 → 图库启动流程 → 深链延迟量落地 →
    信号 effects（网格重建/自动保存/寻路上下文/HUD 同步）→ 顶栏/底栏 chrome 接线 →
    指针交互接线 → 侧栏分隔条 → rAF 帧循环。次序即 v0.14 语义，勿轻易重排。 */
-import { effect } from "@preact/signals-core";
+import { effect, untracked } from "@preact/signals-core";
 import { roadCellSet } from "../core/grid.ts";
 import { clampToFrame, mapFrame } from "../core/frame.ts";
+import { addEventNear } from "../app/editops.ts";
 import { mountUI } from "../ui/mount.tsx";
 import { worldSig, yearSig, selSig, layersSig, applyPreset, layersOpenSig, initCalTemplates,
   modeSig, routePtsSig, setMode,
-  editSubSig, editVerSig, isTacSig, linkTypeSig, tacReqSig,
+  editSubSig, editVerSig, isTacSig, linkTypeSig, tacReqSig, eventReqSig, mutateWorld,
   paintFactionSig, flyReqSig, helpOpenSig, prefsOpenSig, importOpenSig, demImportSig, openSettings, selectOp,
   analysisSubSig, uiPrefsSig, RELIEF_STEPS, subDaySig, readOnlySig, libActionsSig, terrainStyleSig,
   selNode, selEdge, selUnit, selFaction,
@@ -141,6 +142,20 @@ export async function startApp(ctx: ShellCtx, dl: DeepLink, host: Host, libio: L
     if (req.type === "parent") openParentMap();
     else if (req.type === "open" && ev) openTacmap(ev);
     else if (req.type === "gen" && ev) genTactical(ev, req.dia, req.erode);
+  });
+  /* 「在此地新增事件点」：偏移按屏幕像素折成度——按固定度数，小战术图上一步就出了图廓。落默认名并选中，在表单里改名 */
+  effect(() => {
+    const at = eventReqSig.value;
+    if (!at) return;
+    eventReqSig.value = null;
+    const dpp = ctx.view.degPerPx, dLon = 28 * dpp / host.cosk(), dLat = 22 * dpp;
+    let id: string | null = null;
+    untracked(() => mutateWorld(w => {
+      const n = w.nodes.find(x => x.id === at);
+      if (!n) return false;
+      id = addEventNear(w, n, "新事件", yearSig.peek(), dLon, dLat).id;
+    }));
+    if (id) selSig.value = { kind: "node", id };
   });
   /* 顶栏「⬆ 战略图」：仅战术图且有 parent 时显示（v0.14 #btnParent，title 带上级图名）。
      parent 直取 worldSig（不读 ctx.meta——batch 冲刷时编排 effect 未必已同步它） */

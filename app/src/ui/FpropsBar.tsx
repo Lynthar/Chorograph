@@ -5,7 +5,7 @@ import { measureLegs } from "../core/route.ts";
 import { fmtKm } from "../core/util.ts";
 import { BRUSH_NOTCHES, brushActualKm, brushRadiusCells, fmtBrushKm } from "../core/brush.ts";
 import { upliftOn } from "../core/elev.ts";
-import { brushEraseSig, brushSizeSig, brushSmoothSig, decorEraseSig, decorSizeSig, editSubSig, isTacSig, modeSig, routePtsSig, routeResSig, terrainAxisOf, terrainAxisSig, upliftModeSig, worldSig } from "../app/state.ts";
+import { brushEraseSig, brushSizeSig, brushSmoothSig, decorEraseSig, decorSizeSig, editSubSig, heightWipeSig, isTacSig, modeSig, routePtsSig, routeResSig, strokeHeightSig, terrainAxisOf, terrainAxisSig, upliftModeSig, worldSig } from "../app/state.ts";
 
 export function FpropsBar() {
   const mode = modeSig.value, sub = editSubSig.value;
@@ -31,6 +31,8 @@ export function FpropsBar() {
      1°≈111km，前十余档必然同落一格），不必猜是不是坏了。 */
   const axis = terrainAxisOf(terrainAxisSig.value, isTacSig.value), bsub = sub === "terrain" && axis === "clim" ? "clim" : sub;   // 气候页按分区格计
   const R = brushRadiusCells(world.meta, bsub, size), across = 2 * R + 1;
+  const sculpt = sub === "terrain" && axis === "height" && (!upliftOn(world.meta) || upliftModeSig.value === "sculpt");
+  const wipe = sculpt && heightWipeSig.value, sum = strokeHeightSig.value;
   return (
     <div class="fprops" id="fprops">
       <span class="fl">{sub === "terrain" ? ({ lf: "地貌", eco: "生态", height: "高程", clim: "气候" } as Record<string, string>)[axis] : ({ paint: "涂域", decor: "布景" } as Record<string, string>)[sub]}</span>
@@ -39,14 +41,14 @@ export function FpropsBar() {
         erase ? (
           <>
             <span class="fl">橡皮半径</span>
-            <input type="range" min={1} max={12} step={1} value={decorEraseSig.value}
+            <input type="range" min={1} max={12} step={1} value={decorEraseSig.value} aria-label="橡皮半径"
               onInput={e => { decorEraseSig.value = +(e.currentTarget as HTMLInputElement).value; }} />
             <output class="fk">{decorEraseSig.value}</output>
           </>
         ) : (
           <>
             <span class="fl">印章大小</span>
-            <input type="range" min={0.5} max={2.5} step={0.1} value={scale}
+            <input type="range" min={0.5} max={2.5} step={0.1} value={scale} aria-label="印章大小"
               onInput={e => { decorSizeSig.value = +(e.currentTarget as HTMLInputElement).value; }} />
             <output class="fk">{scale.toFixed(1)}</output>
           </>
@@ -54,23 +56,25 @@ export function FpropsBar() {
       ) : (
         <>
           <span class="fl">笔刷</span>
-          <input type="range" min={1} max={BRUSH_NOTCHES} step={1} value={size}
+          <input type="range" min={1} max={BRUSH_NOTCHES} step={1} value={size} aria-label="笔刷大小"
             onInput={e => { brushSizeSig.value = +(e.currentTarget as HTMLInputElement).value; }} />
           <output class="fk">{fmtBrushKm(brushActualKm(world.meta, bsub, R))}</output>
           <span class="fl">{across} 格</span>
           {sub === "paint" && (
             <>
               <span class="fl">平滑</span>
-              <input type="range" min={0} max={3} step={1} value={smooth}
+              <input type="range" min={0} max={3} step={1} value={smooth} aria-label="平滑"
                 onInput={e => { brushSmoothSig.value = +(e.currentTarget as HTMLInputElement).value; }} />
               <output class="fk">{smooth}</output>
             </>
           )}
           <span class="fsep" />
-          <button class="ftg tr" aria-pressed={erase} onClick={() => { brushEraseSig.value = !brushEraseSig.peek(); }}>{sub === "terrain" && terrainAxisSig.value === "height" && (!upliftOn(world.meta) || upliftModeSig.value === "sculpt") ? "下切 (E)" : "橡皮 (E)"}</button>
+          <button class="ftg tr" aria-pressed={erase && !wipe} onClick={() => { heightWipeSig.value = false; brushEraseSig.value = wipe || !erase; }}>{sculpt ? "下切 (E)" : "橡皮 (E)"}</button>
+          {sculpt && <button class="ftg tr" aria-pressed={wipe} title="擦掉笔下的手雕高程，回到没雕过的样子" onClick={() => { heightWipeSig.value = !heightWipeSig.peek(); }}>擦回原样</button>}
+          {sculpt && !wipe && <><span class="fl" title="这一笔到现在改得最多的那一格改了多少">本笔累计</span><output class="fk" style={{ minWidth: "4.5em" }}>{sum == null ? "—" : `${sum > 0 ? "+" : ""}${sum}m`}</output></>}
         </>
       )}
-      <span class="fl"><kbd style={{ font: "10px var(--f-mono)" }}>Alt</kbd>+滚轮调大小</span>
+      {!sculpt && <span class="fl"><kbd style={{ font: "10px var(--f-mono)" }}>Alt</kbd>+滚轮调大小</span>}
     </div>
   );
 }

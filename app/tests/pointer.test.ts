@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import * as S from "../src/app/state.ts";
 import { layoutUnits, markAt } from "../src/render/unitlayout.ts";
 import { facingHandlePx, spotArrow } from "../src/render/units.ts";
+import { buildGridCells } from "../src/core/grid.ts";
 import { unitPos } from "../src/core/units.ts";
 import { asked, bootPointer, city, tacWorld, unit, type PointerRig } from "./fixtures/pointer-rig.ts";
 
@@ -626,5 +627,76 @@ describe("半路插航点", () => {
     assert.deepEqual(tr.map(q => [q.t, q.st, q.facing, q.arrL, q.arrW, q.strength]), [[0, "rout", 200, 2, 1.5, 900], [4, "rout", 200, 2, 1.5, undefined], [10, "hold", undefined, undefined, undefined, undefined]]);
     dragAt(12);
     assert.deepEqual(r.world().units![0].track!.map(q => q.st), ["rout", "rout", "hold", undefined]);
+  });
+});
+
+describe("检查器里正敲着的格与落点、擦除", () => {
+  it("画布一按下，正敲着的格先离焦（它靠这个提交），再认点中的是谁", () => {
+    const r = bootPointer(tacWorld({ nodes: [city("a", 100.1, 30.1), city("b", 100.2, 30.1)] }));
+    S.selSig.value = { kind: "node", id: "a" };
+    const doc = document as unknown as { activeElement: unknown }, got: unknown[] = [];
+    doc.activeElement = { tagName: "INPUT", blur() { got.push(sel()); S.mutateWorld(w => { w.nodes[0].名称 = "敲完的"; }); doc.activeElement = null; } };
+    try { r.click(...r.xy(100.2, 30.1)); } finally { delete (doc as Partial<typeof doc>).activeElement; }
+    assert.deepEqual(got, [{ kind: "node", id: "a" }]);
+    assert.deepEqual(sel(), { kind: "node", id: "b" }); assert.equal(r.world().nodes[0].名称, "敲完的");
+  });
+  it("落点类型选了事件点：点空白落一个战役事件点，年份取当前，不带 ⏳ 时段；事件层顺带亮出来", () => {
+    const r = bootPointer(tacWorld()); S.setRailTool("draw");
+    S.layersSig.value = { ...S.layersSig.value, events: false };
+    S.startAddEvent();
+    assert.deepEqual([S.editSubSig.value, S.layersSig.value.events], ["add", true]);
+    S.yearSig.value = 7; S.eraNewSig.value = { on: true, since: 1, until: 2 };
+    r.click(300, 300);
+    const n = r.world().nodes[0];
+    assert.deepEqual([n.type, n.evtype, n.year, n.since], ["event", "battle", 7, undefined]);
+    assert.deepEqual(sel(), { kind: "node", id: n.id });
+    S.addTypeSig.value = "city";
+  });
+  it("高程笔：一笔里来回经过会累加，边画边报改得最多的那格；「擦回原样」把它擦掉，一步可撤销", () => {
+    const r = bootPointer(tacWorld()); S.setRailTool("draw"); S.pickEditSub("terrain"); S.terrainAxisSig.value = "height"; S.heightStepMSig.value = 10; S.brushSizeSig.value = 8;
+    const seen: (number | null)[] = [], off = S.strokeHeightSig.subscribe(v => { seen.push(v); });
+    r.move(300, 300); r.down(300, 300); for (const x of [360, 300, 360, 300]) r.move(x, 300); r.up(300, 300);
+    off();
+    const top = Math.max(...seen.map(v => v ?? 0));
+    assert.ok(top >= 30 && top % 10 === 0, `累计 ${top}`); assert.equal(seen.at(-1), null);
+    const n = r.world().heightOverrides!.length;
+    assert.ok(n > 0);
+    S.heightWipeSig.value = true; r.drag(300, 300, 360, 300);
+    assert.ok(r.world().heightOverrides!.length < n);
+    S.undoWorld(); assert.equal(r.world().heightOverrides!.length, n);
+    S.heightWipeSig.value = true; r.key("e"); assert.equal(S.heightWipeSig.value, false, "E 换向＝回到抬升 / 下切");
+    S.heightStepMSig.value = 0;
+  });
+  it("带时段的地貌笔与生态笔：手雕高程与树都只在时段里撤下，回执说明只在时段里；一步撤得回来", () => {
+    const r = bootPointer(tacWorld({ decor: [{ id: "t", kind: "tree", lon: 100.2, lat: 30.2, size: 1 }] })), [x, y] = r.xy(100.2, 30.2);
+    S.setRailTool("draw"); S.pickEditSub("terrain"); S.brushSizeSig.value = 8; S.yearSig.value = 5;
+    S.terrainAxisSig.value = "height"; S.heightStepMSig.value = 10; r.drag(x, y, x + 6, y);
+    const n = r.world().heightOverrides!.length, spans = (a: readonly { since?: number | null; until?: number | null }[]): string[] => [...new Set(a.map(o => (o.since ?? "") + "–" + (o.until ?? "")))].sort();
+    assert.ok(n > 0);
+    S.eraNewSig.value = { on: true, since: 5, until: 9 }; S.terrainAxisSig.value = "lf"; S.paintTerrainSig.value = "water"; r.drag(x, y, x + 6, y);
+    assert.deepEqual(spans(r.world().heightOverrides!), ["9–", "–5"]);
+    assert.match(S.toastSig.value!.text, /只在新画的时段里，时段之外原样/);
+    S.terrainAxisSig.value = "eco"; S.paintTerrainSig.value = "plain/desert"; r.drag(x, y, x + 6, y);
+    assert.deepEqual(spans(r.world().decor.filter(d => d.kind === "tree")), ["9–", "–5"]);
+    S.undoWorld(); assert.deepEqual(r.world().decor.map(d => [d.id, d.since]), [["t", undefined]]);
+    S.undoWorld(); assert.deepEqual(spans(r.world().heightOverrides!), ["–"]);
+    S.heightStepMSig.value = 0; S.eraNewSig.value = { on: false, since: null, until: null };
+  });
+  it("橡皮：没勾 ⏳ 来回拖一笔只擦一层，再拖一笔才擦下一层；勾着时地形、手雕高程与树都只擦那段时间", () => {
+    const r = bootPointer(tacWorld({ decor: [{ id: "t", kind: "tree", lon: 100.2, lat: 30.2, size: 1 }] })), [x, y] = r.xy(100.2, 30.2);
+    const era = (on: boolean): void => { S.eraNewSig.value = { on, since: 5, until: 9 }; }, rub = (): void => { r.move(x, y); r.down(x, y); for (const d of [6, 0, 6, 0]) r.move(x + d, y); r.up(x, y); };
+    const at = (yr: number): string => { const t = buildGridCells(r.world().meta, r.world().terrainOverrides, yr).cells.flat().join(); return t.includes("mountain") ? "山" : t.includes("water") ? "水" : "平"; };
+    S.setRailTool("draw"); S.pickEditSub("terrain"); S.brushSizeSig.value = 8; S.yearSig.value = 7; era(false);
+    S.terrainAxisSig.value = "lf"; S.paintTerrainSig.value = "mountain"; rub(); era(true); S.paintTerrainSig.value = "water"; rub(); era(false);
+    assert.deepEqual([3, 7, 12].map(at), ["山", "水", "山"]);
+    S.brushEraseSig.value = true; rub(); assert.deepEqual([3, 7, 12].map(at), ["山", "山", "山"]);
+    rub(); assert.deepEqual([3, 7, 12].map(at), ["平", "平", "平"]);
+    S.undoWorld(); era(true); rub(); assert.deepEqual([3, 7, 12].map(at), ["山", "平", "山"]);
+    S.terrainAxisSig.value = "eco"; rub();
+    assert.deepEqual(r.world().decor.map(d => [d.since, d.until]), [[undefined, 5], [9, undefined]]);
+    S.brushEraseSig.value = false; era(false); S.terrainAxisSig.value = "height"; S.heightStepMSig.value = 10; rub();
+    era(true); S.heightWipeSig.value = true; rub();
+    assert.deepEqual([...new Set(r.world().heightOverrides!.map(o => (o.since ?? "") + "–" + (o.until ?? "")))].sort(), ["9–", "–5"]);
+    S.heightWipeSig.value = false; S.heightStepMSig.value = 0; S.eraNewSig.value = { on: false, since: null, until: null };
   });
 });

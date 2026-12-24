@@ -105,8 +105,8 @@ function DemCard() {
           <div class="setrow">
             <label id="dem_kind_lab">图种</label>
             <div class="seg" role="group" aria-labelledby="dem_kind_lab">
-              <button type="button" class={"tbtn" + (kind === "tactical" ? " on" : "")} disabled={busy} onClick={() => setKind("tactical")}>战术图</button>
-              <button type="button" class={"tbtn" + (kind === "strategic" ? " on" : "")} disabled={busy} onClick={() => setKind("strategic")}>战略图</button>
+              <button type="button" class={"tbtn" + (kind === "tactical" ? " on" : "")} aria-pressed={kind === "tactical"} disabled={busy} onClick={() => setKind("tactical")}>战术图</button>
+              <button type="button" class={"tbtn" + (kind === "strategic" ? " on" : "")} aria-pressed={kind === "strategic"} disabled={busy} onClick={() => setKind("strategic")}>战略图</button>
             </div>
           </div>
           <div class="setrow">

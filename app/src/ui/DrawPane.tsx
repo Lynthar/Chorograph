@@ -5,19 +5,21 @@
 import { CLIMATE_SWATCH } from "../core/climzone.ts";
 import { isGen2 } from "../core/gen2.ts";
 import { CLIMATE, CLIMATE_ORDER, DECOR, ECO, ECO_ORDER, EDGE_STYLE, LANDFORM, LANDFORM_ORDER, NODE_CATS, NODE_CAT_ORDER, NODE_STYLE, nodeCatOf, noteMarkChoices, parseComposite } from "../core/constants.ts";
-import { calOf, eraPh, eraTy, fmtWhenForm, parseWhenForm, untilPh } from "../core/calendar.ts";
+import { calOf, fmtWhenForm } from "../core/calendar.ts";
 import { fmtPeriod } from "../core/time.ts";
 import { DH_MAX_M, UPLIFT_FLOORS_M, UPLIFT_PEAKS_M, heightStepM, upliftOn } from "../core/elev.ts";
 import { erodeMode, erodePending, type ErodeMode } from "../core/erode.ts";
 import { scaleProfile } from "../core/scale.ts";
 import { spanIssue } from "../core/validate.ts";
 import { useLayoutEffect } from "preact/hooks";
+import { paintCount } from "../core/territory.ts";
 import { addFaction, applyUplift, discardUplift, foldIntoErosion, putSpan, removePaintLayer } from "../app/editops.ts";
-import { stampPoolSig, poolAdd, poolRemove, fileToAsset } from "../app/stamps.ts";
+import { SpanOwn } from "./FormParts.tsx";
+import { stampPoolSig, poolAdd, poolGet, poolRemove, fileToAsset } from "../app/stamps.ts";
 import { isModern } from "../core/units.ts";
-import type { Edge, Ecotype, Landform, Meta, NoteMark } from "../core/types.ts";
-import { addTypeSig, brushEraseSig, canRedoSig, canUndoSig, climPaintSig, decorKindSig, editObject, editSubSig, eraNewSig, erodePhaseSig, heightStepMSig, upliftPeakMSig, upliftModeSig, basinFloorMSig, isTacSig, linkFreeSig, linkFromSig, linkTypeSig, noteMarkSig,
-  mutateWorld, noteFormWarn, paintFactionSig, paintLayerSig, paintTerrainSig, parseWhenInput, pickEditSub, pickLinkType, redoWorld, selSig, setLinkFree, showToast, terrainAxisOf, terrainAxisSig, undoWorld, worldSig,
+import type { Asset, Edge, Ecotype, Landform, Meta, NoteMark } from "../core/types.ts";
+import { addTypeSig, brushEraseSig, canRedoSig, canUndoSig, climPaintSig, commitEdit, decorKindSig, deleteAssetAt, editSubSig, eraNewSig, eraSinceNow, erodePhaseSig, heightStepMSig, heightWipeSig, upliftPeakMSig, upliftModeSig, basinFloorMSig, isTacSig, linkFreeSig, linkFromSig, linkTypeSig, noteMarkSig,
+  mutateWorld, noteFormWarn, paintFactionSig, paintLayerSig, paintTerrainSig, pickAddType, pickEditSub, pickLinkType, redoWorld, selSig, setLinkFree, showToast, terrainAxisOf, terrainAxisSig, undoWorld, worldSig,
   type EditSub } from "../app/state.ts";
 
 const SUBS: { s: EditSub; g: string; n: string }[] = [
@@ -60,7 +62,7 @@ function PaintCtx() {
       <div class="sec">派系<span class="cnt">{world.factions.length}</span><button type="button" class="mini tr" onClick={addFac}>＋ 新增派系</button></div>
       <div class="rows">
         {world.factions.map(x => (
-          <button key={x.id} class={"row tr" + (pf === x.id ? " on" : "")}
+          <button key={x.id} class={"row tr" + (pf === x.id ? " on" : "")} aria-pressed={pf === x.id}
             title="选为涂域目标；详情与编辑在右侧检查器"
             onClick={() => { paintFactionSig.value = x.id; paintLayerSig.value = 0; selSig.value = { kind: "faction", id: x.id }; }}>
             <span class="dot" style={{ background: x.color || "#888" }} />
@@ -82,9 +84,9 @@ function PaintCtx() {
                 <div key={i} class={"lr2 tr" + (li === i ? " on" : "")}>
                   <button type="button" class="main" aria-pressed={li === i} onClick={() => { paintLayerSig.value = i; }}>
                     <span class="rangeY">{fmtPeriod(cal, tac, Lx)}</span>
-                    <span class="cells">{(Lx.cells || []).length} 格</span>
+                    <span class="cells">{paintCount(Lx, world.meta.bbox)} 格</span>
                   </button>
-                  <button type="button" class="del tr" title="删除该时段层" onClick={() => {
+                  <button type="button" class="del tr" title="删除该时段层" aria-label={`删除时段层 ${i + 1}`} onClick={() => {
                     if (!confirm("删除该时段层（其全部涂域格）？")) return;
                     mutateWorld(w => { const wf = w.factions.find(x => x.id === f.id); if (wf) removePaintLayer(wf, i); });
                     paintLayerSig.value = 0;
@@ -94,19 +96,8 @@ function PaintCtx() {
             </div>
           ) : <div class="hint">（{f.名称 || f.id}尚无涂域——直接开涂即自动建层；仍按据点凸包显示）</div>}
           {L && (
-            <div style={{ display: "flex", gap: "5px", alignItems: "center" }}>
-              <input class="fld" id="pl_since" type={eraTy(cal, tac)} style={{ flex: 1 }} placeholder={`起(${eraPh(cal, tac)})`}
-                defaultValue={L.since != null ? fmtWhenForm(cal, tac, L.since) : ""} key={pf + ":" + li + ":s:" + (L.since ?? "")} />
-              <input class="fld" id="pl_until" type={eraTy(cal, tac)} style={{ flex: 1 }} placeholder={untilPh(cal, tac)}
-                defaultValue={L.until != null && (tac || L.until < 9999) ? fmtWhenForm(cal, tac, L.until) : ""} key={pf + ":" + li + ":u:" + (L.until ?? "")} />
-              <button class="ghostbt tr" id="plYear" onClick={e => {
-                const box = (e.currentTarget as HTMLElement).parentElement!;
-                const sv = parseWhenInput(cal, tac, (box.querySelector("#pl_since") as HTMLInputElement).value);
-                const uv = parseWhenInput(cal, tac, (box.querySelector("#pl_until") as HTMLInputElement).value);
-                mutateWorld(w => { const wf = w.factions.find(x => x.id === f.id); const wl = wf?.paint?.[li]; if (wf && wl) editObject(w, "faction", wf, () => putSpan(wl, { since: sv == null ? "" : String(sv), until: uv == null ? "" : String(uv) })); });
-                showToast("已保存时段层年代", { undo: true });   // 与同量级表单保存同回执（此前静默）
-              }}>保存年代</button>
-            </div>
+            <SpanOwn key={pf + ":" + li} id="pl_" name="时段层年代" span={L}
+              onSet={v => commitEdit("faction", w => w.factions.find(x => x.id === f.id), wf => { const wl = wf.paint?.[li]; if (wl) putSpan(wl, v); })} />
           )}
         </>
       )}
@@ -143,7 +134,7 @@ function TerrainCtx() {
               </button>
             ))}
           </div>
-          <div class="hint">只涂地貌基底（平原/丘陵/山地/高山/水域/沿海），格内生态保留——如给森林格换地貌＝<b>森林覆盖的丘陵</b>；涂到之处的<b>手雕高程一并复位</b>（涂平原＝真的变平）。<kbd>E</kbd>切橡皮＝恢复初稿 · <kbd>Alt</kbd>+点取样该格</div>
+          <div class="hint">只涂地貌基底（平原/丘陵/山地/高山/水域/沿海），格内生态保留——如给森林格换地貌＝<b>森林覆盖的丘陵</b>；涂到之处的<b>手雕高程一并复位</b>（涂平原＝真的变平）。<kbd>E</kbd>切橡皮＝地貌擦回初稿（生态留着） · <kbd>Alt</kbd>+点取样该格</div>
         </>
       ) : axis === "clim" ? (
         <>
@@ -167,7 +158,7 @@ function TerrainCtx() {
               </button>
             ))}
           </div>
-          <div class="hint">涂生态＝改地面色调/寻路代价（保留地貌）+ 随笔<b>随机落下相应真实布景印章</b>（乔木/沼草/沙丘…，落后可在「选择」里单独点选、调整、删除）；选「无」＝清生态回纯地貌。<kbd>E</kbd>切橡皮＝抹地面并擦附近印章 · <kbd>[ ]</kbd>调笔刷</div>
+          <div class="hint">涂生态＝改地面色调/寻路代价（保留地貌）+ 随笔<b>随机落下相应真实布景印章</b>（乔木/沼草/沙丘…，落后可在「选择」里单独点选、调整、删除）；选「无」＝清生态回纯地貌。<kbd>E</kbd>切橡皮＝生态擦回初稿（地貌留着）并擦附近印章 · <kbd>[ ]</kbd>调笔刷</div>
         </>
       ) : up ? (
         <>
@@ -216,18 +207,26 @@ function TerrainCtx() {
   );
 }
 
-/* 幅度分档（2026-08-10 精度批，用户点单）：战术 1m 起精雕、战略 10m 起粗塑；米数经 elevUnitM 折成抽象 dh（pointer.terrainDab），
+/* 幅度分档（2026-08-10 精度批，用户点单）：战术 1m 起精雕、战略 10m 起粗塑；米数经 elevUnitM 折成抽象 dh（pointer.terrainPath），
    档表按图种取＝换图自动换排。普通函数直接返回节点（旧式高程页与 v2 的「雕刻」态共用），不是组件 */
 function sculptRows(meta: Meta, stepM: number, mode: ErodeMode) {
+  const wipe = heightWipeSig.value, down = brushEraseSig.value;
+  const dir = (d: boolean) => { heightWipeSig.value = false; brushEraseSig.value = d; };
   return (
     <>
+      <div class="seg2" role="group" aria-label="高程笔：抬升、下切、擦回原样" style={{ marginTop: "4px" }}>
+        <button aria-pressed={!wipe && !down} title="按住拖动把地势抬高" onClick={() => dir(false)}>▲ 抬升</button>
+        <button aria-pressed={!wipe && down} title="按住拖动把地势压低" onClick={() => dir(true)}>▼ 下切</button>
+        <button aria-pressed={wipe} title="擦掉笔下的手雕高程，回到没雕过的样子" onClick={() => { heightWipeSig.value = true; }}>擦回原样</button>
+      </div>
       <div class="sec" style={{ marginTop: "4px" }}>幅度<span class="mini">只改高低 · 不改地貌与寻路</span></div>
       <div class="chips">
         {scaleProfile(meta).heightStepsM.map(v => (
           <button key={v} class="ch tr" aria-pressed={stepM === v} onClick={() => { heightStepMSig.value = v; }}>±{v}m</button>
         ))}
       </div>
-      <div class="hint">高程画笔：按住拖动{brushEraseSig.value ? <b>▼ 下切</b> : <b>▲ 抬升</b>}地势（每笔 ±{stepM}m，可反复叠加；<kbd>E</kbd> 换向、<kbd>[ ]</kbd> 调大小）。山峰/棱线/凹路皆可雕；开「等高线」图层看效果。地貌与寻路不变，视野、火力与雷达圈按新地势重算。水域恒平、陆地不跌成滩涂。{mode === "all" ? <>笔画即时可见；松笔后侵蚀计算约需一至三秒把草稿冲出沟谷（进度见顶栏），等高线与读数都取自计算后的地势。</> : <>笔落即最终，等高线与读数随笔即变。</>}</div>
+      <div class="hint">{wipe ? <>按住拖动<b>擦掉笔下的手雕高程</b>，那里回到没雕过的样子，地貌与生态不动；<kbd>[ ]</kbd> 调大小。</>
+        : <>按住拖动{down ? <b>▼ 下切</b> : <b>▲ 抬升</b>}地势：每次经过 ±{stepM}m，同一处来回涂会一直累加，本笔累计显示在画布上方的笔刷条里；<kbd>E</kbd> 换向、<kbd>[ ]</kbd> 调大小。山峰/棱线/凹路皆可雕。</>}开「等高线」图层看效果。地貌与寻路不变，视野、火力与雷达圈按新地势重算。水域恒平、陆地不跌成滩涂。{mode === "all" ? <>笔画即时可见；松笔后侵蚀计算约需一至三秒把草稿冲出沟谷（进度见顶栏），等高线与读数都取自计算后的地势。</> : <>笔落即最终，等高线与读数随笔即变。</>}</div>
     </>
   );
 }
@@ -282,6 +281,16 @@ function DecorCtx() {
     if (file) fileToAsset(file).then(a => { poolAdd(a); pick("img:" + a.id); }).catch(() => showToast("图片读取失败", { err: true }));
     inp.value = "";   // 允许连传同名文件
   };
+  const mine = worldSig.value?.assets || [];
+  /** 两份印章列表的一格：点图选用，✕ 移除 */
+  const stamp = (a: Asset, tip: string, del: () => void) => (
+    <span key={a.id} class={"stamp tr" + (!erase && kind === "img:" + a.id ? " on" : "")}>
+      <button type="button" class="main tr" title={a.name || "印章"} aria-label={`印章「${a.name || "未命名"}」`} aria-pressed={!erase && kind === "img:" + a.id} onClick={() => pick("img:" + a.id)}>
+        <img src={a.src} alt="" />
+      </button>
+      <button type="button" class="del tr" title={tip} aria-label={`${tip}：「${a.name || "未命名"}」`} onClick={del}>✕</button>
+    </span>
+  );
   return (
     <>
       <div class="chips">
@@ -293,39 +302,46 @@ function DecorCtx() {
       </div>
       <div class="sec" style={{ marginTop: "4px" }}>常用印章<span class="mini">你上传的·跨图复用</span></div>
       <div class="stamps">
-        {pool.map(a => (
-          <span key={a.id} class={"stamp tr" + (!erase && kind === "img:" + a.id ? " on" : "")}>
-            <button type="button" class="main tr" title={a.name || "印章"} aria-pressed={!erase && kind === "img:" + a.id} onClick={() => pick("img:" + a.id)}>
-              <img src={a.src} alt="" />
-            </button>
-            <button type="button" class="del tr" title="从常用移除（不删已落的章）" onClick={() => poolRemove(a.id)}>✕</button>
-          </span>
-        ))}
+        {pool.map(a => stamp(a, "从常用移除（不删已落的章）", () => {
+          const back = poolRemove(a.id);
+          if (kind === "img:" + a.id && !mine.some(x => x.id === a.id)) decorKindSig.value = "tree";
+          showToast(`已从常用移除印章「${a.name || "印章"}」，图上已落的不动`, { action: { label: "撤销", run: back } });
+        }))}
         <label class="stamp add tr" title="上传图片当印章（自动缩到 256px、随本图导出/分享）">＋
-          <input type="file" accept="image/*" style={{ position: "absolute", inset: 0, opacity: 0, cursor: "pointer" }} onChange={upload} /></label>
+          <input type="file" accept="image/*" aria-label="上传图片当印章" style={{ position: "absolute", inset: 0, opacity: 0, cursor: "pointer" }} onChange={upload} /></label>
       </div>
+      {mine.length > 0 && <>
+        <div class="sec" style={{ marginTop: "4px" }}>本图印章<span class="mini">存在本图里·随导出/分享</span></div>
+        <div class="stamps">
+          {mine.map(a => stamp(a, "从本图删除，连同图上用它落下的布景", () => {
+            deleteAssetAt(a.id);
+            if (kind === "img:" + a.id && !poolGet(a.id)) decorKindSig.value = "tree";
+          }))}
+        </div>
+      </>}
       <div class="hint">点<b>印章</b>放置、点<b>橡皮</b>通用擦除 · 点放或按住播撒成林/成岭 · <kbd>[ ]</kbd>调大小 · <kbd>Alt</kbd>+点取样 · 右键删单个 · 自定义印章存进本图、随导出/分享</div>
     </>
   );
 }
 
-/** 地点（点）：落点**类别**预选 chips（2026-07-30 由 16 个类型收成 4 类——一排全铺认不过来）。
-    落的是该类默认型，具体型在检查器表单里改（那儿的下拉只列本类）。
-    事件/标注不入四类：事件走表单「▽ 在此地新增事件点」、标注有专属「注」子工具 */
+/** 地点（点）：落点**类别**预选 chips（2026-07-30 由 16 个类型收成 4 类——一排全铺认不过来），旁边另给事件点（它不归四类，见 constants.NODE_CATS）。
+    落的是该类默认型，具体型在检查器表单里改（那儿的下拉只列本类）。标注有专属「注」子工具 */
 function AddCtx() {
-  const cat = nodeCatOf(addTypeSig.value);
+  const ev = addTypeSig.value === "event", cat = nodeCatOf(addTypeSig.value);
   return (
     <>
       <div class="chips">
         {NODE_CAT_ORDER.map(k => (
           <button key={k} class="ch tr" aria-pressed={cat === k}
             title={NODE_CATS[k].types.map(t => NODE_STYLE[t].名).join(" / ")}
-            onClick={() => { addTypeSig.value = NODE_CATS[k].def; }}>
+            onClick={() => pickAddType(NODE_CATS[k].def)}>
             {NODE_STYLE[NODE_CATS[k].def].sym}{NODE_CATS[k].名}
           </button>
         ))}
+        <button class="ch tr" aria-pressed={ev} title="战役、条约、灾变这类带年份的事：同时出现在时间线与时间轴刻度上" onClick={() => pickAddType("event")}>{NODE_STYLE.event.sym}事件点</button>
       </div>
-      <div class="hint">落点为该类默认型「{NODE_STYLE[addTypeSig.value]?.名 || "城市"}」，具体类型在检查器表单里改</div>
+      <div class="hint">{ev ? `落点为事件点，${isTacSig.value ? "发生日" : "发生年份"}取时间轴当前，名称与子类型在检查器表单里改`
+        : `落点为该类默认型「${NODE_STYLE[addTypeSig.value]?.名 || "城市"}」，具体类型在检查器表单里改`}</div>
     </>
   );
 }
@@ -365,28 +381,30 @@ function LinkCtx() {
 }
 
 /** ⏳ 新对象时间段（对齐旧 eraNew）：勾选后新画的对象带 since/until */
-function EraCtx({ sub }: { sub: EditSub }) {
+function EraCtx() {
   const world = worldSig.value!;
   const tac = isTacSig.value;
   const cal = calOf((world.meta || {}).calendar);
   const era = eraNewSig.value;
-  /* 逐键写信号时不出声，敲完一格或勾上时才报：倒置的时段会让之后新画的东西一件也不出现 */
+  /* 造山 / 造盆地的橡皮擦的是目标，不看时段 */
+  const brush = editSubSig.value === "terrain" && !(terrainAxisSig.value === "height" && upliftOn(world.meta) && upliftModeSig.value !== "sculpt");
+  /* 倒置的时段会让之后新画的东西一件也不出现：改完一格或勾上时报 */
   const noteSpan = () => { const e = eraNewSig.peek(), bad = e.on && spanIssue(e, t => fmtWhenForm(cal, tac, t)); if (bad) noteFormWarn(`⏳ 新对象时间段　${bad}`); };
   return (
     <>
-      <div class="sec" style={{ marginTop: "4px" }}>⏳ 该对象存在时间段
+      <label class="sec" style={{ marginTop: "4px", cursor: "pointer" }}>⏳ 给接下来新画的东西加时段
         <span class="mini"><input type="checkbox" checked={era.on}
           onChange={e => { eraNewSig.value = { ...eraNewSig.peek(), on: (e.currentTarget as HTMLInputElement).checked }; noteSpan(); }} /></span>
-      </div>
-      <div style={{ display: "flex", gap: "5px" }} onChange={noteSpan}>
-        <input class="fld" type={eraTy(cal, tac)} style={{ flex: 1 }} placeholder={`起(${eraPh(cal, tac)})`}
-          defaultValue={era.since != null ? fmtWhenForm(cal, tac, era.since) : ""} disabled={!era.on} key={"eraS:" + sub}
-          onInput={e => { const v = parseWhenForm(cal, tac, (e.currentTarget as HTMLInputElement).value); eraNewSig.value = { ...eraNewSig.peek(), since: v }; }} />
-        <input class="fld" type={eraTy(cal, tac)} style={{ flex: 1 }} placeholder={untilPh(cal, tac)}
-          defaultValue={era.until != null ? fmtWhenForm(cal, tac, era.until) : ""} disabled={!era.on} key={"eraU:" + sub}
-          onInput={e => { const v = parseWhenForm(cal, tac, (e.currentTarget as HTMLInputElement).value); eraNewSig.value = { ...eraNewSig.peek(), until: v }; }} />
-      </div>
-      <div class="hint">勾选后，新画的对象只在该时段存在（止不含，留空一侧＝不限）；已有对象的时段在检查器表单里改</div>
+      </label>
+      {era.on && <SpanOwn id="era_" name="新画对象的时段" span={era} setNow={() => { eraSinceNow(); noteSpan(); }} onSet={v => {
+        const e = { ...eraNewSig.peek() };
+        putSpan(e, v);
+        eraNewSig.value = { on: e.on, since: e.since ?? null, until: e.until ?? null };
+        noteSpan();
+        return true;
+      }} />}
+      <div class="hint">{era.on ? "之后新画的东西只在这段时间存在（止不含，留空一侧＝不限）" : "勾上以后，新画的东西只在你填的那段时间存在"}；{brush
+        ? era.on ? "笔与橡皮只改这段时间的地形，时段之外原样" : "没勾时，叠着几层的地方橡皮一次擦一层" : "已有对象的时段选中它、在检查器里改"}</div>
     </>
   );
 }
@@ -411,7 +429,7 @@ export function DrawPane() {
       </div>
       <div class="hint" id="draw-tip">
         {sub === "select" && <><b>默认＝选择</b>：点击选中 · 空白拖＝框选（Shift+拖＝强制框选）· 按住对象拖＝移动 · 方向键微调 · <kbd>Delete</kbd> 删除 · 点作战线＝选中开悬浮框（再点子工具可切换）</>}
-        {sub === "add" && <>先选类型、点空白落点（缺省城市）；改名/归属/沿革在检查器表单（事件点＝落点后类型下拉换「事件」，标注走「注」子工具）</>}
+        {sub === "add" && <>先选类型、点空白落点（缺省城市）；改名/归属/沿革在检查器表单；事件点在同一排里选，标注走「注」子工具</>}
         {sub === "label" && <>点空白＝落自由文本标注（钟点/风向/兵力/争议注记…），检查器改 多行文本/字号/派系色/屏幕角固定，可配 ⏳时段分相位显示{isTacSig.value && <>；也可落一个<b>战场记号</b>（起火 / 沉没 / 阵亡{isModern(worldSig.value?.meta) ? " / 轰炸" : ""}）</>}</>}
         {sub === "unit" && <>兵棋部队：军面板<b>「＋ 新增部队」</b>先入列表（未入场），按住列表项<b>拖入地图放置</b>；按住图上部队<b>拖动＝记录当日位置</b>（先把时间轴拖到目标日）；同日重拖＝改写航点；<b>Shift+拖</b>＝框选；<kbd>Delete</kbd>＝删部队</>}
         {sub === "terrain" && <>各页分开涂：🗺地貌／🌿生态（随笔落布景印章）／⛰高程＝抬升·下切（<kbd>E</kbd> 换向）{isTacSig.value ? null : <>／气候（只改配色、林线与雪线）</>}</>}
@@ -431,7 +449,9 @@ export function DrawPane() {
           ))}
         </div>
       )}
-      {["add", "link", "terrain", "decor", "label"].includes(sub) && <EraCtx sub={sub} />}
+      {["add", "link", "terrain", "decor", "label"].includes(sub)
+        && !(sub === "add" && addTypeSig.value === "event")   // 事件点按年份定位；气候分区不带时段
+        && !(sub === "terrain" && terrainAxisOf(terrainAxisSig.value, isTacSig.value) === "clim") && <EraCtx />}
       <div class="hint">改动<b>自动保存</b>到浏览器存档；「导出」才写回 JSON 文件</div>
     </>
   );

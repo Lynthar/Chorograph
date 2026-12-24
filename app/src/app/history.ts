@@ -57,6 +57,8 @@ export interface History {
   revert(cur: World): World | null;
   canUndo(): boolean;
   canRedo(): boolean;
+  /** 栈顶那一步（按引用认，别读里面）；栈空＝null。回执上的「撤销」靠它认自己那一步还在不在 */
+  top(): object | null;
   clear(): void;
   /** 诊断：栈内快照数与实际驻留字节（相邻共享的地形串只计一次） */
   stats(): { steps: number; bytes: number };
@@ -100,6 +102,7 @@ export function createHistory(max = UNDO_MAX): History {
     },
     canUndo: () => undo.length > 0,
     canRedo: () => redo.length > 0,
+    top: () => undo[undo.length - 1] ?? null,
     clear() { undo.length = 0; redo.length = 0; cut = []; },
     stats() { return { steps: undo.length + redo.length, bytes: retained(undo) + retained(redo) }; }
   };

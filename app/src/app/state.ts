@@ -12,7 +12,7 @@ import { dragTo, fineTimesOf, phasesOf, playLand, playPlan, playTick, startsFine
 import { normalizeWorld, type SampleKind } from "../core/world.ts";
 import { objectIssues, type ObjKind } from "../core/validate.ts";
 import { createHistory, terrKey } from "./history.ts";
-import { addPhaseAt, opsOf, removeDecor, removeEdgeAt, removeFaction, removeNode, removeOp, removePhaseAt, removeUnit, renamePhase } from "./editops.ts";
+import { NEW_FACTION, addPhaseAt, factionPick, opsOf, removeAsset, removeDecor, removeEdgeAt, removeFaction, removeNode, removeOp, removePhaseAt, removeUnit, renamePhase } from "./editops.ts";
 import { loadTemplates, type CalTemplate } from "../data/calstore.ts";
 import type { Climate } from "../core/types.ts";
 import type { GeoMapping, GeoNewMap, GeoScan } from "../core/geojson.ts";
@@ -20,7 +20,7 @@ import type { DemEstimate, DemFileInfo, DemImportReq, DemKind, DemProgress } fro
 import type { ComputedRoute, RoutePoint } from "../core/route.ts";
 import type { Leg } from "../core/units.ts";
 import type { MarchIssue } from "../core/march.ts";
-import type { RuleField } from "../core/elev.ts";
+import { upliftOn, type RuleField } from "../core/elev.ts";
 import type { SpotTable } from "../core/spots.ts";
 import type { ErodeMode } from "../core/erode.ts";
 import { noMasks, type VisMasks } from "../core/viewshed.ts";
@@ -102,6 +102,8 @@ export const visPendSig = signal(false);
    （生成/打开涉及 IndexedDB/文件夹 IO，只能在外壳做；组件不碰库）。 */
 export type TacReq = { type: "gen" | "open" | "parent"; evId?: string; dia?: number; erode?: ErodeMode } | null;
 export const tacReqSig = signal<TacReq>(null);
+/** 「在此地新增事件点」请求桥（组件→外壳）：值＝地点 id。落点按屏幕像素挪开，要用相机 */
+export const eventReqSig = signal<string | null>(null);
 
 /** 视角跳转请求桥（组件→外壳）：事件时间线/搜索点选后要求相机移动（相机不是信号，外壳 effect 消费）。
    degPerPx=目标缩放；ifAbove 给定时仅当当前更缩小（degPerPx 更大）才应用（对齐旧 gotoResult 语义） */
@@ -389,21 +391,23 @@ function roBlocked(): boolean {
 }
 
 /** 一切编辑的总入口：快照 → 原地改 → 浅拷贝换引用广播。opts.grid=改了地形（须重建网格）；"ifChanged"＝按改前改后的 terrKey 判（同撤销重做：地形没变不重建）。
-    fn 抛异常＝整步作废：不留撤销步，异常照抛给调用方；fn 已改了一半的，按快照回滚（未改则不广播）。
-    返回 false＝没写（没开图或只读，只读已经报过）：「已保存」一类的回执只在返回 true 时发 */
-export function mutateWorld(fn: (w: World) => void, opts: { grid?: boolean | "ifChanged" } = {}): boolean {
+    fn 返回 false＝一个字没改：不留撤销步、不广播（同 mutateWorldLive）。fn 抛异常＝整步作废：不留撤销步，异常照抛给调用方；已改了一半的按快照回滚。
+    返回 false＝没写（没开图、只读〔已经报过〕、fn 说没改）：「已保存」一类的回执只在返回 true 时发 */
+export function mutateWorld(fn: (w: World) => void | boolean, opts: { grid?: boolean | "ifChanged" } = {}): boolean {
   const w = worldSig.peek();
   if (!w || roBlocked()) return false;
   if (playRun) stopPlay();   // 逐帧播放中改图：先停在整分上，fn 里现取的时刻才是看得见的那一刻
   const snap = hist.push(w);
   const tk0 = opts.grid === "ifChanged" ? terrKey(w) : "";
+  let same: boolean;
   try {
-    fn(w);
+    same = fn(w) === false;
   } catch (e) {
     const prev = snap ? hist.revert(w) : null;
     if (prev) applyRestored(w, prev); else syncHistFlags();
     throw e;
   }
+  if (same) { if (snap) hist.dropLast(); syncHistFlags(); return false; }
   const regrid = opts.grid === "ifChanged" ? terrKey(w) !== tk0 : !!opts.grid;
   batch(() => {
     worldSig.value = { ...w };
@@ -447,6 +451,17 @@ export function deleteDecorAt(id: string): void {
   if (s && s.kind === "decor" && s.id === id) selSig.value = null;
   showToast("已删除布景", { undo: true });
 }
+/** 删本图内嵌的一枚自定义印章，连同用它落下的布景；正选着的那几处一并撤下选中 */
+export function deleteAssetAt(id: string): void {
+  const w = worldSig.peek();
+  const a = w && (w.assets || []).find(x => x.id === id);
+  if (!a) return;
+  const gone = new Set((w.decor || []).filter(d => d.kind === "img:" + id).map(d => d.id));
+  mutateWorld(x => removeAsset(x, id));
+  const s = selSig.peek();
+  if (s && (s.kind === "decor" ? gone.has(s.id) : s.kind === "multi" && (s.decorIds || []).some(d => gone.has(d)))) selSig.value = null;
+  showToast(`已从本图删除印章「${a.name || "印章"}」${gone.size ? `，连同图上 ${gone.size} 处` : ""}`, { undo: true });
+}
 export function deleteEdgeIdx(idx: number): void {
   const w = worldSig.peek();
   const e = w && w.edges[idx];
@@ -459,7 +474,7 @@ export function deleteEdgeIdx(idx: number): void {
   const s = selSig.peek();
   if (s && s.kind === "edge") {
     if (s.idx === idx) selSig.value = null;
-    else if (s.idx > idx) selSig.value = { kind: "edge", idx: s.idx - 1 };
+    else if (s.idx > idx) reindexEdge(s.idx - 1);
   }
   showToast(`已删除${名}${e.名称 ? `「${e.名称}」` : ""}`, { undo: true });
 }
@@ -476,15 +491,16 @@ export function deleteSelOp(): void {
   showToast(`已删除${(tget(OP_KIND, op.kind) || OP_KIND.attack).名}${nm ? `「${nm}」` : ""}`, { undo: true });
 }
 
-/* 派系删除单独一门面：爆炸半径大（地点归属中立化、沿革剔除、作战线 side 清空、涂域连带没）
-   故保留 confirm、且不发可撤销 toast——确认框本身即回执（既有语义逐位保留）。
+/* 派系删除单独一门面：爆炸半径大（地点归属与沿革中立化、部队变无所属、作战线 side 清空、涂域连带没）
+   故保留 confirm、且不发可撤销 toast——确认框本身即回执，后果与能撤销都写在里面。
    ask 可注入：node:test 无 confirm（缺省即视为确认），注入 () => false 可锁「取消＝一字不改」。 */
 const askConfirm = (msg: string) => typeof confirm !== "function" || confirm(msg);
 export function deleteFactionAt(id: string, ask: (msg: string) => boolean = askConfirm): void {
   const w = worldSig.peek();
   const f = w && w.factions.find(x => x.id === id);
   if (!f) return;
-  if (!ask(`删除派系「${f.名称 || id}」？其地点归属将变为中立，涂域随之删除。`)) return;
+  const nu = (w.units || []).filter(u => u.faction === id || (u.track || []).some(q => q.faction === id)).length;
+  if (!ask(`删除派系「${f.名称 || id}」？\n名下地点与归属沿革里属于它的那几段变为中立，${nu ? `${nu} 支部队（含中途改属它的）变为无所属，` : ""}作战线与轨道去掉它的颜色，涂域随之删除。\n删错了可以撤销（Ctrl+Z）。`)) return;
   mutateWorld(x => { removeFaction(x, id); });
   batch(() => {
     if (paintFactionSig.peek() === id) { paintFactionSig.value = null; paintLayerSig.value = 0; }
@@ -521,20 +537,20 @@ export function endStroke(): void {
   if (strokeVer >= 0 && editVerSig.peek() === strokeVer) { hist.dropLast(); syncHistFlags(); }
   strokeVer = -1;
 }
-/** 作罢一次已经压过撤销步的拖动或一笔：世界退回起手前，那一步一并收回，选中不变。没压过步的别调——会收走上一步 */
+/** 作罢一次已经压过撤销步的拖动或一笔：世界退回起手前，那一步一并收回。没压过步的别调——会收走上一步 */
 export function cancelStep(): void {
   const cur = worldSig.peek();
   strokeVer = -1;
   if (!cur || readOnlySig.peek()) return;   // 只读时起手也没压步
   const prev = hist.revert(cur);
   if (!prev) { syncHistFlags(); return; }
-  batch(() => { const s = selSig.peek(); applyRestored(cur, prev); selSig.value = s; });
+  applyRestored(cur, prev);
 }
 
-/** 整份世界换掉时作废的会话态：选中、分析与视域的结果都指着换掉的那份。撤销重做、替换当前图、换图共用，在 batch 里调 */
-function dropWorldRefs(): void {
+/** 整份世界换掉时作废的会话态：选中、分析与视域的结果都指着换掉的那份。撤销重做、替换当前图、换图共用，在 batch 里调。keep＝换过之后还认得出的选中 */
+function dropWorldRefs(keep: Sel = null): void {
   stopPlay();   // 停播：计时器会接着推新世界的时刻
-  selSig.value = null;
+  selSig.value = keep;
   routePtsSig.value = []; routeResSig.value = null;
   linkFromSig.value = null;
   cancelOpDraw(); clearOpSel();
@@ -559,6 +575,25 @@ export function replaceWorld(next: World): boolean {
   return done;
 }
 
+/** 世界从 cur 退回（或重做到）next 之后还选着什么：有 id 的按 id 认，多选留下还在的。连线没有 id：原样还在且只此一条，
+    或同一位置上改的就是它（别的连线一条没变），才认；认不准＝不选 */
+function selAfter(s: Sel, cur: World, next: World): Sel {
+  if (!s) return null;
+  const has = (list: readonly { id: string }[] | undefined) => (id: string): boolean => (list || []).some(x => x.id === id);
+  if (s.kind === "edge") {
+    const was = cur.edges.map(e => JSON.stringify(e)), now = next.edges.map(e => JSON.stringify(e)), me = was[s.idx];
+    if (now[s.idx] === me) return s;
+    const at = now.indexOf(me);
+    if (at >= 0) return now.includes(me, at + 1) ? null : { kind: "edge", idx: at };
+    return was.length === now.length && was.every((x, i) => i === s.idx || x === now[i]) ? s : null;
+  }
+  if (s.kind === "multi") {
+    const m = { ids: s.ids.filter(has(next.nodes)), unitIds: (s.unitIds || []).filter(has(next.units)), decorIds: (s.decorIds || []).filter(has(next.decor)) };
+    return m.ids.length + m.unitIds.length + m.decorIds.length ? { ...s, ...m } : null;
+  }
+  return has(s.kind === "node" ? next.nodes : s.kind === "unit" ? next.units : s.kind === "decor" ? next.decor : next.factions)(s.id) ? s : null;
+}
+/** 换上快照里的世界（撤销、重做、作罢一步、改了一半抛错的回滚）；选着的对象还在就留着，它的表单跟着改回来的值走 */
 function applyRestored(cur: World, snapshot: World): void {
   const restored = normalizeWorld(snapshot);
   /* 地貌涂改内容没变就沿用当前数组（现状与手动档下侵蚀看到的那份互相也认）：host 按引用认类型网格，
@@ -568,8 +603,10 @@ function applyRestored(cur: World, snapshot: World): void {
   restored.terrainOverrides = kept(restored.terrainOverrides);
   if (restored.baseOverrides?.terrain) restored.baseOverrides.terrain = kept(restored.baseOverrides.terrain);
   const gridChanged = terrKey(cur) !== terrKey(restored);   // 地形没变就不重建（撤销秒回）
+  const keep = selAfter(selSig.peek(), cur, restored);
   batch(() => {
-    dropWorldRefs();
+    dropWorldRefs(keep);
+    if (keep?.kind === "edge") reindexEdge(keep.idx);
     worldSig.value = restored;
     yearSig.value = yearRangeOf(restored, yearSig.peek()).year;
     if (gridChanged) gridVerSig.value++;
@@ -672,12 +709,18 @@ const SUB_LAYERS: Partial<Record<EditSub, string[]>> = {
   label: ["nodes", "notes"], unit: ["units"],
 };
 export function revealLayersFor(s: EditSub): void {
-  const ids = s === "link" ? [linkTypeSig.peek()] : tget(SUB_LAYERS, s);   // s 可来自 #sub= —— 原型键取到的不是数组
+  const ids = s === "link" ? [linkTypeSig.peek()] : s === "add" && addTypeSig.peek() === "event" ? ["nodes", "events"] : tget(SUB_LAYERS, s);   // s 可来自 #sub= —— 原型键取到的不是数组
   const cur = layersSig.peek();
   const off = (ids || []).filter(id => cur[id] === false);
   if (off.length) layersSig.value = { ...cur, ...Object.fromEntries(off.map(id => [id, true])) };
 }
 
+/** 落点类型切换：选了事件点就把事件层亮出来（与切子工具同一契约） */
+export function pickAddType(tp: string): void { batch(() => { addTypeSig.value = tp; revealLayersFor("add"); }); }
+/** 去放事件点：切到「绘 · 地点」并选好事件点 */
+export function startAddEvent(): void {
+  batch(() => { setRailTool("draw"); if (editSubSig.peek() !== "add") pickEditSub("add"); pickAddType("event"); });
+}
 /** 连线线型切换：换型即把该型图层亮出来（与切子工具同一契约） */
 export function pickLinkType(tp: Edge["type"]): void {
   batch(() => { linkTypeSig.value = tp; if (linkFreeNow()) linkFromSig.value = null; revealLayersFor("link"); });
@@ -698,19 +741,23 @@ export const uiPrefsSig = signal<UiPrefs>({ theme: "light", den: "loose", legend
 export function setUiPrefs(p: Partial<UiPrefs>): void { uiPrefsSig.value = { ...uiPrefsSig.peek(), ...p }; }
 
 /* —— toast：一次提交＝一步撤销的确认回执。错误一律朱、撤销键金（时间倒回语义）；
-   停留 2.6s（Toast 组件计时）；action=逃生门动作（如保存失败→立即导出）。 —— */
-export interface ToastMsg { text: string; err?: boolean; undo?: boolean; action?: { label: string; run(): void }; token: number }
+   停留 2.6s（Toast 组件计时）；action=逃生门动作（如保存失败→立即导出）。
+   step＝带撤销的回执说的那一步：它不在栈顶了（撤过、又改过、换了图），回执上的「撤销」就作废。 —— */
+export interface ToastMsg { text: string; err?: boolean; undo?: boolean; step?: object | null; action?: { label: string; run(): void }; token: number }
 export const toastSig = signal<ToastMsg | null>(null);
 let toastToken = 0;
 export function showToast(text: string, opts: { err?: boolean; undo?: boolean; action?: { label: string; run(): void } } = {}): void {
   const n = takeWhenNotes();   // 表单时刻回执搭车（见 parseWhenInput）：同一次提交里的警告并进这条回执
-  toastSig.value = { text: n ? `${text}　${n.text}` : text, ...opts, err: opts.err || (n ? n.err : false), token: ++toastToken };
+  toastSig.value = { text: n ? `${text}　${n.text}` : text, ...opts, step: opts.undo ? hist.top() : null, err: opts.err || (n ? n.err : false), token: ++toastToken };
 }
+/** 回执上的「撤销」还对得上自己那一步 */
+export const toastUndoable = (m: ToastMsg): boolean => !!m.step && m.step === hist.top();
+/** 点回执上的「撤销」：只撤它那一步，对不上就不动 */
+export function undoToast(m: ToastMsg): void { if (toastUndoable(m)) undoWorld(); }
 
 /* —— 表单时刻输入的回执缓冲 ——
-   toastSig 是**单条**信号，后一条顶掉前一条：`save()` 里先弹的警告会被末尾的「已保存修改」抹掉
-   （CDP 实证过，警告根本看不见）。故警告先入缓冲，由同一次提交末尾的那条回执捎走；
-   若这次提交本就没有回执（如 OpBox 的 onChange），微任务后自己单独弹。 */
+   toastSig 是**单条**信号，后一条顶掉前一条：同一次提交里先弹的警告会被末尾那条回执抹掉。
+   故警告先入缓冲，由同一次提交末尾的回执捎走；这次提交没有回执（检查器的即存、OpBox），微任务后自己单独弹。 */
 let whenNotes: { text: string; err: boolean }[] = [];
 let whenTimer: ReturnType<typeof setTimeout> | null = null;
 function takeWhenNotes(): { text: string; err: boolean } | null {
@@ -740,6 +787,26 @@ export function editObject<T extends object>(w: World, kind: ObjKind, o: T, fn: 
   for (const msg of issues()) { const i = old.indexOf(msg); if (i < 0) noteFormWarn(msg); else old.splice(i, 1); }
 }
 
+/** 检查器表单提交一格：找到对象、改（问题照 editObject 报），一步可撤销。改完与改前逐字相同＝不占撤销步。返回改没改 */
+export function commitEdit<T extends object>(kind: ObjKind, find: (w: World) => T | null | undefined, fn: (o: T, w: World) => void): boolean {
+  let done = false;
+  mutateWorld(w => {
+    const o = find(w);
+    if (!o) return false;
+    const was = JSON.stringify(o);
+    editObject(w, kind, o, x => fn(x, w));
+    return done = JSON.stringify(o) !== was;
+  });
+  return done;
+}
+
+/** 派系下拉选定的值落成派系 id：选了「＋ 新增派系…」就在这一步里建一个，并说去哪改名字与颜色。用在 mutateWorld / commitEdit / opEdit 的回调里 */
+export function pickFaction(w: World, v: string): string {
+  const id = factionPick(w, v);
+  if (v === NEW_FACTION) showToast("已新增派系「新派系」　名称与颜色在它的检查器里改", { undo: true, action: { label: "去改", run: () => { selSig.value = { kind: "faction", id }; inspEditSig.value = true; } } });
+  return id;
+}
+
 function noteWhen(text: string, err: boolean): void {
   whenNotes.push({ text, err });
   if (whenTimer) clearTimeout(whenTimer);
@@ -751,7 +818,7 @@ function noteWhen(text: string, err: boolean): void {
       既有语义且被黄金基准逐位锁定（见 calendar.ymdOverflow 注释），只能在这一层回执。
    ② 非空却解析不出：各 apply*Form 的空删语义会把**原有的时段直接删掉**（`else delete n.since`），
       一个手误就静音抹掉已填的年代。这里同样只报不改——空删语义本身是有意的。
-   ⚠ 只用在「提交」处（保存钮/onChange），别挂到逐键 onInput 上——那会边打字边弹。 */
+   ⚠ 只用在「提交」处（onChange / ui/liveform），别挂到逐键 onInput 上——那会边打字边弹。 */
 export function parseWhenInput(cal: CalendarSpec, tac: boolean, raw: unknown, lost = "　该项已清空" /* 认不出时这一格会怎样 */): number | null {
   const str = String(raw == null ? "" : raw).trim();
   const v = parseWhenForm(cal, tac, str);
@@ -771,8 +838,9 @@ export const loadStageSig = signal<LoadStageState | null>(null);
 /* —— 检查器「随时编辑」：卡片「编辑」钮随时开表单，不再锁编辑模式
    （编辑模式下仍恒开表单=旧语义保留）；选中变化即退回卡片视图。 —— */
 export const inspEditSig = signal(false);
-/** 「选中变化即回卡片」的「变化」按语义比较：同目标重赋值（点同一地点、selectOp 保持事件选中）
-    不打断进行中的表单编辑——否则浏览态表单里点作战线行会静默丢弃未保存输入（2026-07-12 P2）。 */
+/** 换选过几次：检查器按它滚回顶、连线表单按它重挂（连线没有 id，下标会挪） */
+export const selTurnSig = signal(0);
+/** 「选中变化」按语义比较：同目标重赋值（点同一地点、selectOp 保持事件选中）不算变，正在编辑的表单不收 */
 const selKeyOf = (s: Sel): string =>
   !s ? "" : s.kind === "edge" ? "edge:" + s.idx : s.kind === "multi" ? "multi:" + s.ids.join("|") + (s.unitIds && s.unitIds.length ? "|u:" + s.unitIds.join("|") : "") + (s.decorIds && s.decorIds.length ? "|d:" + s.decorIds.join("|") : "") : s.kind + ":" + s.id;
 let lastSelKey = "";
@@ -780,9 +848,15 @@ effect(() => {
   const k = selKeyOf(selSig.value);
   if (k !== lastSelKey) {
     lastSelKey = k;
+    selTurnSig.value = selTurnSig.peek() + 1;
     if (inspEditSig.peek()) inspEditSig.value = false;
   }
 });
+/** 选着的连线下标挪了、还是同一条（前面删了一条、生成的河重排）：不算换选 */
+export function reindexEdge(idx: number): void {
+  lastSelKey = selKeyOf({ kind: "edge", idx });
+  selSig.value = { kind: "edge", idx };
+}
 export const linkTypeSig = signal<Edge["type"]>("road");
 export const linkFromSig = signal<string | null>(null);   // 连线工具：已选起点地点 id
 export const linkFreeSig = signal(false);                 // 连线工具：道路 / 轨道 / 商路手画折线（缺省连两地）；读它走 linkFreeNow
@@ -795,9 +869,22 @@ export const paintLayerSig = signal(0);                       // 涂进第几个
    缺省随之挪档；战略缺省随之 35.5→66.4km（战略低端一档≈ΔR1,粗一档无碍）。 */
 export const brushSizeSig = signal(4);
 export const brushEraseSig = signal(false);
+/** 雕刻态的「擦回原样」：压过抬升 / 下切（读它走 heightWiping）。换到抬升或下切（E、按钮）就收 */
+export const heightWipeSig = signal(false);
+effect(() => { void brushEraseSig.value; heightWipeSig.value = false; });
+/** 正在用的是不是「擦回原样」：高程页的雕刻态才有（造山 / 造盆地的橡皮擦的是目标） */
+export const heightWiping = (): boolean => heightWipeSig.value && editSubSig.value === "terrain" && terrainAxisSig.value === "height"
+  && !(upliftOn(worldSig.value?.meta) && upliftModeSig.value !== "sculpt");
+/** 正在画的这一笔高程累计最多改了多少米（带正负号）；没在画＝null。笔刷条上显示 */
+export const strokeHeightSig = signal<number | null>(null);
 export const brushSmoothSig = signal(2);                      // 涂域边界平滑（Chaikin 轮数 0–3；笔刷框调）
 /** 「⏳ 新对象时间段」（编辑左栏）：勾选后新画的地点/连线/布景/地形涂改带 since/until（对齐旧 eraNew） */
 export const eraNewSig = signal<{ on: boolean; since: number | null; until: number | null }>({ on: false, since: null, until: null });
+/** 「⏳」的起取时间轴现在的时刻，止不动 */
+export function eraSinceNow(): void {
+  stopPlay();   // 播放中先停在整分上，取到的才是看得见的那一刻
+  eraNewSig.value = { ...eraNewSig.peek(), since: yearSig.peek() };
+}
 export const paintTerrainSig = signal<string>("water");       // 地形涂改：当前笔刷复合串（"地貌"/"地貌/生态"；两轴）
 export type TerrainAxis = "lf" | "eco" | "height" | "clim";
 export const terrainAxisSig = signal<TerrainAxis>("lf");   // 地形子工具四页：地貌 / 生态(改地面+落真实印章) / 高程起伏 / 气候分区
@@ -809,7 +896,7 @@ export const upliftPeakMSig = signal(3000);                   // 画抬升（v2 
 export const upliftModeSig = signal<"sculpt" | "peak" | "floor">("sculpt");   // v2 战略图高程页三态：雕刻（直接改高低）/ 造山 / 造盆地（涂目标，点应用才长）
 export const basinFloorMSig = signal(300);                    // 画盆地：目标盆底（米，可为负）
 export const noteMarkSig = signal<NoteMark | "">("");           // 标注：落点预选的战场记号（""＝只有文字；只在战术图用）
-export const addTypeSig = signal<string>("city");             // 地点：落点预选类型（柱B——同布景选印章之例；缺省城市=旧行为）
+export const addTypeSig = signal<string>("city");             // 地点：落点预选类型（柱B——同布景选印章之例；缺省城市=旧行为；"event"＝事件点）
 export const decorKindSig = signal<string>("tree");           // 布景：当前印章种类
 export const decorSizeSig = signal(1);                        // 布景印章尺寸（0.5–2.5）
 /* 布景橡皮半径档 1–12（屏幕 px：6+5×档，v0.14 decorEraseAt 原式）。⚠ 与 brushSizeSig 分家（2026-08-12）：
@@ -873,12 +960,12 @@ effect(() => {
   lastSel = s; lastOpSel = opSelSig.peek();
 });
 /** 编辑选中线的一个字段：首次改动记一步撤销，随后同一选中期间的改动实时广播但不再入栈 */
-export function opEdit(fn: (op: Op) => void): void {
+export function opEdit(fn: (op: Op, w: World) => void): void {
   const sel = opSelSig.peek();
   if (!sel || !worldSig.peek()) return;
   if (!opDirty) { pushHistoryOnce(); opDirty = true; }
   mutateWorldLive(w => {
     const op = (opsOf(w, sel.evId) || [])[sel.i];
-    if (op) fn(op);
+    if (op) fn(op, w);
   });
 }

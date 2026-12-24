@@ -8,11 +8,12 @@ import { DH_MAX_M, elevUnitM } from "../core/elev.ts";
 import { erodeMode, erodePending, type ErodeMode } from "../core/erode.ts";
 import { brushZones, encodeZones, paintedZones, zoneGeom } from "../core/climzone.ts";
 import { HEX6, newId, parseKV, tget } from "../core/util.ts";
+import { calOf, quantT } from "../core/calendar.ts";
 import { activeAt } from "../core/time.ts";
 import { genRiverEdges, riverCells } from "../core/world.ts";
 import { TRACK_OK, arrowMul, isModern, setUnitPoint, unitKind, unitPos, type TrackKey, trackDeclAt, type TrackText } from "../core/units.ts";
 import { ALL_KINDS, ARR_L, ARR_W, armOptional, canonComposite, CERTAINTY, MZ_MAX, NOTE_MARKS, parseComposite, UNIT_KINDS } from "../core/constants.ts";
-import type { Grid } from "../core/grid.ts";
+import { baseCells, stampRect, type Grid } from "../core/grid.ts";
 import type { Arm, Asset, BaseOverrides, BBox, Certainty, Decor, Edge, Faction, HeightOverride, Meta, NodeRange, NoteMark, Op, Owner, Phase, TerrainId, TerrainOverride, Timed, TrackPt, Unit, UpliftOverride, World, WorldNode } from "../core/types.ts";
 
 export const newNodeId = (): string => newId("n");
@@ -31,6 +32,18 @@ export function applyEra<T extends { since?: number | null; until?: number | nul
     if (era.until != null && isFinite(era.until)) o.until = era.until;
   }
   return o;
+}
+
+/** 「⏳」的时段 [起, 止)，留空一侧＝±∞；没勾或两侧都空＝null */
+export function eraSpan(era?: EraNew | null): readonly [number, number] | null {
+  const e = applyEra<Timed>({}, era);
+  return e.since == null && e.until == null ? null : [e.since ?? -Infinity, e.until ?? Infinity];
+}
+/** 从 o 的时段里挖掉 [a, b)：剩下起之前、止之后的一两段，整个落在里面＝空；没重叠、[a, b) 倒置＝原样那一个 */
+function cutSpan<T extends Timed>(o: T, [a, b]: readonly [number, number]): T[] {
+  const s = o.since ?? -Infinity, u = o.until ?? Infinity;
+  if (!(a < b) || s >= b || u <= a) return [o];
+  return [...(s < a ? [{ ...o, until: a }] : []), ...(u > b ? [{ ...o, since: b }] : [])];
 }
 
 /* 落点精度统一 4 位小数（2026-08 审查修正，原 3 位）：三位＝111m 量子，在 100m 战术格上新落的
@@ -94,7 +107,7 @@ export function putSpan(o: Timed, v: { since?: string; until?: string }): void {
 /** 新建地点（旧 addNodeAt：缺省 city 起步；柱B 起「地点」子工具类型 chips 可预选 type,类型仍可在表单里改） */
 export function addNode(w: World, 名称: string, lon: number, lat: number, type = "city", id = newNodeId()): WorldNode {
   const [plon, plat] = placeLL(w.meta, lon, lat);
-  const n: WorldNode = { id, 名称, lon: plon, lat: plat, type, faction: null, 字段: {}, note: "", link: 名称 };
+  const n: WorldNode = { id, 名称, lon: plon, lat: plat, type, faction: null, 字段: {}, note: "" };
   w.nodes.push(n);
   return n;
 }
@@ -107,13 +120,17 @@ export function addLabel(w: World, 文本: string, lon: number, lat: number, id 
   return n;
 }
 
-/** 在某地点旁新建事件点（旧 addEventAt：偏移 +0.4/+0.3，默认战役、年份=当前年） */
-export function addEventNear(w: World, at: WorldNode, 名称: string, yearNow: number, id = newEventId()): WorldNode {
-  const [plon, plat] = placeLL(w.meta, at.lon + 0.4, at.lat + 0.3);
-  const nd: WorldNode = { id, 名称, lon: plon, lat: plat,
-    type: "event", evtype: "battle", year: yearNow, 字段: {}, note: "", link: 名称 };
+/** 新增事件点：默认战役、年份取当前 */
+export function addEvent(w: World, 名称: string, lon: number, lat: number, yearNow: number, id = newEventId()): WorldNode {
+  const [plon, plat] = placeLL(w.meta, lon, lat);
+  const nd: WorldNode = { id, 名称, lon: plon, lat: plat, type: "event", evtype: "battle", year: yearNow, 字段: {}, note: "" };
   w.nodes.push(nd);
   return nd;
+}
+/** 在某地点旁新增事件点：挪开 dLon / dLat 度（调用方按屏幕像素折），那一侧出了图廓就往另一侧挪——钳到图廓上会离开原地 */
+export function addEventNear(w: World, at: WorldNode, 名称: string, yearNow: number, dLon: number, dLat: number, id = newEventId()): WorldNode {
+  const f = mapFrame(w.meta);
+  return addEvent(w, 名称, at.lon + (inFrame(f, at.lon + dLon, at.lat) ? dLon : -dLon), at.lat + (inFrame(f, at.lon, at.lat + dLat) ? dLat : -dLat), yearNow, id);
 }
 
 /** 删地点 + 连带清理（旧 removeNodeRefs）：其连线、派系 territory 里的引用 */
@@ -195,12 +212,23 @@ export function moveNode(w: World, id: string, lon: number, lat: number): void {
 /** 表单里填的数。打不成有限数的（空串、文字、1e999）一律非数，各键照没填处理：无穷大存盘会变成 null */
 const formNum = (s: string): number => { const x = parseFloat(s); return isFinite(x) ? x : NaN; };
 
-/** 地点表单一次提交（旧 ef_save 语义：空值删键、字段 KV 过滤空值行） */
+/** 「键：值」多行文本 → 属性表：值留空的行（没填的模板行）不要 */
+export function filledKV(text: string): Record<string, string> {
+  return Object.fromEntries(Object.entries(parseKV(text)).filter(([, v]) => v));
+}
+/** 属性文本落键：缺席＝不动，一行都没填＝删键 */
+function putKV(o: { 字段?: Record<string, string> }, text: string | undefined): void {
+  if (text === undefined) return;
+  const kv = filledKV(text);
+  if (Object.keys(kv).length) o.字段 = kv; else delete o.字段;
+}
+
+/** 地点表单一次提交（四张表单同规）：空串＝清空（删键），缺席＝不动那个键（没动过的格、没渲染的行） */
 export interface NodeFormValues {
-  名称: string; note: string; link: string;
+  名称?: string; note?: string; link?: string;
   faction?: string;            // ""=中立；undefined=事件点（无此字段）
   radiusKm?: string; since?: string; until?: string;
-  kv: string;
+  kv?: string;
   /* 战术图地点的视域（undefined＝无此栏＝不动；空串＝删键回落缺省） */
   ranges?: NodeRangeDraft[];   // 火力圈逐行
   vision?: string; eyeM?: string;
@@ -210,18 +238,14 @@ export interface NodeFormValues {
   fs?: string; pin?: string; mark?: string;   // 标注（type:"label"）专属：字号 px / 屏幕角（""=地图锚定）/ 战场记号（""=只有文字）
 }
 export function applyNodeForm(n: WorldNode, v: NodeFormValues): void {
-  if (v.名称) n.名称 = v.名称;
-  n.note = v.note; n.link = v.link;
+  if (v.名称?.trim()) n.名称 = v.名称;
+  if (v.note !== undefined) n.note = v.note;
+  if (v.link !== undefined) { const lk = v.link.trim(); if (lk) n.link = lk; else delete n.link; }   // 缺键＝用当前名称（读端兜）
   if (v.faction !== undefined) n.faction = v.faction || null;
   if (v.radiusKm !== undefined) { const r = formNum(v.radiusKm); if (r > 0) n.radiusKm = r; else delete n.radiusKm; }
   putSpan(n, v);
-  const kv = parseKV(v.kv);
-  Object.keys(kv).forEach(k => { if (!kv[k]) delete kv[k]; });   // 值留空的模板行不保存
-  if (Object.keys(kv).length) n.字段 = kv; else delete n.字段;
-  if (v.ranges !== undefined) {
-    const rng = v.ranges.map(rangeOfDraft).filter((r): r is NodeRange => r !== null);
-    if (rng.length) n.ranges = rng; else delete n.ranges;
-  }
+  putKV(n, v.kv);
+  if (v.ranges !== undefined) setNodeRanges(n, v.ranges);
   putPos(n, "vision", v.vision); putNonNeg(n, "eyeM", v.eyeM);
   putPos(n, "radar", v.radar); putNonNeg(n, "radarM", v.radarM); putNonNeg(n, "radarTgtM", v.radarTgtM);
   if (v.certainty !== undefined) setCertainty(n, v.certainty);
@@ -235,14 +259,14 @@ export function applyNodeForm(n: WorldNode, v: NodeFormValues): void {
     if (v.mark !== undefined) { if (tget(NOTE_MARKS, v.mark)) n.mark = v.mark as NoteMark; else delete n.mark; }
     if (v.fs !== undefined) { const f = formNum(v.fs); if (f > 0 && f !== 13) n.fs = f; else delete n.fs; }   // 13=缺省不落盘
     if (v.pin !== undefined) { if (v.pin) n.pin = v.pin; else delete n.pin; }
-    if (n.mark && !n.pin) n.名称 = v.名称;              // 画着记号的可以不写字
+    if (n.mark && !n.pin) { if (v.名称 !== undefined) n.名称 = v.名称; }              // 画着记号的可以不写字
     else if (!n.名称) n.名称 = (tget(NOTE_MARKS, n.mark) || old)?.名 || "标注";   // 屏幕角上不画记号、去掉了记号：没有字就什么都不剩，落记号的名字
   }
 }
 
 /** 连线表单一次提交（旧 ee_save 语义；widthM=河流真宽米数，>0 存、空/非法删；
     reverse=工事齿面翻转（柱B），真存假删——缺省齿在画线方向左侧不落盘 */
-export interface EdgeFormValues { 名称: string; note: string; kv: string; since: string; until: string; widthM?: string; meander?: string; reverse?: boolean; faction?: string; certainty?: string }
+export interface EdgeFormValues { 名称?: string; note?: string; kv?: string; since?: string; until?: string; widthM?: string; meander?: string; reverse?: boolean; faction?: string; certainty?: string }
 /** 表单「曲流」的档位（值＝整条的 mz）；"auto"＝随地形，逐点不同的 mz 原样留着 */
 export const MEANDER_LEVELS: readonly { v: string; 名: string }[] = [{ v: "0", 名: "无" }, { v: "5", 名: "弱" }, { v: "7", 名: "中" }, { v: "9", 名: "强" }];
 /** 一条河当前的曲流档：生成的河（不画弯）、没有 mz 或全 0＝"0"；有弯的点强度都一样＝那个数；逐点不同＝"auto" */
@@ -269,10 +293,9 @@ export function saveEdgeForm(w: World, idx: number, v: EdgeFormValues): boolean 
 }
 export function applyEdgeForm(e: Edge, v: EdgeFormValues): void {
   delete e.gen;   // 改过的河归用户：重新生成时不再替换
-  const nm = v.名称.trim(); if (nm) e.名称 = nm; else delete e.名称;
-  const nt = v.note.trim(); if (nt) e.note = nt; else delete e.note;
-  const kv = parseKV(v.kv);
-  if (Object.keys(kv).length) e.字段 = kv; else delete e.字段;
+  if (v.名称 !== undefined) { const s = v.名称.trim(); if (s) e.名称 = s; else delete e.名称; }
+  if (v.note !== undefined) { const s = v.note.trim(); if (s) e.note = s; else delete e.note; }
+  putKV(e, v.kv);
   putSpan(e, v);
   if (v.widthM !== undefined) {   // 河宽改了就删逐点宽（用户填的是整条一个宽）；曲流强度与宽无关，留着
     const w = formNum(v.widthM), nw = w > 0 ? w : undefined;
@@ -359,7 +382,7 @@ export function removeOp(w: World, evId: string | null, i: number): boolean {
 
 /* —— 地形涂改（terrainOverrides[]；对齐旧 paintAt）——
    圆盘笔刷（半径=size-1 格，dr²+dc²≤R²+0.5）逐格：先移除该格「当年生效且同粒度或更细」的旧涂改，
-   再写入新涂改；橡皮=只移除（靠 buildGridCells 回退种子初稿/继承的粗块）。lon/lat=笔刷中心（数据经度，已折回）。
+   再写入新涂改；橡皮不写新的（见 eraseTerrain）：单轴（地貌页 / 生态页）只擦那一轴，两轴一起擦＝整枚移除。lon/lat=笔刷中心（数据经度，已折回）。
    新壳不再直改 grid.cells（改完由外壳 rebuild 重建）；era=「⏳新对象时间段」（勾选则涂改带 since/until）。 */
 /* 逐 dab 涂改索引（2026-08-10 精度批）：按「涂改中心所在格」分桶。280 密度重涂改图（长平级
    ＝1.6 万条）上，原「盘内逐格 × 全表 filter」每 move 上百万次比较＝拖笔即卡；分桶后每**笔迹路径**
@@ -416,80 +439,172 @@ export function setErodeMode(w: World, mode: ErodeMode): void {
   if (mode === "base") w.baseOverrides = {}; else delete w.baseOverrides;
 }
 
+/** 各格上叠着哪些章（keys＝格号 r·4096 + c；按数组次序，后来的盖前面的），不看时段 */
+function coverOf(list: readonly TerrainOverride[], grid: Grid, keys: Iterable<number>): Map<number, TerrainOverride[]> {
+  const on = new Map<number, TerrainOverride[]>();
+  let r0 = Infinity, r1 = -1, c0 = Infinity, c1 = -1;
+  for (const k of keys) {
+    const r = Math.floor(k / 4096), c = k % 4096;
+    on.set(k, []);
+    r0 = Math.min(r0, r); r1 = Math.max(r1, r); c0 = Math.min(c0, c); c1 = Math.max(c1, c);
+  }
+  for (const o of list) {
+    const s = stampRect(o, grid);
+    if (s) for (let r = Math.max(s.r0, r0); r <= Math.min(s.r1, r1); r++) for (let c = Math.max(s.c0, c0); c <= Math.min(s.c1, c1); c++) on.get(r * 4096 + c)?.push(o);
+  }
+  return on;
+}
+/** 一格最上面那枚章的值（只算 ok 的）；一枚没有＝底稿 base */
+const topOf = (base: string, on: readonly TerrainOverride[], ok: (o: TerrainOverride) => boolean): string => { let t = base; for (const o of on) if (ok(o)) t = o.t; return t; };
+/** 一格在 [a, b) 里逐段是什么（底稿 base 叠上 on 那几枚章，再过一遍 over）：值没变的相邻段并成一段 */
+function spansOf(base: string, on: readonly TerrainOverride[], [a, b]: readonly [number, number], over: (t: string) => string): { since: number; until: number; t: string }[] {
+  const cuts = [a];
+  for (const o of on) for (const t of [o.since, o.until]) if (t != null && t > a && t < b) cuts.push(t);
+  const out: { since: number; until: number; t: string }[] = [];
+  for (const since of cuts.sort((x, y) => x - y)) {
+    const t = over(topOf(base, on, o => activeAt(o, since))), last = out[out.length - 1];
+    if (last && last.t === t) continue;
+    if (last) last.until = since;
+    out.push({ since, until: b, t });
+  }
+  return out;
+}
+
+/** 橡皮在一格上擦哪几枚（list＝这一格同粒度的章，按叠放次序）。勾着 ⏳：与时段有重叠的都擦。没勾：当刻最上面那一枚，连同压在它底下、时段一样的
+    （从来露不出来）；copy 说一枚在要擦的那一轴上只是照抄底下的，它就不算一层，跟着底下那枚一起擦 */
+function eraseHits<T extends Timed>(list: readonly T[], yearNow: number, span: readonly [number, number] | null, copy: (o: T) => boolean = () => false): T[] {
+  if (span) return list.filter(o => cutSpan(o, span)[0] !== o);
+  const live = list.filter(o => activeAt(o, yearNow)), hits: T[] = [];
+  while (live.length) {
+    const top = live.pop()!;
+    hits.push(top);
+    if (!copy(top)) return hits.concat(live.filter(o => (o.since ?? null) === (top.since ?? null) && (o.until ?? null) === (top.until ?? null)));
+  }
+  return hits;
+}
+
+/** 橡皮：擦 keys 这些格上 axis 那一轴（both＝整枚）。从底下往上一枚枚擦：那一轴退成它底下的值，退完与底下一样的那段不留；
+    勾着 ⏳ 只动时段里那一截。只换新数组新章——手动档钉住的数组里就是这些对象 */
+function eraseTerrain(w: World, grid: Grid, yearNow: number, keys: Iterable<number>, axis: "both" | "lf" | "eco", span: readonly [number, number] | null): boolean {
+  const { bb, step } = grid, win = span ?? [-Infinity, Infinity] as const, live = (o: TerrainOverride): boolean => activeAt(o, yearNow);
+  const base = baseCells(w.meta, grid, grid.meso, grid.snap), swap = new Map<TerrainOverride, TerrainOverride[]>();
+  /** 章 o 的 axis 那一轴退成底下 under 的值 */
+  const back = (o: TerrainOverride, under: string): string => {
+    const [lf, eco] = parseComposite(o.t), [uLf, uEco] = parseComposite(under);
+    return canonComposite(axis === "lf" ? uLf + "/" + eco : lf + "/" + uEco);
+  };
+  for (const [k, on] of coverOf(w.terrainOverrides, grid, keys)) {
+    const r = Math.floor(k / 4096), c = k % 4096, b0 = base[r][c], clon = bb.lonMin + (c + 0.5) * step, clat = bb.latMin + (r + 0.5) * step;
+    const hits = new Set(eraseHits(on.filter(o => sameCell(o, clon, clat, step)), yearNow, span, axis === "both" ? undefined : o => {
+      const under = topOf(b0, on.slice(0, on.indexOf(o)), live), t = canonComposite(o.t);
+      return t !== canonComposite(under) && back(o, under) === t;
+    }));
+    const below: TerrainOverride[] = [];   // 底下各枚擦过之后的样子
+    for (const o of on) {
+      const s = o.since ?? -Infinity, u = o.until ?? Infinity, t = canonComposite(o.t), a = Math.max(s, win[0]), b = Math.min(u, win[1]);
+      const mid = !hits.has(o) || axis === "both" ? [] : spansOf(b0, below, [a, b], under => { const x = back(o, under); return x === canonComposite(under) ? "" : x; });
+      if (!hits.has(o) || (mid.length === 1 && mid[0].t === t)) { below.push(o); continue; }
+      const left = cutSpan(o, win).concat(mid.filter(m => m.t).map(m => ({ ...o, t: m.t, ...(m.since > s ? { since: m.since } : {}), ...(m.until < u ? { until: m.until } : {}) })));
+      swap.set(o, left);
+      below.push(...left);
+    }
+  }
+  if (!swap.size) return false;
+  pinBase(w, "terrain");
+  w.terrainOverrides = w.terrainOverrides.flatMap(o => swap.get(o) ?? [o]);
+  return true;
+}
+
+/* 笔下这一格的章：章心落在格心附近、同粒度或更细。尺寸判据的绝对项 +5.1e-5 吸收旧档 step 的 4 位量化（最多 +5e-5），
+   被量化撑成「粗块」的同格旧章才擦得掉、盖得掉；重建端（grid / elev / erode）的同式判据锁着黄金基准，不能同改 */
+const sameCell = (o: { lon: number; lat: number; step?: number }, clon: number, clat: number, step: number): boolean =>
+  Math.abs(o.lon - clon) < step * 0.4 && Math.abs(o.lat - clat) < step * 0.4 && (+(o.step as number) || step) <= step * 1.001 + 5.1e-5;
+
+/** 一串盘心（半径 size-1 格）盖住的图内各格（格号 r·4096 + c：c < cols ≤ 2048，唯一），按扫过的次序。skip＝这一笔已经擦过的格，盖到的顺手记进去 */
+function brushCells(grid: Grid, path: readonly (readonly [number, number])[], size: number, skip?: Set<number>): Set<number> {
+  const { bb, step, cols, rows } = grid, R = size - 1, out = new Set<number>();
+  for (const [lon, lat] of path) {
+    const c0 = Math.floor((lon - bb.lonMin) / step), r0 = Math.floor((lat - bb.latMin) / step);
+    for (let dr = -R; dr <= R; dr++) for (let dc = -R; dc <= R; dc++) {
+      const r = r0 + dr, c = c0 + dc, k = r * 4096 + c;
+      if (dr * dr + dc * dc <= R * R + 0.5 && r >= 0 && r < rows && c >= 0 && c < cols && !skip?.has(k)) out.add(k);
+    }
+  }
+  if (skip) for (const k of out) skip.add(k);
+  return out;
+}
+/** 一笔地形的累计：n＝复位了几处手雕高程（收笔回执用）；done＝没勾 ⏳ 的橡皮这一笔擦过的格——一笔在一格上只擦一层，来回拖不会一路擦到底 */
+export interface TerrainStroke { n: number; done?: Set<number> }
+/** 没勾 ⏳ 的橡皮跳过这一笔擦过的格；勾着时擦几遍都一样，不用记 */
+const eraseCells = (grid: Grid, path: readonly (readonly [number, number])[], size: number, span: readonly [number, number] | null, stroke?: TerrainStroke): Set<number> =>
+  brushCells(grid, path, size, span || !stroke ? undefined : stroke.done ??= new Set());
+
 export function paintTerrainAt(w: World, grid: Grid, yearNow: number, lon: number, lat: number,
   t: string, size: number, erase: boolean, era?: EraNew | null,
-  axis: "both" | "lf" | "eco" = "both"): boolean {   // t=复合串（两轴）；axis=单轴笔刷时只并入该轴、另一轴留旧格值
+  axis: "both" | "lf" | "eco" = "both"): boolean {   // t=复合串（两轴）；axis=单轴笔刷时只并入 / 只擦该轴、另一轴留旧格值
   return paintTerrainPath(w, grid, yearNow, [[lon, lat]], t, size, erase, era, axis);
 }
 
 /* 一次落一串盘心（2026-08-19 笔画连续批：一次 pointermove 的插值路径）。逐点各调一次
    paintTerrainAt 也能画出连续笔迹，但有两处代价：① 每点重建一次 O(涂改数) 的桶；② **同一格被
    相邻两盘覆盖时会重复入库**（新写的涂改不在桶里，后一盘看不见它）——一笔下来能把同一格涂改
-   翻两三倍。故收成路径版：桶只建一次，`seen` 保证同一格只处理一次（同一笔同一格的写入值恒等
+   翻两三倍。故收成路径版：桶只建一次，brushCells 保证同一格只处理一次（同一笔同一格的写入值恒等
    ——笔刷与基面格值在这一串里都不变，故跳过后来者与写两遍等价）。 */
 export function paintTerrainPath(w: World, grid: Grid, yearNow: number,
   path: readonly (readonly [number, number])[],
   t: string, size: number, erase: boolean, era?: EraNew | null,
-  axis: "both" | "lf" | "eco" = "both", wiped?: { n: number }): boolean {   // wiped＝跨调用累加本笔清掉的手雕高程条数（收笔回执用）
-  const { bb, step, cells } = grid;
+  axis: "both" | "lf" | "eco" = "both", stroke?: TerrainStroke): boolean {
+  const { bb, step, cells } = grid, span = eraSpan(era);
+  if (span && !(span[0] < span[1])) return false;   // 倒置的时段：哪一年都不出现
+  if (erase) return eraseTerrain(w, grid, yearNow, eraseCells(grid, path, size, span, stroke), axis, span);
   const recStep = recordBlockStep(w, step);
-  const R = size - 1, prec = step >= 0.05 ? 2 : 4, tol = step * 0.4;
+  const prec = step >= 0.05 ? 2 : 4;
   const [brLf, brEco] = parseComposite(t);   // 笔刷复合的两轴分量（单轴模式各取其一并入现格）
   const ovs = w.terrainOverrides || [];
   /* 地貌笔＝重定基面：涂到的格子把**当刻生效的手雕高程一并复位**（同粒度或更细，同类型涂改
      移除之规）——雕痕存在独立的 heightOverrides 层，地貌笔不清它时「涂平原盖不掉雕出的山」，
      且雕痕下的格子往往本就是平原类型＝涂平原零改动、字面意义的「刷不动」（2026-08-08 用户实报）。
      只在**落笔**时清（橡皮各轴自守）；生态轴不清——林可以长在雕出的山上。 */
-  const wipeHov = !erase && axis !== "eco";
+  const wipeHov = axis !== "eco";
   const hovs = w.heightOverrides;
   const bkt = bucketByCell(ovs, bb, step);
   const hbkt = wipeHov && hovs && hovs.length ? bucketByCell(hovs, bb, step) : null;
-  /* 尺寸判据带绝对项 +5.1e-5：吸收旧档 step 的 toFixed(4) 量化（最多 +5e-5，细格上超过 1.001 的
-     相对容差），被量化撑成「粗块」的同格旧章才擦得掉、盖得掉。重建端（grid/elev/erode）的同式
-     判据锁着黄金基准不能同改——旧章的自愈只发生在笔下：涂过/擦过即除。 */
-  const hit = (o: { lon: number; lat: number; step?: number; since?: number | null; until?: number | null },
-    clon: number, clat: number): boolean =>
-    Math.abs(o.lon - clon) < tol && Math.abs(o.lat - clat) < tol
-      && (+(o.step as number) || step) <= step * 1.001 + 5.1e-5 && activeAt(o, yearNow);
-  const deadT = new Set<TerrainOverride>(), deadH = new Set<HeightOverride>();
+  /** 笔下这一格里归这一笔管的那几枚，各自剩下的几段（全撤＝空）。带时段的落笔只管自己的 [起, 止)，时段之外每一年都与落笔前一样：
+      旧章只删整个落在时段里的（再也不会出现），别的由排在后面的新章盖住；手雕高程是相加的，盖不住，切掉时段里那一截 */
+  const cut = <T extends TerrainOverride | HeightOverride>(list: readonly T[] | undefined, clon: number, clat: number): [T, T[]][] =>
+    (list || []).filter(o => sameCell(o, clon, clat, step) && (span || activeAt(o, yearNow))).map(o => [o, span ? cutSpan(o, span) : []]);
+  const deadT = new Set<TerrainOverride>(), cutH = new Map<HeightOverride, HeightOverride[]>();
   const added: TerrainOverride[] = [];
-  const seen = new Set<number>();
-  let changed = false;
-  for (const [lon, lat] of path) {
-    const c0 = Math.floor((lon - bb.lonMin) / step), r0 = Math.floor((lat - bb.latMin) / step);
-    for (let dr = -R; dr <= R; dr++) for (let dc = -R; dc <= R; dc++) {
-      if (dr * dr + dc * dc > R * R + 0.5) continue;
-      const r = r0 + dr, c = c0 + dc;
-      if (!(cells[r] && cells[r][c] !== undefined)) continue;   // 越界跳过
-      const clon = bb.lonMin + (c + 0.5) * step, clat = bb.latMin + (r + 0.5) * step;
-      const k = r * 4096 + c;                                   // 界内 ⇒ c<cols≤2048 ⇒ 键唯一（桶的折叠只多扫，seen 不能有假命中）
-      if (seen.has(k)) continue;                                // 同一格只处理一次（见函数头注）
-      seen.add(k);
-      for (const o of bkt.get(k) || []) if (!deadT.has(o) && hit(o, clon, clat)) { deadT.add(o); changed = true; }
-      if (hbkt) for (const o of hbkt.get(k) || []) if (!deadH.has(o) && hit(o, clon, clat)) { deadH.add(o); changed = true; }
-      if (!erase) {
-        // 单轴笔刷：并入现格值的对应轴（地貌笔改地貌留生态、生态笔改生态留地貌）——现格=cells 已含旧涂改+初稿
-        let cellT = t;
-        if (axis !== "both") {
-          const [cLf, cEco] = parseComposite(cells[r][c]);
-          cellT = axis === "lf" ? canonComposite(brLf + (cEco === "none" ? "" : "/" + cEco))
-                                : canonComposite(cLf + (brEco === "none" ? "" : "/" + brEco));
-        }
-        const ov: TerrainOverride = { lon: +clon.toFixed(prec), lat: +clat.toFixed(prec), t: cellT };
-        /* step 记 7 位小数（原 4 位，对齐旧 paintAt 的存档格式，键语义不变）：4 位在细格上可向上量化
-           超过 0.1%（0.000573→0.0006），重建被 1.001 容差判成粗块＝一格涂改扩成 2×2 且橡皮擦不掉；
-           7 位误差 ≤5e-8，对合法最细格 0.0002° 恒在容差内。 */
-        if (recStep) ov.step = +step.toFixed(7);   // 细格涂改记录自身块尺寸（与继承的 1° 粗块区分）
-        added.push(applyEra(ov, era)); changed = true;
-      }
-    }
+  const put = (r: number, c: number, cellT: string, e: EraNew | null | undefined): void => {
+    const ov: TerrainOverride = { lon: +(bb.lonMin + (c + 0.5) * step).toFixed(prec), lat: +(bb.latMin + (r + 0.5) * step).toFixed(prec), t: cellT };
+    /* step 记 7 位小数（原 4 位，对齐旧 paintAt 的存档格式，键语义不变）：4 位在细格上可向上量化
+       超过 0.1%（0.000573→0.0006），重建被 1.001 容差判成粗块＝一格涂改扩成 2×2 且橡皮擦不掉；
+       7 位误差 ≤5e-8，对合法最细格 0.0002° 恒在容差内。 */
+    if (recStep) ov.step = +step.toFixed(7);   // 细格涂改记录自身块尺寸（与继承的 1° 粗块区分）
+    added.push(applyEra(ov, e));
+  };
+  /** 单轴笔刷：并进底下那个值的对应轴（地貌笔改地貌留生态、生态笔改生态留地貌） */
+  const over = (under: string): string => {
+    const [cLf, cEco] = parseComposite(under);
+    return axis === "lf" ? canonComposite(brLf + (cEco === "none" ? "" : "/" + cEco)) : canonComposite(cLf + (brEco === "none" ? "" : "/" + brEco));
+  };
+  const keys = brushCells(grid, path, size);
+  /* 带时段的单轴笔：另一轴在时段里可能变过，逐段照原样留着 */
+  const on = span && axis !== "both" ? coverOf(ovs, grid, keys) : null, base = on && baseCells(w.meta, grid, grid.meso, grid.snap);
+  for (const k of keys) {
+    const r = Math.floor(k / 4096), c = k % 4096, clon = bb.lonMin + (c + 0.5) * step, clat = bb.latMin + (r + 0.5) * step;
+    for (const [o, left] of cut(bkt.get(k), clon, clat)) if (!left.length) deadT.add(o);
+    if (hbkt) for (const [o, left] of cut(hbkt.get(k), clon, clat)) if (left[0] !== o) cutH.set(o, left);
+    if (on) for (const s of spansOf(base![r][c], on.get(k)!, span!, over)) put(r, c, s.t, { on: true, since: s.since, until: s.until });
+    else put(r, c, axis === "both" ? t : over(cells[r][c]), era);        // 现格=cells 已含旧涂改+初稿
   }
   // 与旧逐格 filter+push 的产物同序：存活者按原序 + 新涂按盘序追加（新涂中心互异＝不会互相命中）
-  if (deadT.size || added.length) pinBase(w, "terrain");
-  w.terrainOverrides = deadT.size || added.length ? (deadT.size ? ovs.filter(o => !deadT.has(o)) : ovs).concat(added) : ovs;
-  if (deadH.size) { pinBase(w, "height"); w.heightOverrides = hovs!.filter(o => !deadH.has(o)); }   // 只在真移除时赋回（缺键不落盘之约）
-  if (wiped) wiped.n += deadH.size;
-  return changed;
+  if (!added.length) return false;   // 整笔在图外
+  pinBase(w, "terrain");
+  w.terrainOverrides = (deadT.size ? ovs.filter(o => !deadT.has(o)) : ovs).concat(added);
+  if (cutH.size) { pinBase(w, "height"); w.heightOverrides = hovs!.flatMap(o => cutH.get(o) ?? [o]); }   // 只在真有改动时赋回（缺键不落盘之约）
+  if (stroke) stroke.n += cutH.size;
+  return true;
 }
 
 /* —— 高程涂改（heightOverrides[]；渲染层专用，不动地形类型/寻路）——
@@ -507,10 +622,15 @@ export function paintHeightAt(w: World, grid: Grid, lon: number, lat: number,
    一次 pointermove 的插值路径上同一格若被相邻几个盘反复叠加，快拖一下就会比慢拖挖深好几倍。
    一格一次＝「每个事件每格加一笔」，慢拖仍因事件更多而叠得更深（笔速控制落料，与手感相符）。 */
 export function paintHeightPath(w: World, grid: Grid, path: readonly (readonly [number, number])[],
-  dh: number, size: number, era?: EraNew | null): boolean {
+  dh: number, size: number, era?: EraNew | null, stroke?: HeightStroke): boolean {
   const { bb, step, cells } = grid;
   const recStep = recordBlockStep(w, step);   // 同 paintTerrainAt：细格涂改记录块尺寸
-  const R = size - 1, prec = step >= 0.05 ? 2 : 4, tol = step * 0.4;
+  const R = size - 1, prec = step >= 0.05 ? 2 : 4;
+  const tally = (k: number, d: number): void => {
+    if (!stroke) return;
+    const s = (stroke.at.get(k) || 0) + d;
+    stroke.at.set(k, s); stroke.max = Math.max(stroke.max, Math.abs(s));
+  };
   const ovs = w.heightOverrides || [];
   const es = era && era.on && era.since != null && isFinite(era.since) ? era.since : null;
   const eu = era && era.on && era.until != null && isFinite(era.until) ? era.until : null;
@@ -529,11 +649,11 @@ export function paintHeightPath(w: World, grid: Grid, path: readonly (readonly [
       if (seen.has(k)) continue;                  // 同一格一笔只叠一次（见函数头注）
       seen.add(k);
       const clon = +(bb.lonMin + (c + 0.5) * step).toFixed(prec), clat = +(bb.latMin + (r + 0.5) * step).toFixed(prec);
-      const at = (bkt.get(k) || []).find(j => { const o = (out || ovs)[j]; return !dead.has(j) && Math.abs(o.lon - clon) < tol && Math.abs(o.lat - clat) < tol
-        && (+(o.step as number) || step) <= step * 1.001 + 5.1e-5 && (o.since ?? null) === es && (o.until ?? null) === eu; });   // 尺寸判据同 paintTerrainPath 的 hit：绝对项吸收旧档 4 位量化
+      const at = (bkt.get(k) || []).find(j => { const o = (out || ovs)[j]; return !dead.has(j) && sameCell(o, clon, clat, step) && (o.since ?? null) === es && (o.until ?? null) === eu; });
       const ex = at === undefined ? null : (out || ovs)[at];
       const nd = ex ? Math.max(-cap, Math.min(cap, +(ex.dh + dh).toFixed(6))) : +dh.toFixed(6);
       if (ex && nd === ex.dh) continue;           // 已到幅度上限：这一格不再叠，也不记改动
+      tally(k, nd - (ex ? ex.dh : 0));
       const ov: HeightOverride = ex ? { ...ex, dh: nd } : { lon: clon, lat: clat, dh: nd };
       if (recStep) ov.step = +step.toFixed(7);    // 7 位防细格量化误判粗块（同 paintTerrainPath 之规）；并进旧章时顺手把它量化过的 step 校直
       out ||= ovs.slice();
@@ -546,6 +666,25 @@ export function paintHeightPath(w: World, grid: Grid, path: readonly (readonly [
   pinBase(w, "height");
   if (dead.size) w.heightOverrides = out.filter((_, j) => !dead.has(j));
   else { w.heightOverrides = out; hovBkt.set(out, { n: out.length, lonMin: bb.lonMin, latMin: bb.latMin, step, m: bkt }); }
+  return true;
+}
+/** 一笔高程的累计：at＝各格这一笔改了多少（抽象高程，格号同 paintTerrainPath 的键），max＝改得最多的那格（取绝对值） */
+export interface HeightStroke { at: Map<number, number>; max: number }
+
+/** 「擦回原样」：把笔下的手雕高程删掉（同粒度或更细，与地貌笔的复位同规），地势回到没雕过的样子。擦哪几枚同橡皮（eraseHits），
+    勾着 ⏳ 只切掉时段里那一截。没有可擦的＝返 false */
+export function wipeHeightPath(w: World, grid: Grid, yearNow: number, path: readonly (readonly [number, number])[], size: number, era?: EraNew | null, stroke?: TerrainStroke): boolean {
+  const ovs = w.heightOverrides, { bb, step } = grid, span = eraSpan(era);
+  if (!ovs || !ovs.length) return false;
+  const bkt = heightBuckets(ovs, bb, step), swap = new Map<HeightOverride, HeightOverride[]>();
+  for (const k of eraseCells(grid, path, size, span, stroke)) {
+    const clon = bb.lonMin + (k % 4096 + 0.5) * step, clat = bb.latMin + (Math.floor(k / 4096) + 0.5) * step;
+    const list = (bkt.get(k) || []).map(j => ovs[j]).filter(o => sameCell(o, clon, clat, step));
+    for (const o of eraseHits(list, yearNow, span)) swap.set(o, span ? cutSpan(o, span) : []);
+  }
+  if (!swap.size) return false;
+  pinBase(w, "height");
+  w.heightOverrides = ovs.flatMap(o => swap.get(o) ?? [o]);   // 换新数组：桶按数组认
   return true;
 }
 
@@ -584,15 +723,13 @@ export function paintUpliftPath(w: World, grid: Grid, yearNow: number, path: rea
   aim: UpliftAim, size: number, erase: boolean, era?: EraNew | null): boolean {
   const { bb, step, cells } = grid;
   const recStep = recordBlockStep(w, step);
-  const R = size - 1, prec = step >= 0.05 ? 2 : 4, tol = step * 0.4;
+  const R = size - 1, prec = step >= 0.05 ? 2 : 4;
   const pk = "peakM" in aim ? Math.round(Math.min(DH_MAX_M, aim.peakM)) : NaN, fl = "floorM" in aim ? Math.round(Math.max(-DH_MAX_M, Math.min(DH_MAX_M, aim.floorM))) : NaN;
   if (!erase && !(pk > 0) && !isFinite(fl)) return false;
   const ups = w.upliftDraft || w.upliftOverrides || [];
   const es = era && era.on && era.since != null && isFinite(era.since) ? era.since : null;
   const eu = era && era.on && era.until != null && isFinite(era.until) ? era.until : null;
   const ubkt = bucketByCell(ups, bb, step);
-  const near = (o: { lon: number; lat: number; step?: number }, clon: number, clat: number): boolean =>
-    Math.abs(o.lon - clon) < tol && Math.abs(o.lat - clat) < tol && (+(o.step as number) || step) <= step * 1.001 + 5.1e-5;   // 尺寸判据同 paintTerrainPath 的 hit
   const deadU = new Set<UpliftOverride>(), added: UpliftOverride[] = [], seen = new Set<number>();
   for (const [lon, lat] of path) {
     const c0 = Math.floor((lon - bb.lonMin) / step), r0 = Math.floor((lat - bb.latMin) / step);
@@ -605,10 +742,10 @@ export function paintUpliftPath(w: World, grid: Grid, yearNow: number, path: rea
       seen.add(k);
       const clon = +(bb.lonMin + (c + 0.5) * step).toFixed(prec), clat = +(bb.latMin + (r + 0.5) * step).toFixed(prec);
       if (erase) {
-        for (const o of ubkt.get(k) || []) if (!deadU.has(o) && near(o, clon, clat) && activeAt(o, yearNow)) deadU.add(o);
+        for (const o of ubkt.get(k) || []) if (!deadU.has(o) && sameCell(o, clon, clat, step) && activeAt(o, yearNow)) deadU.add(o);
         continue;
       }
-      const ex = (ubkt.get(k) || []).find(o => !deadU.has(o) && near(o, clon, clat) && (o.since ?? null) === es && (o.until ?? null) === eu);
+      const ex = (ubkt.get(k) || []).find(o => !deadU.has(o) && sameCell(o, clon, clat, step) && (o.since ?? null) === es && (o.until ?? null) === eu);
       if (ex && (pk > 0 ? ex.peakM === pk : ex.floorM === fl) && (!recStep || ex.step === +step.toFixed(7))) continue;
       if (ex) deadU.add(ex);
       const ov: UpliftOverride = pk > 0 ? { lon: clon, lat: clat, peakM: pk } : { lon: clon, lat: clat, floorM: fl };
@@ -658,6 +795,11 @@ export function removeDecor(w: World, id: string): boolean {
   return w.decor.length !== before;
 }
 
+/** 这几枚布景在 [起, 止) 里撤下，时段之外照旧（中间挖掉一段＝前后各一枚） */
+export function hideDecor(w: World, ids: ReadonlySet<string>, span: readonly [number, number]): void {
+  w.decor = (w.decor || []).flatMap(d => ids.has(d.id) ? cutSpan(d, span).map((p, i) => i ? { ...p, id: newId("d") } : p) : [d]);
+}
+
 /** 内嵌一枚自定义印章资产（幂等：已存同 id 不重复；首次落章时补入，见 pointer decorDab） */
 export function addAsset(w: World, a: Asset): void {
   const assets = w.assets || (w.assets = []);
@@ -680,14 +822,19 @@ export function addFaction(w: World): Faction {
   return f;
 }
 
-/** 删派系 + 连带：地点归属变中立、归属沿革条目剔除、作战线 side 清空、部队归属清空 */
+/** 派系下拉里「＋ 新增派系…」那一项的值（派系 id 不会是它） */
+export const NEW_FACTION = "::new";
+/** 派系下拉的值 → 派系 id：选了「新增派系」就地建一个 */
+export const factionPick = (w: World, v: string): string => v === NEW_FACTION ? addFaction(w).id : v;
+
+/** 删派系 + 连带：地点归属与归属沿革里它的那几段变中立（段留着：删段会让地点倒回更早的归属）、作战线 side 清空、部队归属清空 */
 export function removeFaction(w: World, id: string): boolean {
   const f = w.factions.find(x => x.id === id);
   if (!f) return false;
   w.factions = w.factions.filter(x => x !== f);
   w.nodes.forEach(n => {
     if (n.faction === id) n.faction = null;
-    if (n.owners) { n.owners = n.owners.filter(o => o.faction !== id); if (!n.owners.length) delete n.owners; }
+    (n.owners || []).forEach(o => { if (o.faction === id) o.faction = null; });
   });
   w.nodes.forEach(n => { (n.ops || []).forEach(op => { if (op.side === id) op.side = null; }); });
   (w.ops || []).forEach(op => { if (op.side === id) op.side = null; });
@@ -699,14 +846,15 @@ export function removeFaction(w: World, id: string): boolean {
   return true;
 }
 
-export interface FactionFormValues { 名称: string; color: string; 阵营: string; since: string; until: string; note: string; link: string }
+export interface FactionFormValues { 名称?: string; color?: string; 阵营?: string; since?: string; until?: string; note?: string; link?: string }
 export function applyFactionForm(f: Faction, v: FactionFormValues): void {
-  f.名称 = v.名称.trim() || f.名称;
-  f.color = v.color || f.color;
-  const cp = v.阵营.trim(); if (cp) f.阵营 = cp; else delete f.阵营;
+  const nm = v.名称?.trim(); if (nm) f.名称 = nm;   // 名称与颜色不能没有：清空＝留着原来的
+  if (v.color) f.color = v.color;
+  for (const k of ["阵营", "note", "link"] as const) {
+    if (v[k] === undefined) continue;
+    const s = v[k].trim(); if (s) f[k] = s; else delete f[k];
+  }
   putSpan(f, v);
-  const nt = v.note.trim(); if (nt) f.note = nt; else delete f.note;
-  const lk = v.link.trim(); if (lk) f.link = lk; else delete f.link;
 }
 
 /** 删涂域时段层（层空了整键删除，同旧） */
@@ -778,6 +926,15 @@ export function setUnitWaypointAt(w: World, id: string, i: number, lon: number, 
   if (!u || !u.track || !trackRow(w, id, i)) return false;
   const [plon, plat] = unitLL(w, lon, lat);
   u.track[i] = { ...u.track[i], lon: plon, lat: plat };
+  return true;
+}
+
+/** 改第 i 行航点的时刻，改完仍按时刻排。那一刻（按显示到的分钟认）已有别的航点＝不改、返回 false：合并会丢掉其中一个的状态与存量 */
+export function setUnitWaypointTime(w: World, id: string, i: number, t: number): boolean {
+  const tr = (w.units || []).find(x => x.id === id)?.track, cal = calOf(w.meta.calendar);
+  if (!tr || !trackRow(w, id, i) || !isFinite(t) || tr.some((q, j) => j !== i && quantT(cal, q.t) === quantT(cal, t))) return false;
+  tr[i] = { ...tr[i], t };
+  tr.sort((a, b) => a.t - b.t);
   return true;
 }
 
@@ -884,6 +1041,11 @@ export function draftOfRange(r: NodeRange): NodeRangeDraft {
   return { 名称: r.名称 || "", km: +r.km > 0 ? String(r.km) : "", fire: r.fire === "direct" ? "direct" : "arc",
     arcDeg: +(r.arcDeg as number) > 0 && +(r.arcDeg as number) < 90 ? String(r.arcDeg) : "" };
 }
+/** 火力圈整份换成表单这几行：没有正数半径的行不成圈，一个都不剩＝删键 */
+export function setNodeRanges(n: WorldNode, rows: readonly NodeRangeDraft[]): void {
+  const rng = rows.map(rangeOfDraft).filter((r): r is NodeRange => r !== null);
+  if (rng.length) n.ranges = rng; else delete n.ranges;
+}
 /** 表单一行 → 火力圈：半径 >0 才成圈；两档都落键（同部队）；射角只收 (0,90)、直射不带 */
 function rangeOfDraft(d: NodeRangeDraft): NodeRange | null {
   const km = formNum(d.km);
@@ -907,21 +1069,24 @@ function putNonNeg<K extends string>(o: { [P in K]?: number }, key: K, s: string
 
 /** 部队表单一次提交（旧 uf_save 语义：名称空则保留、速度>0 才设否则删；火力/视野同机制：>0 才设否则删。
     提交火力时一并清掉旧多圈 ranges（归一为单值 range；旧档只读回退在渲染层）。 */
-export interface UnitFormValues { 名称: string; faction: string; kind: string; arm?: string; strength: string; strengthUnit?: string; full?: string; shape?: string; color?: string; speed: string; morale?: string; note: string; range?: string; fire?: string; arcDeg?: string; vision?: string; eyeM?: string; radar?: string; radarM?: string; radarTgtM?: string; altM?: string; frontKm?: string; depthKm?: string; org?: string }
+export interface UnitFormValues { 名称?: string; faction?: string; kind?: string; arm?: string; strength?: string; strengthUnit?: string; full?: string; shape?: string; color?: string; speed?: string; morale?: string; note?: string; range?: string; fire?: string; arcDeg?: string; vision?: string; eyeM?: string; radar?: string; radarM?: string; radarTgtM?: string; altM?: string; frontKm?: string; depthKm?: string; org?: string }
 export function applyUnitForm(u: Unit, v: UnitFormValues): void {
-  if (v.名称) u.名称 = v.名称;
-  u.faction = v.faction || null;
+  if (v.名称?.trim()) u.名称 = v.名称;
+  if (v.faction !== undefined) u.faction = v.faction || null;
   if (v.org !== undefined) { const o = v.org.trim(); if (o) u.org = o; else delete u.org; }   // 上级：空＝删键（没有上级）
-  u.kind = v.kind;
+  const kinded = v.kind !== undefined;
+  if (v.kind !== undefined) u.kind = v.kind;
   /* 移动方式（旧称军种）：只对「可选」兵种收表单值（后勤/运输/侦察/特殊/指挥——编制上真有陆运水运空运之分）；
      其余兵种的移动方式由本体决定，一律**删键**回落兵种默认（unitArm 以 u.arm 优先）——
      否则换成步兵后留着个够不着又与兵种矛盾的水行，同 noFire 清 range 之规。 */
   const kindArm = ((tget(ALL_KINDS, u.kind) || {}).arm || "land") as Arm;
-  if (armOptional(u.kind)) u.arm = (v.arm === "land" || v.arm === "water" || v.arm === "air") ? v.arm : kindArm;
-  else delete u.arm;
+  if (kinded || v.arm !== undefined) {
+    if (armOptional(u.kind)) u.arm = (v.arm === "land" || v.arm === "water" || v.arm === "air") ? v.arm : kindArm;
+    else delete u.arm;
+  }
   /* 兵力＝「人」数值单值：输入 × 单位倍率（人/千/万）后取整（人数无小数），满一人才存否则删键 */
-  const unit = Math.max(1, formNum(v.strengthUnit || "1") || 1), men = (s: string): number => { const x = Math.round(formNum(s) * unit); return x >= 1 && isFinite(x) ? x : 0; }, sv = men(v.strength);
-  if (sv) u.strength = sv; else delete u.strength;   // 不足一人取整成 0：当没填
+  const unit = Math.max(1, formNum(v.strengthUnit || "1") || 1), men = (s: string): number => { const x = Math.round(formNum(s) * unit); return x >= 1 && isFinite(x) ? x : 0; };   // 不足一人取整成 0：当没填
+  if (v.strength !== undefined) { const sv = men(v.strength); if (sv) u.strength = sv; else delete u.strength; }
   /* 记号三栏（缺席＝不动）：满编同兵力的单位与取整、空删；方块与认不得的形状删键；颜色空＝跟派系 */
   if (v.full !== undefined) {
     const fv = men(v.full);
@@ -929,15 +1094,14 @@ export function applyUnitForm(u: Unit, v: UnitFormValues): void {
   }
   if (v.shape !== undefined) { if (v.shape === "ci" || v.shape === "tri") u.shape = v.shape; else delete u.shape; }
   if (v.color !== undefined) { if (HEX6.test(v.color)) u.color = v.color; else delete u.color; }
-  const spv = formNum(v.speed);
-  if (spv > 0) u.speed = spv; else delete u.speed;
+  putPos(u, "speed", v.speed);
   /* 士气 0–100：0＝崩溃是有意义的值，故判据是 isFinite 而非 >0；空/非法＝删键（未记录） */
   if (v.morale !== undefined) {
     const mv = parseFloat(v.morale);
     if (isFinite(mv)) u.morale = Math.min(100, Math.max(0, Math.round(mv))); else delete u.morale;
   }
-  /* 火力：无投射能力的兵种连表单行都不出，故提交即清键——否则换成步兵后留着个够不着又不生效的半径 */
-  if ((tget(ALL_KINDS, u.kind) || {}).noFire) { delete u.range; delete u.ranges; delete u.fire; delete u.arcDeg; }
+  /* 火力：无投射能力的兵种连表单行都不出，换成它就清键——否则换成步兵后留着个够不着又不生效的半径 */
+  if (kinded && (tget(ALL_KINDS, u.kind) || {}).noFire) { delete u.range; delete u.ranges; delete u.fire; delete u.arcDeg; }
   else if (v.range !== undefined) {
     const rk = formNum(v.range);
     if (rk > 0) u.range = rk; else delete u.range;
@@ -951,9 +1115,8 @@ export function applyUnitForm(u: Unit, v: UnitFormValues): void {
   putPos(u, "radar", v.radar); putNonNeg(u, "radarM", v.radarM); putNonNeg(u, "radarTgtM", v.radarTgtM);
   putNonNeg(u, "altM", v.altM);   // 飞行高度基线（海拔 0 合法）
   /* 阵形足印：>0 才存否则删键——无正面＝无足印＝只画记号 */
-  if (v.frontKm !== undefined) { const fk = formNum(v.frontKm); if (fk > 0) u.frontKm = fk; else delete u.frontKm; }
-  if (v.depthKm !== undefined) { const dk = formNum(v.depthKm); if (dk > 0) u.depthKm = dk; else delete u.depthKm; }
-  u.note = v.note;
+  putPos(u, "frontKm", v.frontKm); putPos(u, "depthKm", v.depthKm);
+  if (v.note !== undefined) u.note = v.note;
 }
 
 /** 改兵种（立即生效那一步；同步移动方式，对齐旧 uf_kind——不可选的兵种删键回落默认，同 applyUnitForm） */

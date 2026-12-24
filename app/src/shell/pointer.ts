@@ -25,13 +25,13 @@ import { worldSig, yearSig, selSig, hoverSig, layersSig, selNode, selEdge, selUn
   inspEditSig, settingsSig, closeSettings, loadStageSig, helpOpenSig, calOverlaySig, geoImportSig, prefsOpenSig, importOpenSig, demImportSig, closeDemImport, saveConflictSig, togglePlay, stopPlay,
   opDrawSig, opSelSig, selectOp, clearOpSel, cancelOpDraw, routePtsSig,
   addTypeSig, paintFactionSig, paintLayerSig, paintTerrainSig, terrainAxisSig, terrainAxisOf, climPaintSig, decorKindSig, decorSizeSig,
-  brushSizeSig, brushEraseSig, decorEraseSig, decorEraseRadiusPx, eraNewSig, heightStepMSig, upliftPeakMSig, upliftModeSig, basinFloorMSig,
+  brushSizeSig, brushEraseSig, decorEraseSig, decorEraseRadiusPx, eraNewSig, heightStepMSig, heightWiping, strokeHeightSig, upliftPeakMSig, upliftModeSig, basinFloorMSig,
   mutateWorld, mutateWorldLive, pushHistoryOnce, beginStroke, endStroke, cancelStep, undoWorld, redoWorld,
   deleteNodeAt, deleteUnitAt, deleteEdgeIdx, deleteDecorAt, deleteSelOp, rangeSig,
   type EditSub, type Sel }
   from "../app/state.ts";
-import { addNode, addEdge, addFreeEdge, addLabel, addOp, addDecor, addAsset, applyEra, opsOf, removeNode,
-  removeDecor, removeUnit, setUnitWaypoint, setUnitRing, setUnitFacing, setNodeRangeKm, setNodeVision, moveNode, moveDecor, dataLon, paintTerrainPath, paintHeightPath, paintUpliftPath, paintClimatePath }
+import { addNode, addEdge, addEvent, addFreeEdge, addLabel, addOp, addDecor, addAsset, applyEra, eraSpan, hideDecor, opsOf, removeNode,
+  removeDecor, removeUnit, setUnitWaypoint, setUnitRing, setUnitFacing, setNodeRangeKm, setNodeVision, moveNode, moveDecor, dataLon, paintTerrainPath, paintHeightPath, wipeHeightPath, paintUpliftPath, paintClimatePath, type HeightStroke, type TerrainStroke }
   from "../app/editops.ts";
 import { poolGet } from "../app/stamps.ts";
 import { paintDims, maskFromLayer, brushMask, runsFromMask, ensurePaintLayer, type PaintMask } from "../app/paint.ts";
@@ -155,7 +155,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
 
   let drag: PanDrag | null = null, moveDrag: MoveDrag | null = null,
     paintStroke: PaintStroke | null = null, opStroke: OpStroke | null = null,
-    terrainStroke: { lastX: number; lastY: number; wiped: { n: number } } | null = null, decorStroke: DecorStroke | null = null,
+    terrainStroke: { lastX: number; lastY: number; wiped: TerrainStroke; sum: HeightStroke } | null = null, decorStroke: DecorStroke | null = null,
     boxSel: BoxSel | null = null, rangeDrag: RangeDrag | null = null, facingDrag: FacingDrag | null = null,
     mxy: [number, number] | null = null;
   let spaceHeld = false, linkDrag: { fromId: string; x: number; y: number; moved: boolean } | null = null,
@@ -304,8 +304,8 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
   /** 收地形笔：补欠的重建、回收空笔；地貌笔清掉了手雕高程就报数（否则整片雕痕无声消失） */
   const endTerrainStroke = (): void => {
     const n = terrainStroke ? terrainStroke.wiped.n : 0;
-    terrainStroke = null; flushRebuild(); endStroke();
-    if (n) showToast(`本笔复位了 ${n} 处手雕高程（地貌笔会清掉笔下的高程涂改）`, { undo: true });
+    terrainStroke = null; strokeHeightSig.value = null; flushRebuild(); endStroke();
+    if (n) showToast(`本笔复位了 ${n} 处手雕高程（${eraSpan(eraNewSig.peek()) ? "只在新画的时段里，时段之外原样" : "地貌笔会清掉笔下的高程涂改"}）`, { undo: true });
   };
   const terrainPath = (pts: readonly [number, number][]): void => {
     const grid = ctx.grid;
@@ -313,7 +313,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     let changed = false;
     // 返回 changed 给 mutateWorldLive：空笔（涂同地形/无变化）不广播、不 editVer++（不留空撤销、不空触发自动保存）
     const axis = terrainAxisOf(terrainAxisSig.peek(), isTacSig.peek());   // 四页：lf 地貌 / eco 生态(改地面) / height 高程 / clim 气候分区
-    // 高程笔米制分档（2026-08-10）：每笔 dh＝所选米数/elevUnitM（原硬编码 ±0.02＝40m@2000 无档位）
+    // 高程笔米制分档（2026-08-10）：每次经过的 dh＝所选米数/elevUnitM（原硬编码 ±0.02＝40m@2000 无档位）
     const dhAbs = heightStepM(ctx.meta, heightStepMSig.peek()) / elevUnitM(ctx.meta);
     const R = brushRadiusCells(ctx.meta, "terrain", brushSizeSig.value);   // 同 paintPath：档位在 core/brush 折成格半径
     const path = pts.map(([x, y]) => {
@@ -326,15 +326,17 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
       return;
     }
     /* v2 战略图的造山 / 造盆地只改草稿（地形等点「应用」）：不重建——重建在自动档下会白发一张侵蚀单 */
-    const draft = axis === "height" && upliftOn(ctx.meta) && upliftModeSig.peek() !== "sculpt";
+    const draft = axis === "height" && upliftOn(ctx.meta) && upliftModeSig.peek() !== "sculpt", wipe = heightWiping();
     mutateWorldLive(w => {
       changed = draft
         ? paintUpliftPath(w, grid, yearSig.peek(), path, upliftModeSig.peek() === "floor" ? { floorM: basinFloorMSig.peek() } : { peakM: upliftPeakMSig.peek() }, R + 1, brushEraseSig.peek(), eraNewSig.peek())
+        : wipe ? wipeHeightPath(w, grid, yearSig.peek(), path, R + 1, eraNewSig.peek(), terrainStroke?.wiped)
         : axis === "height"
-        ? paintHeightPath(w, grid, path, brushEraseSig.peek() ? -dhAbs : dhAbs, R + 1, eraNewSig.peek())
+        ? paintHeightPath(w, grid, path, brushEraseSig.peek() ? -dhAbs : dhAbs, R + 1, eraNewSig.peek(), terrainStroke?.sum)
         : paintTerrainPath(w, grid, yearSig.peek(), path, paintTerrainSig.value, R + 1, brushEraseSig.value, eraNewSig.peek(), axis, terrainStroke?.wiped);
       return changed;
     });
+    if (axis === "height" && !draft && !wipe && terrainStroke) strokeHeightSig.value = Math.round(terrainStroke.sum.max * elevUnitM(ctx.meta)) * (brushEraseSig.peek() ? -1 : 1);
     if (changed && !draft) rebuildSoon();   // overrides 变了→重建网格与高程场（undo 靠 terrKey 重建）；整条路径只重建一次、连笔按耗时节流
     if (axis !== "eco") return;
     /* 生态轴：改地面之外随笔落/擦真实印章（橡皮＝抹地面同时擦附近印章）。
@@ -344,7 +346,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     for (const [x, y] of pts) {
       if (!ecoSweepLast || Math.hypot(x - ecoSweepLast.x, y - ecoSweepLast.y) >= swR) {
         ecoSweepLast = { x, y };
-        if (erase) decorEraseSweep(x, y); else ecoForeignSweep(x, y);
+        if (erase) decorEraseSweep(x, y, eraSpan(eraNewSig.peek())); else ecoForeignSweep(x, y);
       }
       if (!erase) ecoStamp(x, y);   // 播撒自带间距节流（见 ecoStamp）
     }
@@ -361,10 +363,13 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     if (!w0 || !w0.decor || !w0.decor.length || !grid) return;
     const eco = parseComposite(paintTerrainSig.peek())[1];
     const keep = new Set(ECO[eco].scatter.map(s => s.k));
-    const ll = unproject(cam(), x, y);
+    const ll = unproject(cam(), x, y), span = eraSpan(eraNewSig.peek());
     const ids = ecoForeignIdsInDisc(cam(), ctx.meta, w0, yearSig.peek(), ll[0], ll[1],
-      (brushRadiusCells(ctx.meta, "terrain", brushSizeSig.peek()) + 1.5) * grid.step, keep);   // 盘半径 R 格 + 外扩半格 + 一格毛边＝旧「size+0.5」逐位
-    if (ids.length) mutateWorldLive(w => { for (const id of ids) removeDecor(w, id); });
+      (brushRadiusCells(ctx.meta, "terrain", brushSizeSig.peek()) + 1.5) * grid.step, keep, span);   // 盘半径 R 格 + 外扩半格 + 一格毛边＝旧「size+0.5」逐位
+    dropDecor(ids, span);
+  };
+  const dropDecor = (ids: readonly string[], span: readonly [number, number] | null): void => {
+    if (ids.length) mutateWorldLive(w => { if (span) hideDecor(w, new Set(ids), span); else for (const id of ids) removeDecor(w, id); });
   };
   const decorPlace = (x: number, y: number): void => {
     if (!onMap(x, y)) return;   // 笔迹拖出图廓：跳过（钳到图廓上会沿边堆一排）
@@ -375,11 +380,11 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
       applyEra(addDecor(w, ll[0], ll[1], kind, decorSizeSig.value), eraNewSig.peek());
     });
   };
-  const decorEraseSweep = (x: number, y: number): void => {
+  /** span＝生态橡皮勾着 ⏳：只在时段里撤下 */
+  const decorEraseSweep = (x: number, y: number, span: readonly [number, number] | null = null): void => {
     const w0 = worldSig.peek();
     if (!w0 || !decorPickable()) return;   // 布景层隐藏＝不许盲擦看不见的章
-    const ids = decorIdsInRadius(cam(), ctx.meta, w0, yearSig.peek(), x, y, decorEraseRadiusPx());
-    if (ids.length) mutateWorldLive(w => { for (const id of ids) removeDecor(w, id); });
+    dropDecor(decorIdsInRadius(cam(), ctx.meta, w0, yearSig.peek(), x, y, decorEraseRadiusPx(), span), span);
   };
   /* 生态笔播撒：随笔在笔刷半径内随机落下当前生态的真实布景印章（与手绘印章完全同质——可单独拾取/选中/
      调整/删除，走同一 decor[] 层）。按间距节流（每约一笔刷宽落一簇）；尺寸由 ECO 散布规格 s 换算到
@@ -517,6 +522,9 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
   };
   canvas.addEventListener("pointerdown", e => {
     tip.style.display = "none";   // 拖动/绘制期间不出速览
+    /* 检查器里正敲着的格先提交：浏览器要到这个事件之后才移走焦点，那时选中已换、表单已撤，或正插在笔画中途 */
+    const typing = document.activeElement as HTMLElement | null;
+    if (typing && /^(INPUT|TEXTAREA|SELECT)$/.test(typing.tagName)) typing.blur();
     const world = worldSig.value;
     // 中键=拖动地图（任何模式，v0.14）
     if (e.button === 1) {
@@ -589,7 +597,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     }
     if (world && modeSig.value === "edit" && editSubSig.value === "terrain") {
       beginStroke();                              // 一笔=一步撤销（undo 按 terrKey 重建网格；收笔回收空笔）
-      terrainStroke = { lastX: e.offsetX, lastY: e.offsetY, wiped: { n: 0 } };
+      terrainStroke = { lastX: e.offsetX, lastY: e.offsetY, wiped: { n: 0 }, sum: { at: new Map(), max: 0 } };
       ecoSprayLast = ecoSweepLast = null;         // 新笔重置播撒/扫除节流，首落即撒即扫
       canvas.setPointerCapture(e.pointerId);
       terrainPath([[e.offsetX, e.offsetY]]);
@@ -914,7 +922,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     const wrote = !!(paintStroke || terrainStroke || decorStroke || (moveDrag || rangeDrag || facingDrag)?.pushed);
     if (linkDrag) linkFromSig.value = null;
     clearTimeout(rebuildTimer); rebuildTimer = undefined;   // 欠着的重建不补：世界退回去时按 terrKey 重建
-    paintStroke = null; terrainStroke = null; decorStroke = null;   // 先于 abortDrags 清掉：它收笔会把画了一半的留下
+    paintStroke = null; terrainStroke = null; decorStroke = null; strokeHeightSig.value = null;   // 先于 abortDrags 清掉：它收笔会把画了一半的留下
     abortDrags();
     if (wrote) cancelStep();
   };
@@ -950,8 +958,11 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
         if (hit) selSig.value = { kind: "node", id: hit.id };
         else {
           let nid: string | null = null;
-          const tp = addTypeSig.peek();   // 类型 chips 预选（柱B）；默认名带类型便于检查器分辨
-          mutateWorld(w => { nid = applyEra(addNode(w, "新" + ((tget(NODE_STYLE, tp) || NODE_STYLE.city).名 || "地点"), ll[0], ll[1], tp), eraNewSig.peek()).id; });
+          const tp = addTypeSig.peek();   // 类型 chips 预选（柱B）；默认名带类型便于检查器分辨。事件点按年份定位，不带 ⏳ 时段
+          mutateWorld(w => {
+            nid = (tp === "event" ? addEvent(w, "新事件", ll[0], ll[1], yearSig.peek())
+              : applyEra(addNode(w, "新" + ((tget(NODE_STYLE, tp) || NODE_STYLE.city).名 || "地点"), ll[0], ll[1], tp), eraNewSig.peek())).id;
+          });
           if (nid) selSig.value = { kind: "node", id: nid };   // 落默认名并选中→检查器改名（去 prompt）
         }
       } else if (mode === "edit" && editSubSig.value === "label") {

@@ -93,6 +93,14 @@ function eachRunCover(d: readonly number[], iMax: number, jMax: number, run: (j:
   }
 }
 
+/** 一层涂域有多少格（重叠的只算一次） */
+export function paintCount(src: PaintSrc, bbox: BBox | undefined): number {
+  const bb = bbox || DEFAULT_BBOX, L = Array.isArray(src) ? { cells: src, runs: undefined as PaintRuns | undefined } : src, dims = runsDims(L?.runs, bb);
+  let n = (L?.cells || []).length;
+  if (dims) eachRunCover(L!.runs!.d, dims.iMax, dims.jMax, (_, i0, iEnd) => { n += iEnd - i0; });
+  return n;
+}
+
 /** 涂域数据 → 当前 pd 网格的 "i,j" 格键集合（与旧版 layerSet 同构;首参自 2026-08-13 起双认层对象） */
 export function paintCellSet(src: PaintSrc, bb: BBox | undefined, pd = PD): Set<string> {
   const b = bb || DEFAULT_BBOX;

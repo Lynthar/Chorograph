@@ -109,37 +109,44 @@ function mesoCells(cls: Uint8Array, cols: number, rows: number): string[][] {
   return base;
 }
 
+/** 快照对得上这张图的网格才算数 */
+const snapOf = (m: Meta, g: Pick<FieldGeom, "cols" | "rows">, snap: SnapField | null | undefined): SnapField | undefined =>
+  m.terrain === "snapshot" && snap && snap.cols === g.cols && snap.rows === g.rows ? snap : undefined;
+
+/** 底稿各格的复合串（没叠涂改；meso / snap 的含义同 buildGridCells）。多处共用同一份，只读 */
+export function baseCells(meta: Meta | undefined, geom: Pick<FieldGeom, "bb" | "step" | "cols" | "rows">, meso?: Gen2MesoField, snap?: SnapField | null): string[][] {
+  const m = meta || {};
+  const { bb, step, cols, rows } = geom;
+  if (m.terrain === "snapshot") {
+    const sn = snapOf(m, geom, snap);
+    return sn ? sn.cells : Array.from({ length: rows }, () => new Array<string>(cols).fill("plain"));
+  }
+  if (meso && isGen2(m)) return mesoCells(meso.cls, cols, rows);
+  const mk = `${bb.lonMin},${bb.latMin},${bb.lonMax},${bb.latMax}|${step}|${cols}x${rows}|${m.terrain || ""}|${(m.genSeed as number) ?? ""}|${m.genStyle || ""}|${m.genVer ?? ""}|${m.genLand ?? ""}|${m.genMtn ?? ""}|${m.genIsl ?? ""}|${m.worldModel || ""}|${m.planetRadiusKm ?? ""}|${m.kmPerDeg ?? ""}`;
+  if (seedMemo && seedMemo.key === mk) return seedMemo.base;
+  let base: string[][];
+  if (isGen2(m)) base = gen2Fine(m, { bb, step, cols, rows }).cells;   // v2：流域是全局量，整场算完再逐格取
+  else {
+    base = [];
+    for (let r = 0; r < rows; r++) {
+      const row: string[] = [];
+      for (let c = 0; c < cols; c++) row.push(seedTerrain(m, bb.lonMin + (c + 0.5) * step, bb.latMin + (r + 0.5) * step));
+      base.push(row);
+    }
+  }
+  seedMemo = { key: mk, base };
+  return base;
+}
+
 /**
  * @param meso v2 图同一几何上的中尺度场：给了就以它重判的地类为底稿、并挂在返回的 Grid 上（非 v2 图忽略）
  * @param snap 母图快照在同一几何上的展开：meta.terrain === "snapshot" 的图以它为底稿并挂在返回的 Grid 上；这种图不给它＝整幅平原
  */
 export function buildGridCells(meta: Meta | undefined, overrides: TerrainOverride[] | undefined, yearNow: number, meso?: Gen2MesoField, snap?: SnapField | null): Grid {
   const m = meta || {};
-  const { bb, step, cols, rows } = gridGeom(m);
-  const mk = `${bb.lonMin},${bb.latMin},${bb.lonMax},${bb.latMax}|${step}|${cols}x${rows}|${m.terrain || ""}|${(m.genSeed as number) ?? ""}|${m.genStyle || ""}|${m.genVer ?? ""}|${m.genLand ?? ""}|${m.genMtn ?? ""}|${m.genIsl ?? ""}|${m.worldModel || ""}|${m.planetRadiusKm ?? ""}|${m.kmPerDeg ?? ""}`;
-  const ms = meso && isGen2(m) ? meso : undefined;
-  const sn = m.terrain === "snapshot" && snap && snap.cols === cols && snap.rows === rows ? snap : undefined;
-  let cells: string[][];
-  if (m.terrain === "snapshot") {
-    cells = sn ? sn.cells.map(row => row.slice()) : Array.from({ length: rows }, () => new Array<string>(cols).fill("plain"));
-  } else if (ms) {
-    cells = mesoCells(ms.cls, cols, rows).map(row => row.slice());
-  } else if (seedMemo && seedMemo.key === mk) {
-    cells = seedMemo.base.map(row => row.slice());
-  } else if (isGen2(m)) {
-    const base = gen2Fine(m, { bb, step, cols, rows }).cells;   // v2：流域是全局量，整场算完再逐格取
-    seedMemo = { key: mk, base };
-    cells = base.map(row => row.slice());
-  } else {
-    const base: string[][] = [];
-    for (let r = 0; r < rows; r++) {
-      const row: string[] = [];
-      for (let c = 0; c < cols; c++) row.push(seedTerrain(m, bb.lonMin + (c + 0.5) * step, bb.latMin + (r + 0.5) * step));
-      base.push(row);
-    }
-    seedMemo = { key: mk, base };
-    cells = base.map(row => row.slice());
-  }
+  const geom = gridGeom(m), { bb, step, cols, rows } = geom;
+  const ms = meso && isGen2(m) ? meso : undefined, sn = snapOf(m, geom, snap);
+  const cells = baseCells(m, geom, meso, snap).map(row => row.slice());
   (overrides || []).forEach(o => {
     if (!activeAt(o, yearNow)) return;          // 地形涂改可带时段（山川随时间变化）
     const ot = canonComposite(o.t);             // 归一为 canonical 复合串（旧 id→复合，与 seed 一致；新组合原样）

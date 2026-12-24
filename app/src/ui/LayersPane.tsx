@@ -61,7 +61,7 @@ export function LayersPane() {
                 // 战术图 graticule 画的是公里网（overlay.drawKmGrid 分流）,显示名随之——图层 id/存档键不动
                 const nm = id === "graticule" ? kmGrid : (RENAME[id] || d.名);
                 return (
-                  <button key={id} class={"row tr" + (on ? "" : " off")} onClick={() => toggleLayer(id, !on)}>
+                  <button key={id} class={"row tr" + (on ? "" : " off")} aria-pressed={on} onClick={() => toggleLayer(id, !on)}>
                     <span class="sw" style={{ background: SW[id] || "#888" }} />
                     <span class="nm">{nm}</span>
                     {d.tacOnly && <span class="tag-tac">战术</span>}

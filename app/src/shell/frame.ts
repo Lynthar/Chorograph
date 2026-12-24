@@ -18,7 +18,7 @@ import { brushRadiusCells } from "../core/brush.ts";
 import { OP_W0, opPts, dataLon } from "../app/editops.ts";
 import { worldSig, yearSig, selSig, hoverSig, layersSig, selNode, selEdge, selUnit,
   modeSig, editSubSig, linkTypeSig, linkFromSig, opDrawSig, opSelSig,
-  paintFactionSig, paintLayerSig, brushSizeSig, brushEraseSig, brushSmoothSig, decorEraseSig, decorEraseRadiusPx, terrainAxisSig, terrainAxisOf, isTacSig, upliftModeSig,
+  paintFactionSig, paintLayerSig, brushSizeSig, brushEraseSig, brushSmoothSig, decorEraseSig, decorEraseRadiusPx, terrainAxisSig, terrainAxisOf, isTacSig, upliftModeSig, heightWipeSig, heightWiping,
   playingSig, playClockSig, routePtsSig, routeResSig, unitLegsSig, visMaskSig, detectSig, ruleFieldSig, landedRuleField, spotTableSig, editVerSig, gridVerSig, saveConflictSig, erodePhaseSig, erodeProgSig, erodeDownSig, tilesDownSig, readOnlySig, uiPrefsSig, terrainStyleSig }
   from "../app/state.ts";
 import { $ } from "./dom.ts";
@@ -95,7 +95,7 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
       }
       if (m === "edit" && editSubSig.value === "terrain" && ptr.mxy && ctx.grid) {   // 地形笔刷环（按 grid.step 定径；气候页按分区格）
         drawBrushRing(octx, cam(), ptr.mxy[0], ptr.mxy[1], climAxis ? (brushRadiusCells(ctx.meta, "clim", brushSizeSig.value) + 0.5) * zoneStep(ctx.meta)
-          : (brushRadiusCells(ctx.meta, "terrain", brushSizeSig.value) + 0.5) * ctx.grid.step, brushEraseSig.value, ctx.DPR);
+          : (brushRadiusCells(ctx.meta, "terrain", brushSizeSig.value) + 0.5) * ctx.grid.step, brushEraseSig.value || heightWiping(), ctx.DPR);
       }
       const od = opDrawSig.value;
       if (m === "edit" && od && ptr.opStroke && ptr.opStroke.pts.length) {   // 画线预览：已采点 + 橡皮筋到光标
@@ -170,7 +170,7 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
       selSig.value, hoverSig.value, modeSig.value, editSubSig.value, opSelSig.value,
       opDrawSig.value, linkTypeSig.value, linkFromSig.value,
       paintFactionSig.value, paintLayerSig.value, terrainAxisSig.value, upliftModeSig.value,
-      brushSizeSig.value, brushEraseSig.value, brushSmoothSig.value, decorEraseSig.value,
+      brushSizeSig.value, brushEraseSig.value, heightWipeSig.value, brushSmoothSig.value, decorEraseSig.value,
       routePtsSig.value, routeResSig.value, unitLegsSig.value, visMaskSig.value, detectSig.value, ruleFieldSig.value, spotTableSig.value,
       // 外壳可变态（非 signal，只能逐帧比）；elevField/ruleField=侵蚀细化异步换入（引用比较有效；推演底图画规则场）
       ctx.grid, ctx.wsurf, ctx.elevField, ctx.ruleField, ctx.tileLayer, ctx.R, ctx.DPR, ctx.canvas.width, ctx.canvas.height, cw, ch,
@@ -204,7 +204,7 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
     if (times.length > 30) times.shift();
     const avg = times.reduce((a, b) => a + b, 0) / times.length;
     fps = avg < 0.01 ? "<0.01" : avg.toFixed(2);
-    const src = !ctx.lib ? "无图库(只读)" : ctx.source === "folder" ? `📁 ${ctx.folderDir!.name}` : "💾 浏览器图库";
+    const src = !ctx.lib ? "无图库（只读）" : ctx.source === "folder" ? `📁 ${ctx.folderDir!.name}` : "💾 浏览器图库";
     /* 顶栏保存态 savest（底栏退役：原 ftData 短化——保存态为主文案，来源/图名进 title；
        启动提示 ☂（文件夹重授权/旧档迁移）仍随文案可见）；仅变化时写 DOM。
        可见文案不再写图名（面包屑相邻已有、画布图幅标题第三遍——2026-07-16 审阅③双写），只报来源；图名细节留 title */

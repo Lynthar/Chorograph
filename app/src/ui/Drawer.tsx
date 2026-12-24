@@ -27,18 +27,18 @@ function Legend() {
       <div class="lgrow"><span class="lgs">★</span>都城　<span class="lgs">◉</span>主要城市</div>
       <div class="lgrow"><span class="lgs">●</span>城市　<span class="lgs">○</span>城镇</div>
       <div class="lgrow"><span class="lgs">·</span>乡村　<span class="lgs">▲</span>要塞</div>
-      <div class="lgrow"><span class="lgs">⚓</span>港口(标签前缀)　<span class="lgs">═</span>渡口</div>
+      <div class="lgrow"><span class="lgs">⚓</span>港口（标签前缀）　<span class="lgs">═</span>渡口</div>
       <div class="lgrow"><span class="lgs">▽</span>事件点　<span class="lgs">◆</span>资源点</div>
       <div class="lgrow"><span class="lgs">✦</span>特殊地点</div>
-      <div class="lgrow"><span class="lgs" style={{ borderTop: "4px double #7a5a30", height: 0 }} />道路(双线)
+      <div class="lgrow"><span class="lgs" style={{ borderTop: "4px double #7a5a30", height: 0 }} />道路（双线）
         <span class="lgs" style={{ borderTop: "3px solid #3f7fc4", height: 0 }} />河流</div>
-      <div class="lgrow"><span class="lgs" style={{ borderTop: "3px dotted #a03aa0", height: 0 }} />商路(紫点线)</div>
-      <div class="lgrow"><span class="lgs" style={{ color: "#b0202a" }}>➤</span>攻势线　<span class="lgs" style={{ color: "#b0202a" }}>⊥</span>防线(齿=正面)　<span class="lgs" style={{ color: "#b0202a" }}>┄</span>轨迹　<span class="lgs" style={{ color: "#b0202a" }}>-·›</span>补给线</div>
-      <div class="sub">战略图的作战线在事件当年或选中该事件点时显示（事件点未发生=淡显）；战术图的防线、轨迹与补给线按自己的时段显示。</div>
+      <div class="lgrow"><span class="lgs" style={{ borderTop: "3px dotted #a03aa0", height: 0 }} />商路（紫点线）</div>
+      <div class="lgrow"><span class="lgs" style={{ color: "#b0202a" }}>➤</span>攻势线　<span class="lgs" style={{ color: "#b0202a" }}>⊥</span>防线（齿＝正面）　<span class="lgs" style={{ color: "#b0202a" }}>┄</span>轨迹　<span class="lgs" style={{ color: "#b0202a" }}>-·›</span>补给线</div>
+      <div class="sub">战略图的作战线在事件当年或选中该事件点时显示（事件点未发生＝淡显）；战术图的防线、轨迹与补给线按自己的时段显示。</div>
       <div class="lgrow"><span class="lgs">■●▲</span>部队记号（形状的含义在设置里约定）</div>
       <div class="sub">颜色填到几成＝当前兵力 ÷ 满编，越淡＝士气越低（现代图的防区底色一起变淡）；角上小图标＝行进 / 防御 / 交战 / 溃退 / 起火；箭头＝朝向。</div>
-      <div class="lgrow"><span class="lgs" style={{ color: "#5c4022" }}>◌</span>等高线(示意高程)　<span class="lgs" style={{ color: "#667" }}>◯</span>地点范围(虚线圈)</div>
-      <div class="sub" style={{ marginTop: "4px" }}>派系范围三档：<b>涂绘疆域</b>(绘→涂域笔刷、最优先)＞据点凸包(实线)＞影响范围(虚线、显式指定)。记号描边色=当年归属；灰=中立。远景只显都城/州府，标签自动避让；放大自动高清重绘地形。生态点缀随地形自动配套。</div>
+      <div class="lgrow"><span class="lgs" style={{ color: "#5c4022" }}>◌</span>等高线（示意高程）　<span class="lgs" style={{ color: "#667" }}>◯</span>地点范围（虚线圈）</div>
+      <div class="sub" style={{ marginTop: "4px" }}>派系范围三档：<b>涂绘疆域</b>（绘 → 域 用笔刷涂，最优先）＞据点凸包（实线）＞影响范围（虚线，显式指定）。记号描边色＝当年归属；灰＝中立。远景只显都城/州府，标签自动避让；放大自动高清重绘地形。生态点缀随地形自动配套。</div>
     </details>
   );
 }

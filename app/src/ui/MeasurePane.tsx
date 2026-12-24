@@ -79,7 +79,7 @@ function Route({ meta }: { meta: Meta }) {
             <div class="mtable">
               <div class="mr hd"><span class="l">各速度档耗时</span><span class="v" title={stale ? "年份或图变了，这里还是之前的结果" : undefined}>{stale ? "重算中…" : "A* · 当年道路"}</span></div>
               {(SPEEDS[res.arm] || SPEEDS.land).map(s => (
-                <div key={s.名} class="mr"><span class="l">{s.名} {s.v} km/日</span><span class="v">{Math.ceil(d / s.v)} 日</span></div>
+                <div key={s.名} class="mr"><span class="l">{s.名.replace("(", "（").replace(")", "）")} {s.v} km/日</span><span class="v">{Math.ceil(d / s.v)} 日</span></div>
               ))}
             </div>
             {terr.length > 0 && (

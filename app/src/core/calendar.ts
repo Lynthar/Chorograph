@@ -315,7 +315,7 @@ export function eraPh(cal: CalendarSpec, tac: boolean): string {
   return tac ? "年-月-日" : (cal.kind === "earth" ? "公元年[-月]" : `${cal.era}[-月]`);
 }
 /** 时段「止」那一格的占位符：时段是 [起, 止)，写明不含 */
-export const untilPh = (cal: CalendarSpec, tac: boolean): string => `止·不含(${eraPh(cal, tac)})`;
+export const untilPh = (cal: CalendarSpec, tac: boolean): string => `止·不含（${eraPh(cal, tac)}）`;
 /** 时段输入控件类型：一律 text。⚠ custom 战略原为 number（旧语义），战略图加月粒度后
     number 打不进「3107-3」——数据解析仍由 parseYearForm 兜住纯数字与小数年。 */
 export function eraTy(_cal: CalendarSpec, _tac: boolean): "text" | "number" {

@@ -63,7 +63,7 @@ function GeoImportCard({ req }: { req: GeoImportReq }) {
       <div class="mo-head">
         <span class="t" id="gjTitle">导入 GeoJSON</span>
         <span class="s">{req.srcName}</span>
-        <span class="x" role="button" tabIndex={0} title="关闭" onClick={close}>✕</span>
+        <button class="x tr" aria-label="关闭" onClick={close}>✕</button>
       </div>
       <div class="mo-body">
         <div class="setrow">
@@ -78,9 +78,9 @@ function GeoImportCard({ req }: { req: GeoImportReq }) {
         <div class="setrow">
           <label id="gj_target_lab">导入到</label>
           <div class="seg" role="group" aria-labelledby="gj_target_lab">
-            <button type="button" class={"tbtn" + (target === "new" ? " on" : "")} onClick={() => setTarget("new")}>🆕 新建一张图</button>
+            <button type="button" class={"tbtn" + (target === "new" ? " on" : "")} aria-pressed={target === "new"} onClick={() => setTarget("new")}>🆕 新建一张图</button>
             {req.canMerge && (
-              <button type="button" class={"tbtn" + (target === "merge" ? " on" : "")} onClick={() => setTarget("merge")}>
+              <button type="button" class={"tbtn" + (target === "merge" ? " on" : "")} aria-pressed={target === "merge"} onClick={() => setTarget("merge")}>
                 ↳ 并入《{req.curName}》
               </button>
             )}
@@ -139,9 +139,9 @@ function GeoImportCard({ req }: { req: GeoImportReq }) {
         <div class="setrow">
           <label id="gj_poly_lab">面</label>
           <div class="seg" role="group" aria-labelledby="gj_poly_lab">
-            <button type="button" class={"tbtn" + (map.polyAs === "paint" ? " on" : "")} onClick={() => set({ polyAs: "paint" })}>涂域</button>
-            <button type="button" class={"tbtn" + (map.polyAs === "outline" ? " on" : "")} onClick={() => set({ polyAs: "outline" })}>边界折线</button>
-            <button type="button" class={"tbtn" + (map.polyAs === "both" ? " on" : "")} onClick={() => set({ polyAs: "both" })}>两者都要</button>
+            <button type="button" class={"tbtn" + (map.polyAs === "paint" ? " on" : "")} aria-pressed={map.polyAs === "paint"} onClick={() => set({ polyAs: "paint" })}>涂域</button>
+            <button type="button" class={"tbtn" + (map.polyAs === "outline" ? " on" : "")} aria-pressed={map.polyAs === "outline"} onClick={() => set({ polyAs: "outline" })}>边界折线</button>
+            <button type="button" class={"tbtn" + (map.polyAs === "both" ? " on" : "")} aria-pressed={map.polyAs === "both"} onClick={() => set({ polyAs: "both" })}>两者都要</button>
           </div>
           <span class="sub">{c.poly ? `${c.poly} 个面要素` : "本文件没有面要素"}</span>
         </div>

@@ -43,7 +43,7 @@ export function mountUI(): void {
   const om = document.getElementById("opMount");
   if (om) render(<Guard name="作战线框"><OpBox /></Guard>, om);
   const tm = document.getElementById("toastMount");
-  if (tm) render(<Toast />, tm);
+  if (tm) render(<Guard name="回执"><Toast /></Guard>, tm);
   const hm = document.getElementById("homeMount");
   if (hm) render(<Guard name="图库"><HomePanel /></Guard>, hm);
   const ovl = document.getElementById("ovlMount");
