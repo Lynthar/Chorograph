@@ -14,7 +14,7 @@ import { frameLonRef, kmPerDeg, lonCos, lonRefOf } from "./geo.ts";
 import { segIntersectsRect } from "./geometry.ts";
 import { climateAt } from "./climzone.ts";
 import { autoGridN, buildGridCells, gridGeom, stampRect, type Grid } from "./grid.ts";
-import { terrainProps } from "./constants.ts";
+import { ERODE_STAMP, terrainProps } from "./constants.ts";
 import { buildSurface, elevUnitM, waterMask, type ElevField } from "./elev.ts";
 import { COAST_MAX_M, MARSH_MAX_M, gen2Macro, gen2Params, isGen2, treeOf, uplandOf, type Gen2MesoField } from "./gen2.ts";
 import { packSnap, snapField, SNAP_H_CELLS } from "./snap.ts";
@@ -100,6 +100,7 @@ export function blankTacticalWorld(s: BlankTacSpec, today: string): World {
   if (s.period === "modern") meta.period = "modern";
   if (s.lonRef) meta.lonRef = frameLonRef(bbox);
   meta.gridN = autoGridN(meta);   // 尺度身份盖章（创建时定形）：此后法则常数演进不动旧图
+  meta.erodeVer = ERODE_STAMP;    // 侵蚀的版本章（同 blankWorld）
   meta.erode = "base";            // 同 blankWorld：新图出生即手动档
   return { meta, factions: [], nodes: [], edges: [], decor: [], terrainOverrides: [], units: [] };
 }
@@ -433,6 +434,7 @@ export function createTacticalWorld(src: World, ev: WorldNode, dia: number, opts
   if (er !== "all") meta.erode = er;                      // 缺键＝自动档（同设置的写法）
   if (m.vault) meta.vault = m.vault;
   meta.gridN = autoGridN(meta);   // 尺度身份盖章（同 blankTacticalWorld）
+  meta.erodeVer = ERODE_STAMP;    // 侵蚀的版本章：子图是新图，不跟母图走
 
   /* 母图的涂改换成子图格网上的章：先按母图的读法落到母图的格上，再取格心落在这些格里的子图格、拼成对齐子图格网的方章。
      照抄原章会错格：同尺度的章在格边附近两笔进一格、旁边漏一格；球面母图的章经向宽了 1/cosφ、相邻两块压住一条——高程相加，压住处成双倍 */

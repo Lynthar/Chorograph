@@ -513,6 +513,9 @@ export const CLIMATE: Record<Climate, { 名: string; treeM: number | null; snowM
 export const CLIMATE_ORDER: Climate[] = ["polar", "boreal", "temperate", "subtropical", "tropical", "arid"];
 /** 每张图的晕渲夸张（meta.exag）的合法域：域外与缺键都按格边自动（render/material.shadeGain） */
 export const EXAG_RANGE = [0.5, 256] as const;
+/** 侵蚀的版本章（meta.erodeVer）：新图出生时盖，读端只认这个值；缺键与别的值＝没盖章的旧图，侵蚀逐位照旧。
+    2＝填洼的排水坡只给路由、不写回高程（core/erode 的 ErodeInput.flatFill）。旧值的读法不许改：改了，已有的图地形跟着变 */
+export const ERODE_STAMP = 2;
 
 /** 生成河的水力几何：水面宽（米）＝RIV_WIDTH·√水量；冲积平原平底半宽（km）＝FP_CORE·FP_KW·√水量。生成器刻谷、渲染端曲流封顶同读 */
 export const RIV_WIDTH = 6, FP_KW = 0.16, FP_CORE = 0.7;

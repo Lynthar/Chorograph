@@ -1,7 +1,7 @@
 /* 世界数据的规范化与构造（自 v0.14 index.html 原样迁移，黄金基准平价锁定）。
    normalizeWorld 是"单点迁移"哲学的载体：外部导入/旧存档缺什么补什么、旧字段就地升级，
    改这里的任何分支都是行为变更——旧档打开后的内容会跟着变，先想兼容。 */
-import { ALL_KINDS, ARR_L, ARR_W, LEGACY_KIND, LEGACY_TYPE, EVENT_TYPES, MARK_PX, MARK_SHAPES, MZ_MAX, UNIT_KINDS } from "./constants.ts";
+import { ALL_KINDS, ARR_L, ARR_W, LEGACY_KIND, LEGACY_TYPE, ERODE_STAMP, EVENT_TYPES, MARK_PX, MARK_SHAPES, MZ_MAX, UNIT_KINDS } from "./constants.ts";
 import { autoGridN, gridGeom } from "./grid.ts";
 import { gen2Params, gen2Rivers, isGen2, type GenRiver } from "./gen2.ts";
 import { parseStrength } from "./units.ts";
@@ -43,6 +43,8 @@ export function normalizeWorld(w: unknown): World {
     const v = o.meta[k];
     if (v != null && !(isFinite(+v) && +v > 0)) delete o.meta[k];
   }
+  // 侵蚀的版本章只收认得的值：别的删键＝按没盖章的旧图处理
+  if (o.meta.erodeVer != null && o.meta.erodeVer !== ERODE_STAMP) delete o.meta.erodeVer;
   // heightOverrides / upliftOverrides 保持「缺键不落盘」（旧档形状不变）：仅当存在时清理，非数组则删键
   for (const k of ["heightOverrides", "upliftOverrides", "upliftDraft"]) if (o[k] != null) {
     if (Array.isArray(o[k])) o[k] = o[k].filter(isRec);
@@ -271,6 +273,7 @@ export function blankWorld(s: BlankWorldSpec, today: string): World {
      kmPerDeg/半径）创建后冻结,公式却会演进;盖章后旧图永远按建图当天的格边打开,法则常数
      此后只影响新图。⚠ 对黄金基准属 sanctioned 附加键：parity 比对时剥掉此键另断言其值。 */
   w.meta.gridN = autoGridN(w.meta);
+  w.meta.erodeVer = ERODE_STAMP;   // 侵蚀的版本章：新图用现行的填洼
   w.meta.erode = "base";   // 新图出生即手动档：涂改叠在侵蚀之后、笔落即最终；缺键的旧图仍是自动档，不许改缺省
   w.edges = genRiverEdges(w.meta);   // 网格几何要等 gridN 盖章
   return w as World;

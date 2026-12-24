@@ -2,6 +2,7 @@
    同步回退跑同一协议函数。ctx 始终同镜像到回退态——Worker 中途挂掉也能续算。
    Worker 经 `?worker&inline` 内联进主包（Vite）——单文件产物自包含、无外部 worker 文件。 */
 import RouteWorker from "./routeWorker.ts?worker&inline";
+import { createLane } from "./lane.ts";
 import { handleRouteMsg, type MesoReply, type UpliftReply, type RouteCtx, type RouteReply, type RouteRequest, type SightReq, type SightRes, type VisReq, type VisRes } from "./routeProto.ts";
 import type { ComputedRoute, RoutePoint } from "../core/route.ts";
 import type { Leg } from "../core/units.ts";
@@ -62,131 +63,36 @@ export interface RouteClient {
   dispose(): void;
 }
 
+/** 车道没了（null）与答非所问的回执都当没有 */
+const as = <T extends RouteReply["t"]>(r: RouteReply | null, t: T): Extract<RouteReply, { t: T }> | null => (r && r.t === t ? r as Extract<RouteReply, { t: T }> : null);
+
 export function createRouteClient(): RouteClient {
-  let w: Worker | null = null;
-  let ew: Worker | null = null;   // 侵蚀专用 Worker（2026-08-09 提速批）：0.7~1s 的侵蚀单与寻路/腿账
-                                  // 不再挤同一队列——收笔后 hover 路由不用等侵蚀，侵蚀也不用等腿账。
-                                  // 同一份内联 bundle 二次实例化＝零体积成本；erode 自带全部输入，
-                                  // 不吃 setContext，故 ew 无 ctx 镜像之需。
-  let ewDead = false;             // 侵蚀车道崩过＝不再建（退回主 worker / 同步）；主动撤单只置 ew=null，下一单懒建
-  let uw: Worker | null = null;   // 精修车道（懒建）：精修单跑几十秒，
-  let uwTried = false;            // 与 ew 分开＝精修期间新笔的工作档侵蚀不排队
-  /* 分块精修车道（懒建）：首次开图要算一百多块、每块半秒到一秒，两条并行把等待减半；核少的机器只开一条，免得挤占交互 */
+  const spawn = (): Worker => new RouteWorker();   // 几条车道同一份内联 bundle，各自实例化＝零体积成本
+  /* 主车道：崩了就不再建，之后的单同步算 */
+  const main = createLane(spawn, true);
+  /* 侵蚀车道：与寻路、腿账分开排队——收笔后 hover 查路不用等侵蚀，侵蚀也不用等腿账；侵蚀单自带全部输入，不吃 setContext。
+     崩了就不再建，退回主车道 */
+  const ero = createLane(spawn, true);
+  /* 精修车道（用到才建）：一单几十秒，与侵蚀车道分开＝精修期间新笔的工作档侵蚀不排队 */
+  const ultra = createLane(spawn, false);
+  /* 中尺度车道（用到才建）：几十秒的单不挤侵蚀与精修车道，编辑时也不撤 */
+  const mes = createLane(spawn, false);
+  let held: { w: Worker; key: string } | null = null;   // 中尺度车道哪条 Worker 留着哪把 mesoKey 的 Sg（单落地才记；换了 Worker 就不算）
+  /* 分块精修车道（用到才建）：首次开图要算一百多块、每块半秒到一秒，两条并行把等待减半；核少的机器只开一条，免得挤占交互 */
   const hc = typeof navigator !== "undefined" ? navigator.hardwareConcurrency || 0 : 0;
-  const TILE_LANES = hc >= 6 ? 2 : 1;
-  const tl: { w: Worker | null; tried: boolean; pend: Map<number, (r: RouteReply) => void> }[] =
-    Array.from({ length: TILE_LANES }, () => ({ w: null, tried: false, pend: new Map() }));
-  const killTileLane = (L: (typeof tl)[number]): void => {
-    try { L.w?.terminate(); } catch { /* 已死 */ }
-    if (L.w) L.tried = false;   // 崩了的车道下一单懒建新的（复位与否由分块编排定）；建不出 Worker 的照旧不再试
-    L.w = null;
-    for (const [, res] of L.pend) res({ t: "route", id: -1, res: null } as RouteReply);
-    L.pend.clear();
-  };
-  const ensureTl = (L: (typeof tl)[number]): Worker | null => {
-    if (L.tried) return L.w;
-    L.tried = true;
-    try {
-      const w = new RouteWorker();
-      w.onmessage = e => { const r = e.data as RouteReply, f = L.pend.get(r.id); if (f) { L.pend.delete(r.id); f(r); } };
-      w.onerror = () => killTileLane(L);
-      w.onmessageerror = () => killTileLane(L);
-      L.w = w;
-    } catch { L.w = null; }
-    return L.w;
-  };
-  const askTile = (msg: RouteRequest & { id: number }): Promise<RouteReply | null> => {
-    const L = tl.reduce((a, b) => (b.pend.size < a.pend.size ? b : a));
-    const w = ensureTl(L);
-    if (!w) return Promise.resolve(null);
-    return new Promise(res => { L.pend.set(msg.id, res); w.postMessage(msg); });
-  };
+  const tl = Array.from({ length: hc >= 6 ? 2 : 1 }, () => createLane(spawn, false));
+  const askTile = (msg: RouteRequest & { id: number }): Promise<RouteReply | null> => tl.reduce((a, b) => (b.busy < a.busy ? b : a)).ask(msg);
   let seq = 0;
-  const pending = new Map<number, (r: RouteReply) => void>();
-  const pendingE = new Map<number, (r: RouteReply) => void>();
-  const pendingU = new Map<number, (r: RouteReply) => void>();
   const fallback: RouteCtx = {};
-  const killWorker = () => {
-    try { w?.terminate(); } catch { /* 已死 */ }
-    w = null;
-    for (const [, res] of pending) res({ t: "route", id: -1, res: null } as RouteReply);
-    pending.clear();
+  main.ensure();
+  ero.ensure();   // 主车道与侵蚀车道开局就建（常驻）；侵蚀车道撤单后由下一单懒建
+  /** 发给中尺度车道的一单（两种单同一条车道）；落地即记下车道留着谁的 Sg */
+  const askMeso = async <T extends "meso" | "uplift">(msg: RouteRequest & { id: number; t: T; meta: Meta; geom: FieldGeom; sg: Gen2Sg | null }): Promise<Extract<RouteReply, { t: T }> | null> => {
+    const to = mes.ensure(), { meta, geom, sg } = msg;
+    const r = as(await mes.ask(msg, sg ? [sg.h.buffer, sg.rcv.buffer] : []), msg.t);
+    if (r && to && mes.w === to) held = { w: to, key: mesoKey(meta, geom) };
+    return r;
   };
-  const killErodeWorker = () => {
-    try { ew?.terminate(); } catch { /* 已死 */ }
-    ew = null;
-    for (const [, res] of pendingE) res({ t: "route", id: -1, res: null } as RouteReply);
-    pendingE.clear();
-  };
-  const ensureEw = (): Worker | null => {
-    if (ew || ewDead) return ew;
-    try {
-      ew = new RouteWorker();
-      ew.onmessage = e => {
-        const r = e.data as RouteReply;
-        const f = pendingE.get(r.id);
-        if (f) { pendingE.delete(r.id); f(r); }
-      };
-      ew.onerror = () => { ewDead = true; killErodeWorker(); };        // 侵蚀 worker 死＝该单以 null 收场（调用方保持粗格），后续退回主 worker/同步
-      ew.onmessageerror = () => { ewDead = true; killErodeWorker(); };
-    } catch { ew = null; ewDead = true; }
-    return ew;
-  };
-  let mw: Worker | null = null, mwFailed = false;   // 中尺度车道（懒建）：几十秒的单不挤侵蚀与精修车道，编辑时也不撤；mwFailed＝上回没建出来，cancelMeso 之前不再试
-  let mwKey = "";                                   // 车道留着哪把 mesoKey 的 Sg（单落地才记；车道没了即清）
-  const pendingM = new Map<number, (r: RouteReply) => void>();
-  /* 崩了与撤单同样只丢掉车道：下一单懒建新的 */
-  const killMesoWorker = () => {
-    try { mw?.terminate(); } catch { /* 已死 */ }
-    mw = null; mwKey = "";
-    for (const [, res] of pendingM) res({ t: "route", id: -1, res: null } as RouteReply);
-    pendingM.clear();
-  };
-  const ensureMw = (): Worker | null => {
-    if (mw || mwFailed) return mw;
-    try {
-      const nw = new RouteWorker(), kill = (): void => { if (mw === nw) killMesoWorker(); };   // 只认自己：换掉的车道迟到的错误不许杀新车道
-      mw = nw;
-      nw.onmessage = e => { const r = e.data as RouteReply, f = pendingM.get(r.id); if (f) { pendingM.delete(r.id); f(r); } };
-      nw.onerror = kill;
-      nw.onmessageerror = kill;
-    } catch { mw = null; mwFailed = true; }
-    return mw;
-  };
-  const killUltraWorker = () => {
-    try { uw?.terminate(); } catch { /* 已死 */ }
-    if (uw) uwTried = false;   // 崩了或撤了的车道下一单懒建新的；建不出 Worker 的照旧不再试（同分块车道）
-    uw = null;
-    for (const [, res] of pendingU) res({ t: "route", id: -1, res: null } as RouteReply);
-    pendingU.clear();
-  };
-  /* 懒建：不开战术图/低配机（host 不发精修单）的会话根本不实例化第三个 Worker */
-  const ensureUw = (): Worker | null => {
-    if (uwTried) return uw;
-    uwTried = true;
-    try {
-      uw = new RouteWorker();
-      uw.onmessage = e => {
-        const r = e.data as RouteReply;
-        const f = pendingU.get(r.id);
-        if (f) { pendingU.delete(r.id); f(r); }
-      };
-      uw.onerror = killUltraWorker;
-      uw.onmessageerror = killUltraWorker;
-    } catch { uw = null; }
-    return uw;
-  };
-  try {
-    w = new RouteWorker();
-    w.onmessage = e => {
-      const r = e.data as RouteReply;
-      const f = pending.get(r.id);
-      if (f) { pending.delete(r.id); f(r); }
-    };
-    w.onerror = killWorker;         // Worker 崩=判死；已发请求以 null 收场，后续走同步回退
-    w.onmessageerror = killWorker;  // 回程结构化克隆失败=同样判死（否则该请求 promise 永不 resolve）
-  } catch { w = null; }
-  ensureEw();   // 工作档车道构造时即建（常驻）；撤单后由 erode() 懒建
 
   /* 上下文惰性推送（2026-08-13 规模引擎批）：rebuild 每笔都 setContext,而 postMessage 要
      结构化克隆整个 grid.cells——196 万格字符串数组一次克隆上百 ms,连笔＝每 move 白扔一次。
@@ -198,8 +104,7 @@ export function createRouteClient(): RouteClient {
      网格是不可变实例：与 Worker 手里那份同一实例就不随 ctx 再送（1400² 一次序列化主线程约 65 ms）。 */
   let ctxMsg: (RouteRequest & { t: "ctx" }) | null = null, vfMsg: RouteRequest | null = null, vfCur: ViewField | null = null;
   let sentGrid: Grid | undefined;
-  const flushCtx = (t: RouteRequest["t"]) => {
-    if (!w) return;
+  const flushCtx = (w: Worker, t: RouteRequest["t"]) => {
     if (ctxMsg && (t === "route" || t === "legs")) {
       const { grid, ...rest } = ctxMsg;
       w.postMessage(grid === sentGrid ? rest : ctxMsg);
@@ -207,25 +112,23 @@ export function createRouteClient(): RouteClient {
     }
     if (vfMsg && (t === "viewshed" || t === "sight" || t === "peaks")) { w.postMessage(vfMsg); vfMsg = null; }
   };
-  function ask(msg: RouteRequest & { id: number }): Promise<RouteReply> {
-    if (w) { flushCtx(msg.t); return new Promise(res => { pending.set(msg.id, res); w!.postMessage(msg); }); }
-    return Promise.resolve(handleRouteMsg(fallback, msg)!);
+  function ask(msg: RouteRequest & { id: number }): Promise<RouteReply | null> {
+    if (main.w) { flushCtx(main.w, msg.t); return main.ask(msg); }
+    return Promise.resolve(handleRouteMsg(fallback, msg));
   }
 
   return {
-    get usingWorker() { return !!w; },
+    get usingWorker() { return !!main.w; },
     setContext(ctx) {
       const msg = { t: "ctx" as const, meta: ctx.meta, grid: ctx.grid, roads: ctx.roads, world: { nodes: ctx.world.nodes }, yearNow: ctx.yearNow };
       handleRouteMsg(fallback, msg);          // 镜像到回退态（引用赋值,便宜;Worker 侧见 flushCtx）
-      if (w) ctxMsg = msg;
+      if (main.w) ctxMsg = msg;
     },
     async route(A, B, arm) {
-      const r = await ask({ t: "route", id: ++seq, A, B, arm });
-      return r.t === "route" ? r.res : null;
+      return as(await ask({ t: "route", id: ++seq, A, B, arm }), "route")?.res ?? null;
     },
     async legs(unit) {
-      const r = await ask({ t: "legs", id: ++seq, unit });
-      return r.t === "legs" ? r.legs : null;
+      return as(await ask({ t: "legs", id: ++seq, unit }), "legs")?.legs ?? null;
     },
     setViewField(field) {
       if (vfCur && vfCur.data === field.data && vfCur.wsurf === field.wsurf && vfCur.unitM === field.unitM
@@ -233,93 +136,49 @@ export function createRouteClient(): RouteClient {
       vfCur = field;
       const msg: RouteRequest = { t: "vfield", field };
       handleRouteMsg(fallback, msg);
-      if (w) vfMsg = msg;
+      if (main.w) vfMsg = msg;
     },
     async viewshed(obs) {
-      const r = await ask({ t: "viewshed", id: ++seq, obs });
-      return r.t === "viewshed" ? r.res : null;
+      return as(await ask({ t: "viewshed", id: ++seq, obs }), "viewshed")?.res ?? null;
     },
     async sight(reqs) {
-      const r = await ask({ t: "sight", id: ++seq, reqs });
-      return r.t === "sight" ? r.res : null;
+      return as(await ask({ t: "sight", id: ++seq, reqs }), "sight")?.res ?? null;
     },
     async peaks() {
-      const r = await ask({ t: "peaks", id: ++seq });
-      return r.t === "peaks" ? r.res : null;
+      return as(await ask({ t: "peaks", id: ++seq }), "peaks")?.res ?? null;
     },
-    template(meta, geom) {
-      const msg: RouteRequest = { t: "tpl", id: ++seq, meta, geom };
-      const pick = (r: RouteReply | null) => (r && r.t === "tpl" && r.snap ? { snap: r.snap, edges: r.edges } : null);
-      let tw: Worker;
-      try { tw = new RouteWorker(); }
-      catch { try { return Promise.resolve(pick(handleRouteMsg({}, msg))); } catch { return Promise.resolve(null); } }
-      return new Promise(res => {
-        const fin = (r: RouteReply | null): void => { try { tw.terminate(); } catch { /* 已死 */ } res(pick(r)); };
-        tw.onmessage = e => fin(e.data as RouteReply);
-        tw.onerror = () => fin(null);
-        tw.onmessageerror = () => fin(null);
-        tw.postMessage(msg);
-      });
+    async template(meta, geom) {
+      const msg = { t: "tpl" as const, id: ++seq, meta, geom }, lane = createLane(spawn, true);
+      let r: RouteReply | null;
+      if (lane.ensure()) { r = await lane.ask(msg); lane.kill(); }
+      else try { r = handleRouteMsg({}, msg); } catch { r = null; }
+      const t = as(r, "tpl");
+      return t && t.snap ? { snap: t.snap, edges: t.edges } : null;
     },
+    /* 优先走侵蚀车道；它崩了退回主车道或同步算 */
     async erode(input) {
-      /* 优先走侵蚀专用 worker；它死了退回主 worker/同步回退。任一 worker 死时对应 kill 以
-         route 型收场→此处判型返 null（调用方保持粗格） */
-      const worker = ensureEw();
-      if (worker) {
-        const id = ++seq;
-        const r = await new Promise<RouteReply>(res => { pendingE.set(id, res); worker.postMessage({ t: "erode", id, ...input }); });
-        return r.t === "erode" ? r.f : null;
-      }
-      const r = await ask({ t: "erode", id: ++seq, ...input });
-      return r.t === "erode" ? r.f : null;
+      const msg = { t: "erode" as const, id: ++seq, ...input };
+      return as(await (ero.ensure() ? ero.ask(msg) : ask(msg)), "erode")?.f ?? null;
     },
     async erodeUltra(input) {
-      const worker = ensureUw();
-      if (!worker) return null;   // 头注之约：绝不同步回退
-      const id = ++seq;
-      const r = await new Promise<RouteReply>(res => { pendingU.set(id, res); worker.postMessage({ t: "erode", id, ...input }); });
-      return r.t === "erode" ? r.f : null;
+      return as(await ultra.ask({ t: "erode", id: ++seq, ...input }), "erode")?.f ?? null;
     },
-    tileLanes: TILE_LANES,
+    tileLanes: tl.length,
     async erodeCarve(input) {
-      const r = await askTile({ t: "carve", id: ++seq, ...input });
-      return r && r.t === "carve" ? r.carve : null;
+      return as(await askTile({ t: "carve", id: ++seq, ...input }), "carve")?.carve ?? null;
     },
     async erodeTile(input) {
-      const r = await askTile({ t: "erode", id: ++seq, ...input });
-      return r && r.t === "erode" ? r.f : null;
+      return as(await askTile({ t: "erode", id: ++seq, ...input }), "erode")?.f ?? null;
     },
-    cancelUltra() {
-      if (!pendingU.size) return;
-      killUltraWorker();
-    },
-    async meso(meta, geom, sg) {
-      const worker = ensureMw();
-      if (!worker) return null;
-      const id = ++seq;
-      const r = await new Promise<RouteReply>(res => { pendingM.set(id, res); worker.postMessage({ t: "meso", id, meta, geom, sg }, sg ? [sg.h.buffer, sg.rcv.buffer] : []); });
-      if (r.t !== "meso") return null;
-      if (mw === worker) mwKey = mesoKey(meta, geom);
-      return r;
-    },
-    mesoHolds: key => !!key && key === mwKey && !!mw,
-    async uplift(meta, geom, cells, sg) {
-      const worker = ensureMw();
-      if (!worker) return null;
-      const id = ++seq;
-      const r = await new Promise<RouteReply>(res => { pendingM.set(id, res); worker.postMessage({ t: "uplift", id, meta, geom, sg, cells }, sg ? [sg.h.buffer, sg.rcv.buffer] : []); });
-      if (r.t !== "uplift") return null;
-      if (mw === worker) mwKey = mesoKey(meta, geom);
-      return r;
-    },
+    cancelUltra() { if (ultra.busy) ultra.kill(); },
+    meso: (meta, geom, sg) => askMeso({ t: "meso", id: ++seq, meta, geom, sg }),
+    mesoHolds: key => !!key && !!held && held.w === mes.w && held.key === key,
+    uplift: (meta, geom, cells, sg) => askMeso({ t: "uplift", id: ++seq, meta, geom, sg, cells }),
     cancelMeso() {
-      if (pendingM.size) killMesoWorker();   // 无单在飞不动车道：它留着的 Sg 下一单还用得上
-      mwFailed = false;
+      if (mes.busy) mes.kill();   // 无单在飞不动车道：它留着的 Sg 下一单还用得上
+      mes.revive();
     },
-    cancelErode() {
-      if (!pendingE.size) return;
-      killErodeWorker();   // ewDead 不置：主动撤单，下一单懒建新车道
-    },
-    dispose() { killWorker(); killErodeWorker(); killUltraWorker(); killMesoWorker(); for (const L of tl) killTileLane(L); }
+    cancelErode() { if (ero.busy) ero.kill(); },
+    dispose() { for (const L of [main, ero, ultra, mes, ...tl]) L.kill(); }
   };
 }

@@ -9,11 +9,11 @@ import type { Meta, TerrainSnap, World } from "../core/types.ts";
 export const UNDO_MAX = 60;
 
 /** meta 里进网格与派生场的每一个输入：网格（bbox/terrain/genSeed/genStyle/gridN/worldModel/mapKind）、
-    高程与水面（relief/outside/elevUnitM）、侵蚀的物理尺度与档（kmPerDeg/planetRadiusKm/erode）。撤销判「地形没变」与
+    高程与水面（relief/outside/elevUnitM）、侵蚀的物理尺度、档与版本章（kmPerDeg/planetRadiusKm/erode/erodeVer）。撤销判「地形没变」与
     host 判「类型网格可复用」同一张单子——漏一个＝改那项设置后派生场沿用旧值（outside 曾漏：撤销「图幅外」后水面仍是 320 m）。 */
 export function terrMetaKey(m: Meta): string {
   return JSON.stringify([m.bbox, m.terrain, m.genSeed, m.reliefSeed, m.genStyle, m.genVer, m.genLand, m.genMtn, m.genIsl, m.relief, m.outside, m.gridN, m.worldModel, m.mapKind,
-    m.elevUnitM, m.kmPerDeg, m.planetRadiusKm, m.erode]);
+    m.elevUnitM, m.kmPerDeg, m.planetRadiusKm, m.erode, m.erodeVer]);
 }
 /** 地形底稿不可变且大，按对象记个号代替串化：换了一份就是换了号 */
 const snapIds = new WeakMap<TerrainSnap, number>();

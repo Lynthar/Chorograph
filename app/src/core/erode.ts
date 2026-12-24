@@ -9,6 +9,7 @@
      谷线走，旧档（relief>0）读数会移动；战略图与其战术烘焙在同一位置的起伏也从逐位一致降为
      近似一致（侵蚀依赖网格分辨率，噪声输入仍同锚）。 */
 import { hash2 as sinHash2 } from "./noise.ts";
+import { ERODE_STAMP } from "./constants.ts";
 import { baseElev, baseMountainness, buildSurface, dhOf, DH_EPS, elevBilinear, elevUnitM, floorPaint, landformRel, snapChan, snapDh, waterMask, waterSurface, LAND_FLOOR, SHORE_E, SHORE_LAND, WATER_CEIL, WATER_EPS, type ElevField, type FieldGeom } from "./elev.ts";
 import { gnoise, makeRelief, mountainness, type ReliefSampler, RELIEF_CARVE_K, RELIEF_MESO_CELLS, RELIEF_GATE_HI, RELIEF_GATE_LO, RELIEF_LAMBDA_KM, RELIEF_M,
   RELIEF_ROUGH_HI, RELIEF_ROUGH_LO, RELIEF_STRIKE, RELIEF_W, RELIEF_E0, RELIEF_E1, RIDGED_MEAN, RIDGED_MEAN3, reliefSeedOf } from "./relief.ts";
@@ -125,6 +126,9 @@ export interface ErodeInput {
   chan?: Float32Array;
   /** 水格的基底是导入的真床面（第四版快照）：岸上那层快照增量不许往水里插——插进来，岸边半格宽的水会比床面深出上百米。只在有它时进 erodeKey */
   bedded?: true;
+  /** 盖了版本章的图（meta.erodeVer）：洼地与平地只填到溢出口的高度，填洼的排水坡只给路由——写回高程，全平的图会被垫成一座以图心为顶的方锥。
+      没盖章的图不带（旧法：排水坡写回高程）。只在有它时进 erodeKey */
+  flatFill?: true;
 }
 /** 粗级切割量（侵蚀后 − 侵蚀前，水域 0）与它的网格几何：只由参照细格定，同一份图的各档、各窗口共用 */
 export interface CoarseCarve { data: Float32Array; geo: FieldGeom }
@@ -278,6 +282,7 @@ export function erodeKey(inp: ErodeInput): string {
   if (!inp.nest && inp.hovGrid.some(v => v < -DH_EPS)) mixA(new Uint32Array([HOV_EALGO]));   // 同理只在带负高程涂改的细级侵蚀单上追加
   for (const a of [inp.snapEnv, inp.hovUser, inp.chan]) if (a) mixA(new Uint32Array(a.buffer, a.byteOffset, a.length));   // 同理只在母图快照的单上追加
   if (inp.bedded) mixA(new Uint32Array([1]));   // 同理只在第四版快照的单上追加
+  if (inp.flatFill && !inp.nest) mixA(new Uint32Array([ERODE_STAMP]));   // 同理只在盖了版本章的细级侵蚀单上追加（嵌套解不走这里的填洼）
   return ERODE_VER + "-" + (a >>> 0).toString(36) + "-" + (b >>> 0).toString(36);
 }
 
@@ -343,7 +348,8 @@ export function erodeInput(meta: Meta | undefined, hov: HeightOverride[] | undef
   if (sc && hovU) { chan = new Float32Array(sc.length); for (let i = 0; i < sc.length; i++) chan[i] = sc[i] + hovU[i]; }
   return { bb, step, cols, rows, elev0, water, wsurf, amp, seed: reliefSeedOf(m), sphere: m.worldModel !== "flat", kmx, kmy, hovGrid,
     cap, axisMax: 8, acrit: ACRIT_CELLS, bandS: 1, unitM: elevUnitM(m), ...(menv ? { mesoEnv: menv } : {}), ...(bas ? { basin: bas } : {}), ...(lfd ? { lfDelta: lfd } : {}), ...(rel ? { lfRel: rel } : {}),
-    ...(sd ? { snapEnv: baseMountainness(m, grid) } : {}), ...(hovU ? { hovUser: hovU } : {}), ...(chan ? { chan } : {}), ...(sd && grid.snap!.bed ? { bedded: true } : {}) };
+    ...(sd ? { snapEnv: baseMountainness(m, grid) } : {}), ...(hovU ? { hovUser: hovU } : {}), ...(chan ? { chan } : {}), ...(sd && grid.snap!.bed ? { bedded: true } : {}),
+    ...(m.erodeVer === ERODE_STAMP ? { flatFill: true } : {}) };
 }
 
 /* 按 Grid 实例记忆（同一 Grid 只配一份 meta，同 core/elev 的派生场）：高程笔每笔复用 Grid＝不重算 */
@@ -427,10 +433,13 @@ interface Level {
   ref?: Float32Array;
   /** 填洼只给路由、不写回的格（涂改造出的闭合洼地）：写回会把用户画的盆填成盆沿高的平台 */
   keep?: Uint8Array | null;
+  /** 其余格只填到溢出口的高度，排水坡只留在路由面上（见 ErodeInput.flatFill） */
+  flat?: boolean;
 }
 function streamPower(L: Level, iters: number, diff: number, postDiff: number, mfd: boolean): void {
-  const { h, wat, FC, FR, fstep, kmx, kmy, acritKm2: Acrit, dcell, ref } = L, n = FC * FR, keep = L.keep || null;
-  const hf = keep ? new Float32Array(n) : h;   // 路由面（填洼后）：没有 keep 时就是 h 本身＝填高写回，逐位旧行为
+  const { h, wat, FC, FR, fstep, kmx, kmy, acritKm2: Acrit, dcell, ref } = L, n = FC * FR, keep = L.keep || null, flat = !!L.flat;
+  const hf = keep || flat ? new Float32Array(n) : h;   // 路由面（填洼后）：两样都没有时就是 h 本身＝填高连排水坡写回，逐位旧行为
+  const lvl = flat ? keep ? new Float32Array(n) : h : hf;   // 填平面（不含排水坡）：不写回的格也要记它的水位，盆里别的格才知道该填到哪
   let lapRef: Float32Array | null = null;   // 参照面的 4 邻拉普拉斯：扩散减去它＝只磨高出参照面的那部分
   if (ref) {
     lapRef = new Float32Array(n);
@@ -455,7 +464,8 @@ function streamPower(L: Level, iters: number, diff: number, postDiff: number, mf
   let popN = 0;
   const flood = (): void => {
     closed.fill(0); hn = 0; popN = 0;
-    if (keep) hf.set(h);
+    if (hf !== h) hf.set(h);
+    if (flat && lvl !== h) lvl.set(h);
     const push = (v: number, key: number): void => {
       let i = hn++;
       while (i > 0) {
@@ -494,7 +504,11 @@ function streamPower(L: Level, iters: number, diff: number, postDiff: number, mf
         const nb = c + NB[k];
         if (nb < 0 || nb >= n || closed[nb]) continue;
         closed[nb] = 1;
-        if (!wat[nb] && hf[nb] <= ck) { hf[nb] = ck + EPS; if (keep && !keep[nb]) h[nb] = hf[nb]; }
+        if (!wat[nb] && hf[nb] <= ck) {
+          hf[nb] = ck + EPS;
+          if (flat && lvl[c] > lvl[nb]) lvl[nb] = lvl[c];
+          if (hf !== h && !(keep && keep[nb])) h[nb] = lvl[nb];
+        }
         push(nb, hf[nb]);
       }
     }
@@ -595,7 +609,7 @@ function streamPower(L: Level, iters: number, diff: number, postDiff: number, mf
     for (let s = 0; s < n; s++) {
       const c = stack[s], r = rcv[c];
       if (r === c || wat[c]) continue;
-      if (keep && (hf[c] > h[c] || h[r] >= h[c])) continue;   // 积水的盆里不下切；受水者不比自己低时下切会把格往上抬
+      if (hf !== h && ((keep && keep[c] && hf[c] > h[c]) || h[r] >= h[c])) continue;   // 积水的盆里不下切；受水者不比自己低时下切会把格往上抬
       const f = KDT * Math.sqrt(A[c]) * (A[c] / (A[c] + Acrit)) / rdist[c];   // 河道起始压制，见 ACRIT_CELLS
       h[c] = (h[c] + f * h[r]) / (1 + f);
     }
@@ -779,7 +793,7 @@ function carveOf(inp: ErodeInput, S: ReturnType<typeof erodeSetup>): CoarseCarve
       for (let i = 0; i < nc; i++) ref[i] *= lam;
     }
   }
-  streamPower({ h: hc, wat: levC, FC: CC, FR: CR, fstep: cstep, kmx, kmy, acritKm2, dcell, keep, ...(ref ? { ref } : {}) }, COARSE_ITERS, COARSE_DIFF, 0, true);
+  streamPower({ h: hc, wat: levC, FC: CC, FR: CR, fstep: cstep, kmx, kmy, acritKm2, dcell, keep, flat: inp.flatFill, ...(ref ? { ref } : {}) }, COARSE_ITERS, COARSE_DIFF, 0, true);
   for (let i = 0; i < nc; i++) hc[i] -= h0[i];
   return { data: hc, geo: { bb, step: cstep, cols: CC, rows: CR } };
 }
@@ -873,7 +887,7 @@ export function erodeField(inp: ErodeInput): ElevField {
     }
   }
   const keep = hbf || lff ? carvedBasins(base, hbf, lff, lev, FC, FR, inp.unitM) : null;
-  streamPower({ h, wat: lev, FC, FR, fstep, kmx, kmy, acritKm2, keep, ...(inp.mesoEnv ? { ref: base } : {}) }, ITERS, DIFF, POST_DIFF, false);
+  streamPower({ h, wat: lev, FC, FR, fstep, kmx, kmy, acritKm2, keep, flat: inp.flatFill, ...(inp.mesoEnv ? { ref: base } : {}) }, ITERS, DIFF, POST_DIFF, false);
   for (let i = 0; i < n; i++) if (wat[i]) h[i] = bed[i];
   if (micro) for (let i = 0; i < n; i++) h[i] -= micro[i];
   const h2 = new Float32Array(n);

@@ -45,6 +45,7 @@ describe("块层嵌套解（core/nested）", () => {
     for (let i = 0; i < u.length; i++) x = Math.imul(x ^ u[i], 16777619);
     assert.strictEqual((x >>> 0).toString(36), "1k7km9u");
     assert.strictEqual(erodeKey(t), "e10p5v2a-3iecd3-17xvxf4");
+    assert.strictEqual(erodeKey({ ...t, flatFill: true }), erodeKey(t), "嵌套解不走细级侵蚀的填洼：盖了版本章的图块键不变");
   });
 
   it("岩性带按细格心取：块里 K 对父 K 双线性之比＝抖动 × 带函数在细格心的值（带规格、折皱带占比随静态场交下来）", () => {

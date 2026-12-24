@@ -8,12 +8,13 @@ import { normalizeWorld } from "../src/core/world.ts";
 const long = (v: unknown) => new Array(100001).fill(v);
 const CASES: Record<string, { w: unknown; fatal?: string[]; warnings?: string[] }> = {
   "meta 各项与母图快照": {
-    w: { meta: { worldModel: "cube", climate: "乱写", erode: "x", exag: 1000, lonRef: { lon: 4, k: 0 }, span: [9, 2], bbox: { lonMin: 5, lonMax: 1, latMin: 0, latMax: 1 }, planetRadiusKm: -1, kmPerDeg: "x", elevUnitM: 0 },
+    w: { meta: { worldModel: "cube", climate: "乱写", erode: "x", erodeVer: 9, exag: 1000, lonRef: { lon: 4, k: 0 }, span: [9, 2], bbox: { lonMin: 5, lonMax: 1, latMin: 0, latMax: 1 }, planetRadiusKm: -1, kmPerDeg: "x", elevUnitM: 0 },
       nodes: [], terrainSnap: 3 },
     warnings: [
       "meta.worldModel|未知世界模型 \"cube\"（按球面处理）",
       "meta.climate|未知气候档 \"乱写\"（按未设定处理：出厂配色与雪线、无林线、不随纬度）",
       "meta.erode|未知侵蚀计算档 \"x\"（按「自动」处理）",
+      "meta.erodeVer|未知侵蚀版本 9（按没有这一项的旧图处理）",
       "meta.exag|晕渲夸张须在 0.5–256 之间（现为 1000），按「自动」处理",
       "meta.lonRef|经度换算无效（中心经度须在 ±360° 内、压缩比在 0.087–1 之间），读数与导入按图上经度处理",
       "meta.span|时间轴的起止须是两个数、起早于止（现为 [9,2]），打开时将被丢弃，范围按内容定",
