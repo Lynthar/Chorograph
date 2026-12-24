@@ -5,7 +5,7 @@ import { ALL_KINDS, ARR_L, ARR_W, LEGACY_KIND, LEGACY_TYPE, EVENT_TYPES, MARK_PX
 import { autoGridN, gridGeom } from "./grid.ts";
 import { gen2Params, gen2Rivers, isGen2, type GenRiver } from "./gen2.ts";
 import { parseStrength } from "./units.ts";
-import { HEX6, tget } from "./util.ts";
+import { HEX6, hexRGB, tget } from "./util.ts";
 import { DEFAULT_BBOX, type BBox, type CalendarCfg, type Climate, type Edge, type GenStyle, type Meta, type TerrainMode, type World, type WorldModel } from "./types.ts";
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- 入参是任意外部 JSON，宽松索引即语义 */
@@ -102,6 +102,8 @@ export function normalizeWorld(w: unknown): World {
     }
   });
   o.factions.forEach((f: any) => {
+    /* 派系色会写进界面的 CSS background：别的写法一律删，url(…) 会让打开别人的图时向外发请求 */
+    if (f.color != null && !(typeof f.color === "string" && hexRGB(f.color))) delete f.color;
     dropIfNotArray(f, ["paint", "territory"]);
     if (Array.isArray(f.territory)) f.territory = f.territory.filter((t: any) => typeof t === "string" && t);
     if (Array.isArray(f.paint)) f.paint = f.paint.filter(isRec).map((L: any) => {

@@ -935,6 +935,12 @@ describe("世界规范化（语义）", () => {
         assert.ok(Array.isArray(w[k]), `${k} 应为数组`);
     }
   });
+  it("派系颜色只留 #rgb / #rrggbb：它会写进界面的 CSS，url(…) 会让打开别人的图时向外发请求", () => {
+    const of = (color: unknown): unknown => normalizeWorld({ meta: {}, nodes: [], edges: [], factions: [{ id: "f", 名称: "甲", color }] }).factions[0].color;
+    for (const ok of ["#c33", "#CC3344"]) assert.strictEqual(of(ok), ok);
+    for (const bad of ["url(https://x.example/a)", "#c33 url(https://x.example/a)", "red", "var(--x)", "", 7, { a: 1 }, ["#c33"]]) assert.strictEqual(of(bad), undefined, String(bad));
+    assert.ok(!("color" in normalizeWorld({ meta: {}, nodes: [], edges: [], factions: [{ id: "f", 名称: "甲" }] }).factions[0]), "本来没有的不添键");
+  });
   it("收敛：第二次规范化起是不动点（首轮 v0.9 迁移的事件点要到次轮才补 evtype——旧版原语义）", () => {
     const raw = { meta: {}, nodes: [{ id: "a", type: "vassalseat", lon: 1, lat: 2 }],
       events: [{ id: "e1", at: "a", year: 3000 }], units: [{ id: "u", kind: "cav", track: [{ t: 2, lon: 0, lat: 0 }, { t: 1, lon: 1, lat: 1 }] }] };

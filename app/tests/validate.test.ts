@@ -32,7 +32,7 @@ const CASES: Record<string, { w: unknown; fatal?: string[]; warnings?: string[] 
     ] },
     warnings: [
       "factions[0]|派系「无号」缺 id，涂域/归属将无法关联",
-      "factions[0].color|颜色 \"红\" 不是 #rgb/#rrggbb 格式",
+      "factions[0].color|颜色 \"红\" 不是 #rgb/#rrggbb 格式，打开时改用缺省色",
       "factions[0].since|不是数字，时段过滤将失准",
       "factions[1]|起讫倒置（起 300 ≥ 讫 100），该项在任何时刻都不会出现",
       "factions[1].territory|范围地点表不是数组，打开时将被丢弃",

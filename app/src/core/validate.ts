@@ -5,7 +5,7 @@
    注意分级红线：凡旧版能打开的档，这里绝不能报 fatal（"旧档无损打开"是 验收）。 */
 import { ALL_KINDS, CERTAINTY, CLIMATE, DECOR, EDGE_STYLE, EVENT_TYPES, EXAG_RANGE, LEGACY_KIND, LEGACY_TYPE, MZ_MAX, NODE_STYLE, NOTE_MARKS, UNIT_KINDS, isValidTerrain } from "./constants.ts";
 import { parseStrength, TRACK_OK, type TrackKey } from "./units.ts";
-import { HEX6, tget } from "./util.ts";
+import { HEX6, hexRGB, tget } from "./util.ts";
 import { ERODE_MODES } from "./erode.ts";
 import { MAX_RUN_DIM, runsDims } from "./territory.ts";
 import { DH_MAX_M, elevUnitM, upliftOn } from "./elev.ts";
@@ -68,8 +68,8 @@ function objectChecks(F: Report, W: Report, hasFaction: (id: string) => boolean,
     checkTimed(p, op);
   };
   const checkFaction = (p: string, f: Rec): void => {
-    if (f.color != null && !/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(String(f.color)))
-      W(`${p}.color`, `颜色 ${JSON.stringify(f.color)} 不是 #rgb/#rrggbb 格式`);
+    if (f.color != null && !(typeof f.color === "string" && hexRGB(f.color)))
+      W(`${p}.color`, `颜色 ${JSON.stringify(f.color)} 不是 #rgb/#rrggbb 格式，打开时改用缺省色`);
     checkTimed(p, f);
     if (f.territory != null && !Array.isArray(f.territory)) W(`${p}.territory`, "范围地点表不是数组，打开时将被丢弃");
     else if (Array.isArray(f.territory)) {
