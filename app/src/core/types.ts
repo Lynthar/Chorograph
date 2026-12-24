@@ -126,7 +126,7 @@ export interface Op extends Timed {
 }
 
 /** 标注可带的战场记号（core/constants.NOTE_MARKS 的键） */
-export type NoteMark = "fire" | "sunk" | "death";
+export type NoteMark = "fire" | "sunk" | "death" | "strike";
 
 export interface WorldNode extends Timed {
   id: string; 名称?: string;

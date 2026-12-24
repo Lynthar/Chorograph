@@ -242,8 +242,11 @@ export const UNIT_STATUS: Record<string, { 名: string; color: string; old?: tru
   burn:     { 名: "起火", color: "#c8561a" },
   standoff: { 名: "对峙", color: "#a8741a", old: true }
 };
-/** 战场记号（标注的 mark 键）：留在地上的事，与挂在部队角上、跟着部队走的状态分开 */
-export const NOTE_MARKS: Record<NoteMark, { 名: string }> = { fire: { 名: "起火" }, sunk: { 名: "沉没" }, death: { 名: "阵亡" } };
+/** 战场记号（标注的 mark 键）：留在地上的事，与挂在部队角上、跟着部队走的状态分开。modern＝只在现代图的清单里出 */
+export const NOTE_MARKS: Record<NoteMark, { 名: string; modern?: true }> = { fire: { 名: "起火" }, sunk: { 名: "沉没" }, death: { 名: "阵亡" }, strike: { 名: "轰炸", modern: true } };
+/** 清单里列哪些记号；当前就是它（cur）时照列，否则「什么都不改就保存」会把它换掉 */
+export const noteMarkChoices = (modern: boolean, cur?: string | null): [NoteMark, string][] =>
+  (Object.keys(NOTE_MARKS) as NoteMark[]).filter(k => !NOTE_MARKS[k].modern || modern || k === cur).map(k => [k, NOTE_MARKS[k].名]);
 /** 地点在卡片、搜索与提示里的称呼：没写字的战场记号报记号名 */
 export const nodeTitle = (n: WorldNode): string => n.名称 || tget(NOTE_MARKS, n.mark)?.名 || n.id;
 /** 部队记号的形状名（含义由用户在设置里约定，存 meta.markNames） */

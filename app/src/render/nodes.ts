@@ -10,6 +10,7 @@ import { activeAt, evCurrentAt, evFutureAt, ownerAt } from "../core/time.ts";
 import { project, type Camera } from "../core/projection.ts";
 import { kmPerDeg, lonCos } from "../core/geo.ts";
 import { hexA, tget } from "../core/util.ts";
+import { drawRaid } from "./fire.ts";
 import { drawNoteMark, NOTE_MARK_DX, NOTE_MARK_R, noteMarkOf } from "./notemarks.ts";
 import type { LabelField } from "./labels.ts";
 import type { Meta, World, WorldNode } from "../core/types.ts";
@@ -241,7 +242,9 @@ export function drawNodes(
       const [lx, ly] = project(cam, n.lon, n.lat);
       const lf = ownerAt(n, yearNow), lc = lf ? fcolor(lf) : "#2c241b", mk = noteMarkOf(n), R = NOTE_MARK_R;
       if (mk) {
-        drawNoteMark(ctx, mk, lx, ly, lc); field.claim({ x: lx - R - 1, y: ly - R - 1, w: 2 * R + 2, h: 2 * R + 2 });
+        const a0 = ctx.globalAlpha;
+        if (opts.strike?.has(n)) ctx.globalAlpha = a0 * 0.35;   // 轰炸在放：剪影退成底影，炸点由 drawRaids 画在部队之上
+        drawNoteMark(ctx, mk, lx, ly, lc); ctx.globalAlpha = a0; field.claim({ x: lx - R - 1, y: ly - R - 1, w: 2 * R + 2, h: 2 * R + 2 });
         if (selected) { ctx.beginPath(); ctx.arc(lx, ly, R + 5, 0, 7); ctx.lineWidth = 2; ctx.strokeStyle = "#c0392b"; ctx.stroke(); }
       }
       if (!mk || String(n.名称 || "").trim()) drawNoteText(ctx, n, lx, ly, lc, selected, field);
@@ -317,4 +320,10 @@ export function drawNodeRanges(
     ctx.setLineDash([4, 4]); ctx.stroke(); ctx.setLineDash([]);
     ctx.restore();
   }
+}
+/** 轰炸的炸点：部队画完之后再画，否则正好被挨炸的部队盖住 */
+export function drawRaids(ctx: CanvasRenderingContext2D, cam: Camera, strike: ReadonlyMap<WorldNode, number>): void {
+  ctx.save(); ctx.globalAlpha = 0.95;
+  for (const [n, ms] of strike) { const [x, y] = project(cam, n.lon, n.lat); drawRaid(ctx, x, y, ms); }
+  ctx.restore();
 }

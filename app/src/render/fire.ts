@@ -1,7 +1,8 @@
-/* 开火线（Op.kind "fire"，战术图独立的线）：画线方向＝射击方向，线色＝射手的派系。
-   播放时弹药飞过去、炸开一颗星芒，时段没完就接着打下一发；停着、编辑与出图时画成一条线加目标跟前的星芒。 */
+/* 开火线（Op.kind "fire"，战术图独立的线）与轰炸记号（标注的 mark "strike"）在播放时的动画。
+   开火线：画线方向＝射击方向，线色＝射手的派系；播放时弹药飞过去、炸开一颗星芒，时段没完就接着打下一发；停着、编辑与出图时画成一条线加目标跟前的星芒。
+   轰炸：锚点四周几处先后炸开星芒，一轮接一轮；停着时是标注上的炸弹剪影（render/notemarks）。 */
 import { activeAt } from "../core/time.ts";
-import type { Op } from "../core/types.ts";
+import type { Op, Timed } from "../core/types.ts";
 
 type Pt = [number, number];
 const PAPER = "rgba(251,247,234,.92)", FLASH = "#e8791a", FLASH_EDGE = "#8f3a0d";
@@ -9,20 +10,27 @@ const PAPER = "rgba(251,247,234,.92)", FLASH = "#e8791a", FLASH_EDGE = "#8f3a0d"
 const FLY_MS = 480, BURST_MS = 360, GAP_MS = 420, STAGGER_MS = 110;
 const SHOT_MS = FLY_MS + BURST_MS, CYCLE_MS = SHOT_MS + GAP_MS;
 
-/** 正在放的开火线 → 这一发从哪一刻算起（播放钟，毫秒） */
-export type FireRun = Map<Op, number>;
-/** 推一帧：T＝图上时刻，now＝播放钟。返回要画动画的线与这一发走了多少毫秒（负＝还没打出去）。
+/** 轰炸一轮：星芒炸在锚点四周的哪里（px）、隔多久炸下一处 */
+const BLASTS: readonly Pt[] = [[-17, 2], [13, -9], [4, 15]], NEXT_MS = 190;
+export const RAID_MS = (BLASTS.length - 1) * NEXT_MS + BURST_MS, RAID_CYCLE_MS = RAID_MS + GAP_MS;
+
+/** 正在放的开火线（或轰炸）→ 这一发从哪一刻算起（播放钟，毫秒） */
+export type FireRun<K = Op> = Map<K, number>;
+/** 推一帧：T＝图上时刻，now＝播放钟。返回要画动画的线与这一发走了多少毫秒（负＝还没打出去） */
+export const fireTick = (run: FireRun, ops: readonly Op[], T: number, now: number): Map<Op, number> =>
+  tick(run, ops, o => o.kind === "fire", T, now, SHOT_MS, CYCLE_MS);
+/** 挑出 is 认的那些推一帧（开火线与 render/notemarks.strikeTick 共用）：shot＝一发多久，cycle＝隔多久再来。
     时段常常短过一发（播放里只亮几十毫秒），所以打出去的那一发走完才收 */
-export function fireTick(run: FireRun, ops: readonly Op[], T: number, now: number): Map<Op, number> {
-  const out = new Map<Op, number>();
+export function tick<K extends Timed>(run: FireRun<K>, items: readonly K[], is: (x: K) => boolean, T: number, now: number, shot: number, cycle: number): Map<K, number> {
+  const out = new Map<K, number>();
   let k = 0;
-  for (const op of ops) {
-    if (op.kind !== "fire") continue;
+  for (const op of items) {
+    if (!is(op)) continue;
     const i = k++, live = activeAt(op, T);
     let t0 = run.get(op);
     if (t0 === undefined) { if (!live) continue; run.set(op, t0 = now + (i % 4) * STAGGER_MS); }
-    if (!live && now - t0 >= SHOT_MS) { run.delete(op); continue; }
-    if (now - t0 >= CYCLE_MS) run.set(op, t0 += Math.floor((now - t0) / CYCLE_MS) * CYCLE_MS);
+    if (!live && now - t0 >= shot) { run.delete(op); continue; }
+    if (now - t0 >= cycle) run.set(op, t0 += Math.floor((now - t0) / cycle) * cycle);
     out.set(op, now - t0);
   }
   return out;
@@ -39,8 +47,8 @@ function cut(pts: Pt[], a: number, b: number): Pt[] {
   }
   return out;
 }
-/** 命中处的星芒：k＝大小倍数。描边用深橙，不用线色——派系色描在小星芒上会把橙色压灰 */
-function burst(ctx: CanvasRenderingContext2D, [x, y]: Pt, k: number): void {
+/** 命中处的星芒（轰炸记号的剪影里也用）：k＝大小倍数。描边用深橙，不用线色——派系色描在小星芒上会把橙色压灰 */
+export function burst(ctx: CanvasRenderingContext2D, [x, y]: Pt, k: number): void {
   ctx.beginPath();
   for (let i = 0; i < 16; i++) {
     const r = k * (i % 2 ? 2.8 : i % 4 ? 5.4 : 7.4), a = i * Math.PI / 8 + 0.2;
@@ -75,4 +83,22 @@ export function drawFireShot(ctx: CanvasRenderingContext2D, pts: Pt[], col: stri
   if (seg.length > 1) for (const [c, w, a] of [[PAPER, 5, 0.75], [col, 2.8, 1]] as [string, number, number][]) { ctx.globalAlpha = a0 * a; trace(ctx, seg); ctx.strokeStyle = c; ctx.lineWidth = w; ctx.stroke(); }
   ctx.globalAlpha = a0;
   ctx.beginPath(); ctx.arc(h[0], h[1], 3.6, 0, 7); ctx.strokeStyle = PAPER; ctx.lineWidth = 2.6; ctx.stroke(); ctx.fillStyle = FLASH; ctx.fill(); ctx.strokeStyle = col; ctx.lineWidth = 1.2; ctx.stroke();
+}
+/** 炸弹的外形：弹头朝 +y，原点在弹身正中，长约 13（停着时的记号剪影用） */
+export function bombPath(c: CanvasRenderingContext2D): void {
+  c.beginPath(); c.moveTo(0, 6.4); c.bezierCurveTo(2.4, 4.6, 3, 2.4, 2.8, 0); c.lineTo(1.3, -3.4); c.lineTo(3.2, -6.6); c.lineTo(-3.2, -6.6); c.lineTo(-1.3, -3.4); c.lineTo(-2.8, 0);
+  c.bezierCurveTo(-3, 2.4, -2.4, 4.6, 0, 6.4); c.closePath();
+}
+/** 轰炸这一轮（画在部队之上）：ms＝第几毫秒，(x, y)＝锚点 */
+export function drawRaid(ctx: CanvasRenderingContext2D, x: number, y: number, ms: number): void {
+  const a0 = ctx.globalAlpha;
+  ctx.lineJoin = "round";
+  BLASTS.forEach(([dx, dy], i) => {
+    const t = ms - i * NEXT_MS;
+    if (t < 0 || t >= BURST_MS) return;
+    const p = t / BURST_MS;
+    ctx.globalAlpha = a0 * (1 - p * p);
+    burst(ctx, [x + dx, y + dy], 0.9 + 1.5 * (1 - (1 - p) ** 2));
+  });
+  ctx.globalAlpha = a0;
 }

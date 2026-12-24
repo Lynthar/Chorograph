@@ -1,8 +1,8 @@
 /* 战场上发生的事：开火线（播放时的动画与停着的样子）、标注带的战场记号、部队「起火」状态、轨道归派系。 */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { drawFireLine, drawFireShot, fireTick, type FireRun } from "../src/render/fire.ts";
-import { drawNoteMark, NOTE_MARK_DX, noteMarkOf } from "../src/render/notemarks.ts";
+import { drawFireLine, drawFireShot, drawRaid, fireTick, RAID_MS, type FireRun } from "../src/render/fire.ts";
+import { drawNoteMark, NOTE_MARK_DX, noteMarkOf, strikeTick } from "../src/render/notemarks.ts";
 import { drawEdges, drawOps, drawShots } from "../src/render/edges.ts";
 import { drawOverlay } from "../src/render/overlay.ts";
 import { drawNodes, noteHit } from "../src/render/nodes.ts";
@@ -11,7 +11,7 @@ import { createLabelField } from "../src/render/labels.ts";
 import { legendItems } from "../src/render/legend.ts";
 import { pickNode } from "../src/render/pick.ts";
 import { addLabel, addOp, applyEdgeForm, applyNodeForm, opPts, removeFaction, type NodeFormValues } from "../src/app/editops.ts";
-import { EDGE_STYLE, nodeTitle, NOTE_MARKS, UNIT_STATUS } from "../src/core/constants.ts";
+import { EDGE_STYLE, nodeTitle, NOTE_MARKS, noteMarkChoices, UNIT_STATUS } from "../src/core/constants.ts";
 import type { Camera } from "../src/core/projection.ts";
 import type { Edge, Meta, NoteMark, Op, World, WorldNode } from "../src/core/types.ts";
 
@@ -91,9 +91,9 @@ describe("开火线", () => {
 describe("战场记号（标注的 mark）", () => {
   const V: NodeFormValues = { 名称: "", note: "", link: "", kv: "" };
   const m = (t: string): number => t.length * 10;
-  it("三种都画得出、互不相同；屏幕角标注与认不得的值不画", () => {
+  it("每种都画得出、互不相同；屏幕角标注与认不得的值不画", () => {
     const shapes = (Object.keys(NOTE_MARKS) as NoteMark[]).map(k => { const r = recorder(); drawNoteMark(r.ctx, k, 0, 0, "#123456"); assert.ok(r.log.length > 1, k); return JSON.stringify(r.log.map(q => q.pts)); });
-    assert.equal(new Set(shapes).size, 3);
+    assert.equal(new Set(shapes).size, 4);
     const n = { id: "a", type: "label", lon: 0, lat: 0, mark: "death" } as WorldNode;
     assert.equal(noteMarkOf(n), "death");
     assert.equal(noteMarkOf({ ...n, pin: "nw" }), null);
@@ -128,6 +128,39 @@ describe("战场记号（标注的 mark）", () => {
     assert.deepEqual(legendItems(w, 1, {}, meta).marks, ["death"]);
     assert.deepEqual(legendItems(w, 6, {}, meta).marks, ["fire", "death"]);
     assert.deepEqual(legendItems(w, 6, { notes: false }, meta).marks, []);
+  });
+});
+
+describe("轰炸记号", () => {
+  const n = { id: "s", type: "label", 名称: "54 次", lon: 0.1, lat: 0, mark: "strike", faction: "f", since: 1, until: 2 } as WorldNode, ORANGE = "#e8791a";
+  it("时段一到就开炸，时段过了那一轮也走完；屏幕角标注与别的记号不算", () => {
+    const run: FireRun<WorldNode> = new Map(), others = [{ ...n, pin: "nw" }, { ...n, mark: "fire" }] as WorldNode[];
+    assert.equal(strikeTick(run, [n, ...others], 0.5, 0).size, 0);
+    assert.deepEqual([...strikeTick(run, [n, ...others], 1.5, 100)], [[n, 0]]);
+    assert.equal(strikeTick(run, [n], 5, 100 + RAID_MS - 1).get(n), RAID_MS - 1);
+    assert.equal(strikeTick(run, [n], 5, 100 + RAID_MS).size, 0);
+    assert.equal(run.size, 0);
+  });
+  it("只有星芒在锚点四周先后炸开，没有落下的炸弹；一轮的头尾都不留东西", () => {
+    const at = (ms: number) => { const r = recorder(); drawRaid(r.ctx, 200, 200, ms); return r.log.filter(q => q.op === "fill").map(q => q.style); };
+    assert.deepEqual([at(-1), at(RAID_MS)], [[], []]);
+    for (let ms = 0; ms < RAID_MS; ms += 10) {
+      const fills = at(ms);
+      assert.ok(fills.length > 0, `第 ${ms} 毫秒什么都没画`);
+      assert.ok(fills.every(c => c === ORANGE), `第 ${ms} 毫秒画了星芒以外的东西`);
+    }
+  });
+  it("炸点画在部队之后；关了标注层就不画；停着时只有剪影", () => {
+    const w = world({ nodes: [n], units: [{ id: "u", 名称: "靶", kind: "linf", color: "#13579b", track: [{ t: 0, lon: 0.1, lat: 0 }] }] as unknown as World["units"] });
+    const run = (layers: Record<string, boolean>, strike?: Map<WorldNode, number>): unknown[] => { const r = recorder(); drawOverlay(r.ctx, cam, meta, w, 1.5, 1, { layers: { spots: false, contour: false, graticule: false, ...layers }, strike }); return r.log.map(q => q.style); };
+    const live = run({}, new Map([[n, RAID_MS - 20]]));
+    assert.ok(live.lastIndexOf(ORANGE) > live.indexOf("靶"));
+    assert.ok(!run({ notes: false }, new Map([[n, RAID_MS - 20]])).includes(ORANGE));
+    const still = run({}); assert.ok(still.lastIndexOf(ORANGE) < still.indexOf("靶") && still.includes("54 次"));
+  });
+  it("清单里只给现代图；古代图上当前就是它时照列", () => {
+    const keys = (m: boolean, cur?: string): string => noteMarkChoices(m, cur).map(c => c[0]).join();
+    assert.deepEqual([keys(true), keys(false), keys(false, "strike")], ["fire,sunk,death,strike", "fire,sunk,death", "fire,sunk,death,strike"]);
   });
 });
 

@@ -4,7 +4,7 @@
    语义自旧编辑面板原样转写；笔刷数值与画布上方 fprops 浮条同信号联动。 */
 import { CLIMATE_SWATCH } from "../core/climzone.ts";
 import { isGen2 } from "../core/gen2.ts";
-import { CLIMATE, CLIMATE_ORDER, DECOR, ECO, ECO_ORDER, EDGE_STYLE, LANDFORM, LANDFORM_ORDER, NODE_CATS, NODE_CAT_ORDER, NODE_STYLE, NOTE_MARKS, nodeCatOf, parseComposite } from "../core/constants.ts";
+import { CLIMATE, CLIMATE_ORDER, DECOR, ECO, ECO_ORDER, EDGE_STYLE, LANDFORM, LANDFORM_ORDER, NODE_CATS, NODE_CAT_ORDER, NODE_STYLE, nodeCatOf, noteMarkChoices, parseComposite } from "../core/constants.ts";
 import { calOf, eraPh, eraTy, fmtWhen, fmtWhenForm, parseWhenForm } from "../core/calendar.ts";
 import { DH_MAX_M, UPLIFT_FLOORS_M, UPLIFT_PEAKS_M, heightStepM, upliftOn } from "../core/elev.ts";
 import { erodeMode, erodePending, type ErodeMode } from "../core/erode.ts";
@@ -13,6 +13,7 @@ import { spanIssue } from "../core/validate.ts";
 import { useLayoutEffect } from "preact/hooks";
 import { addFaction, applyUplift, discardUplift, foldIntoErosion, putSpan, removePaintLayer } from "../app/editops.ts";
 import { stampPoolSig, poolAdd, poolRemove, fileToAsset } from "../app/stamps.ts";
+import { isModern } from "../core/units.ts";
 import type { Edge, Ecotype, Landform, Meta, NoteMark } from "../core/types.ts";
 import { addTypeSig, brushEraseSig, canRedoSig, canUndoSig, climPaintSig, decorKindSig, editObject, editSubSig, eraNewSig, erodePhaseSig, heightStepMSig, upliftPeakMSig, upliftModeSig, basinFloorMSig, isTacSig, linkFreeSig, linkFromSig, linkTypeSig, noteMarkSig,
   mutateWorld, noteFormWarn, paintFactionSig, paintLayerSig, paintTerrainSig, parseWhenInput, pickEditSub, pickLinkType, redoWorld, selSig, setLinkFree, showToast, terrainAxisOf, terrainAxisSig, undoWorld, worldSig,
@@ -410,7 +411,7 @@ export function DrawPane() {
       <div class="hint" id="draw-tip">
         {sub === "select" && <><b>默认＝选择</b>：点击选中 · 空白拖＝框选（Shift+拖＝强制框选）· 按住对象拖＝移动 · 方向键微调 · <kbd>Delete</kbd> 删除 · 点作战线＝选中开悬浮框（再点子工具可切换）</>}
         {sub === "add" && <>先选类型、点空白落点（缺省城市）；改名/归属/沿革在检查器表单（事件点＝落点后类型下拉换「事件」，标注走「注」子工具）</>}
-        {sub === "label" && <>点空白＝落自由文本标注（钟点/风向/兵力/争议注记…），检查器改 多行文本/字号/派系色/屏幕角固定，可配 ⏳时段分相位显示{isTacSig.value && <>；也可落一个<b>战场记号</b>（起火 / 沉没 / 阵亡）</>}</>}
+        {sub === "label" && <>点空白＝落自由文本标注（钟点/风向/兵力/争议注记…），检查器改 多行文本/字号/派系色/屏幕角固定，可配 ⏳时段分相位显示{isTacSig.value && <>；也可落一个<b>战场记号</b>（起火 / 沉没 / 阵亡{isModern(worldSig.value?.meta) ? " / 轰炸" : ""}）</>}</>}
         {sub === "unit" && <>兵棋部队：军面板<b>「＋ 新增部队」</b>先入列表（未入场），按住列表项<b>拖入地图放置</b>；按住图上部队<b>拖动＝记录当日位置</b>（先把时间轴拖到目标日）；同日重拖＝改写航点；<b>Shift+拖</b>＝框选；<kbd>Delete</kbd>＝删部队</>}
         {sub === "terrain" && <>各页分开涂：🗺地貌／🌿生态（随笔落布景印章）／⛰高程＝抬升·下切（<kbd>E</kbd> 换向）{isTacSig.value ? null : <>／气候（只改配色、林线与雪线）</>}</>}
         {sub === "link" && <>选类型：河流/工事＝自由画线（拖动，不必锚地点）· 道路/轨道/商路＝地点连地点，或手画折线</>}
@@ -424,7 +425,7 @@ export function DrawPane() {
       {sub === "link" && <LinkCtx />}
       {sub === "label" && isTacSig.value && (
         <div class="chips" role="group" aria-label="落什么">
-          {[["", "文字"] as const, ...Object.entries(NOTE_MARKS).map(([k, d]) => [k as NoteMark, d.名] as const)].map(([k, t]) => (
+          {[["", "文字"] as const, ...noteMarkChoices(isModern(worldSig.value?.meta), noteMarkSig.value)].map(([k, t]) => (
             <button key={k} type="button" class="ch tr" aria-pressed={noteMarkSig.value === k} onClick={() => { noteMarkSig.value = k; }}>{t}</button>
           ))}
         </div>

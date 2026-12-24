@@ -15,7 +15,7 @@ import { drawRanges, drawUnitUnder, drawUnits } from "./units.ts";
 import { layoutUnits, unitSelSet } from "./unitlayout.ts";
 import { drawFactions, type LoopBudget } from "./factions.ts";
 import { drawEdges, drawOps, drawShots } from "./edges.ts";
-import { drawNodes, drawNodeRanges, drawPinnedNotes } from "./nodes.ts";
+import { drawNodes, drawNodeRanges, drawPinnedNotes, drawRaids } from "./nodes.ts";
 import { claimOutside, createLabelField } from "./labels.ts";
 import { drawSpotHeights } from "./spots.ts";
 import { drawContourLabels } from "./contourlab.ts";
@@ -67,6 +67,7 @@ export interface OverlayOpts {
   rivers?: TerrainRivers;             // 地形渲染器本帧当水画的河（renderer.terrainOpts 的那一份）：这些段叠加层不再画线
   editing?: boolean;                  // 编辑模式：全部地点可见（对齐旧 nodeVisible）
   loopBudget?: LoopBudget;            // 涂域环首算的本帧额度（缺省＝一次算全）
+  strike?: ReadonlyMap<WorldNode, number>;   // 播放中的轰炸记号 → 这一轮走了多少毫秒（同 fire）
   fire?: ReadonlyMap<Op, number>;     // 播放中的开火线 → 这一发走了多少毫秒（外壳按播放钟推；缺省＝全画成停着的样子）
   chrome?: FrameRect;                 // 图名、比例尺、屏幕角标注排在哪个框里（CSS px；缺省＝整个视口；整幅出图时是图幅那一块）
 }
@@ -122,6 +123,7 @@ export function drawOverlay(
         { labels: on("labels"), sel: focus, legs: opts.unitLegs, labelField: field, detect: opts.detect,
           handleUnit: opts.editing ? (opts.unitSelId || null) : null });   // 朝向箭头尖的拖动手柄（同圈手柄之规：编辑态选中对象才出）
       if (opts.fire && opts.fire.size && on("arrows")) drawShots(ctx, c2, world, opts.fire);
+      if (opts.strike && opts.strike.size && on("nodes") && on("notes")) drawRaids(ctx, c2, opts.strike);
       if (on("spots") && opts.grid && opts.wsurf) drawSpotHeights(ctx, c2, meta, opts.spotTable || null, opts.grid, opts.wsurf, field, opts.contourStep || 0, on("terrain") && on("contour"));   // 标高点占位：让地名与部队
       if (on("terrain") && on("contour") && opts.ruleField && opts.grid && opts.wsurf)   // 等高线注记**最后**占位：让地名、部队与标高点（线由地形渲染器画，故并 terrain 门）
         drawContourLabels(ctx, c2, meta, opts.ruleField, opts.grid, opts.wsurf, field, opts.contourStep || 0);
