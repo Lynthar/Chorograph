@@ -47,12 +47,13 @@ function decode(s: Snap): World {
 }
 
 export interface History {
-  /** 压入 w 的快照；序列化失败＝放弃这步撤销并返 false */
+  /** 压入 w 的快照、清掉重做；序列化失败＝放弃这步撤销并返 false */
   push(w: World): boolean;
   undo(cur: World): World | null;
   redo(cur: World): World | null;
-  dropLast(): void;   // 丢弃最近一步 undo 快照（空笔刷回收：起笔已 push 但整笔无改动）
-  /** 弹出最近一步 undo 快照：cur 与它不同＝返还原的世界（编辑中途抛错时回滚用），相同返 null */
+  /** 收回刚压的那一步（空笔：起笔已 push 但整笔无改动），它清掉的重做放回去 */
+  dropLast(): void;
+  /** 收回刚压的那一步，它清掉的重做放回去：cur 与它不同＝返还原的世界（编辑中途抛错、手势作罢），相同返 null */
   revert(cur: World): World | null;
   canUndo(): boolean;
   canRedo(): boolean;
@@ -63,6 +64,8 @@ export interface History {
 
 export function createHistory(max = UNDO_MAX): History {
   const undo: Snap[] = [], redo: Snap[] = [];
+  let cut: Snap[] = [];   // 最近一次 push 清掉的重做：那一步什么都没改就被收回时，重做照旧接得上
+  const uncut = (): void => { redo.push(...cut); cut = []; };
   const put = (arr: Snap[], w: World): void => { arr.push(encode(w, arr[arr.length - 1])); };
   const retained = (arr: Snap[]): number =>
     arr.reduce((a, s, i) => a + s.o.length + (i > 0 && arr[i - 1].t === s.t ? 0 : s.t.length), 0);
@@ -71,30 +74,33 @@ export function createHistory(max = UNDO_MAX): History {
       try {
         put(undo, w);
         if (undo.length > max) undo.shift();
-        redo.length = 0;
+        cut = redo.splice(0);
         return true;
       } catch { return false; /* 序列化失败=放弃这步撤销，不阻塞编辑 */ }
     },
     undo(cur) {
+      cut = [];
       if (!undo.length) return null;
       try { put(redo, cur); } catch { /* 同上 */ }
       return decode(undo.pop()!);
     },
     redo(cur) {
+      cut = [];
       if (!redo.length) return null;
       try { put(undo, cur); } catch { /* 同上 */ }
       return decode(redo.pop()!);
     },
-    dropLast() { if (undo.length) undo.pop(); },
+    dropLast() { if (undo.pop()) uncut(); },
     revert(cur) {
       const s = undo.pop();
       if (!s) return null;
+      uncut();
       try { const c = encode(cur, s); if (c.t === s.t && c.o === s.o && c.s === s.s) return null; } catch { /* 串不出来＝按改过处理 */ }
       return decode(s);
     },
     canUndo: () => undo.length > 0,
     canRedo: () => redo.length > 0,
-    clear() { undo.length = 0; redo.length = 0; },
+    clear() { undo.length = 0; redo.length = 0; cut = []; },
     stats() { return { steps: undo.length + redo.length, bytes: retained(undo) + retained(redo) }; }
   };
 }

@@ -65,12 +65,12 @@ export function segIntersectsRect(x0: number, y0: number, x1: number, y1: number
   return segClipRect(x0, y0, x1, y1, xMin, yMin, xMax, yMax) !== null;
 }
 
-/** 射线法：点是否在多边形内 */
+/** 射线法：点是否在多边形内（向右的射线每穿一条边翻转一次） */
 export function pointInPoly(x: number, y: number, pts: Pt[]): boolean {
   let c = false;
   for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
     const xi = pts[i][0], yi = pts[i][1], xj = pts[j][0], yj = pts[j][1];
-    if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) c = true;
+    if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) c = !c;
   }
   return c;
 }

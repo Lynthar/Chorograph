@@ -13,18 +13,19 @@ import { fieldCacheGet, fieldCachePut } from "../data/fieldcache.ts";
 import { tileCacheGet, tileCachePut } from "../data/tilecache.ts";
 import { mesoCacheGet, mesoCachePut } from "../data/mesocache.ts";
 import { createTileManager } from "./tiles.ts";
-import { worldSig, yearSig, gridVerSig, edgeSeaSig, erodePhaseSig, erodeProgSig, rendererSig, ruleFieldSig, tilesDownSig, mesoDownSig, cellsVerSig, inStroke, mutateWorldLive, readOnlySig, selSig } from "../app/state.ts";
+import { worldSig, yearSig, gridVerSig, edgeSeaSig, erodePhaseSig, erodeProgSig, rendererSig, ruleFieldSig, tilesDownSig, mesoDownSig, cellsVerSig, inStroke, loadStageSig, mutateWorldLive, readOnlySig, selDecor, selNode, selSig, selUnit } from "../app/state.ts";
 import { syncGenRivers } from "../app/editops.ts";
 import { terrMetaKey } from "../app/history.ts";
 import { $ } from "./dom.ts";
 import { singleFlight } from "./singleflight.ts";
 import type { ShellCtx } from "./ctx.ts";
 import type { TerrainRenderer } from "../render/renderer.ts";
-import { clampView, minDppFor, viewCosK, type Camera } from "../core/projection.ts";
+import { clampView, minDppFor, project, viewCosK, visibleWorldCopies, type Camera } from "../core/projection.ts";
 import { scaleProfile } from "../core/scale.ts";
 import { lonCos } from "../core/geo.ts";
 import { frameView } from "../core/frame.ts";
 import { spanCrossed } from "../core/time.ts";
+import { unitPos } from "../core/units.ts";
 import type { BBox, HeightOverride, Meta, TerrainOverride, World } from "../core/types.ts";
 
 export interface Host {
@@ -41,8 +42,8 @@ export interface Host {
   /** 当前帧相机（投影/拾取共用参数包） */
   cam(): Camera;
   /** 写相机的唯一入口：clampView（坏值与球面折回）→ 图页取景（core/frame.frameView）。
-      带 degPerPx＝设缩放，放大那头钳到 dppRange().min；缺＝只挪位置、不改缩放（可见区变了重新取景就走这一支） */
-  setView(v: { lon0: number; lat0: number; degPerPx?: number }): void;
+      带 degPerPx＝设缩放，放大那头钳到 dppRange().min；缺＝只挪位置、不改缩放（可见区变了重新取景就走这一支）。hold 见 frameView */
+  setView(v: { lon0: number; lat0: number; degPerPx?: number }, hold?: boolean): void;
   /** 缩放两头（度/像素）：min＝放大到底（core/projection.minDppFor），max＝缩小到底（全图整屏留一成余量，且不低于本图的开图缩放） */
   dppRange(): { min: number; max: number };
   /** 重建地形网格与高程场并上传渲染器（无世界=程序化兜底参数） */
@@ -66,15 +67,20 @@ export interface Host {
 export function createHost(ctx: ShellCtx): Host {
   const { canvas, ov } = ctx;
   const wrap = $("canvasWrap");
-  let seenW = 0, seenH = 0;   // 上次 resize 见到的可见区 CSS 尺寸
+  /** 选中的对象被开着的面板盖住时，挪到离可见区边沿这么远（CSS px） */
+  const COVER_PAD_PX = 48;
+  let seen = { l: 0, t: 0, w: 0, h: 0, win: "" };   // 上次 resize 见到的可见区（页面坐标与 CSS 尺寸）与窗口尺寸
   /* 画布后备存储只增不减，CSS 盒随存储（style 宽高＝存储÷DPR），可见区（canvasWrap，overflow:hidden）裁掉多出的部分：
      改画布宽高＝同步重分配 GPU 缓冲，核显上每次 15～45 ms，检查器滑开/滑拢的 0.22 s 过渡逐帧触发十来次就是一串卡顿；
      可见区缩小只换视口与取景（渲染器按 pxSize 只画左上一块），不碰缓冲。DPR 变了才整个重分配。 */
   function resize(): void {
     const dpr = Math.max(1, devicePixelRatio || 1);   // 重读：缩放/换屏后 devicePixelRatio 变，帧内各处每帧读 ctx 自动跟新
     const [cw, ch] = cssSize();
-    if (dpr === ctx.DPR && cw === seenW && ch === seenH) return;
-    seenW = cw; seenH = ch;
+    if (dpr === ctx.DPR && cw === seen.w && ch === seen.h) return;
+    const box = wrap.getBoundingClientRect(), was = seen;
+    seen = { l: box.left, t: box.top, w: cw, h: ch, win: innerWidth + "x" + innerHeight };
+    /* 窗口没变、可见区变了＝面板开合。加载页与图库页盖着时图面看不见，照旧保持视中心：开新图时上一张图的检查器正在收起 */
+    const panel = was.w > 0 && was.win === seen.win && !loadStageSig.peek() && !ctx.libOpen;
     const w = Math.round(cw * dpr), h = Math.round(ch * dpr);
     if (dpr !== ctx.DPR || w > canvas.width || h > canvas.height) {
       const W = dpr !== ctx.DPR ? w : Math.max(w, canvas.width), H = dpr !== ctx.DPR ? h : Math.max(h, canvas.height);
@@ -87,10 +93,29 @@ export function createHost(ctx: ShellCtx): Host {
     /* 可见区变了取景就变（检查器滑开后图廓不许因视口变窄而越界）。开图前不钳：ctx.meta 还是占位图幅，
        深链写进 ctx.view 的坐标会被拉到占位图幅上，等 setWorld 按真图幅取景。
        只递位置不递缩放：放大上限里的小图护栏随可见区变，递了＝检查器一滑开画面自己退一档 */
-    if (worldSig.peek()) setView({ lon0: ctx.view.lon0, lat0: ctx.view.lat0 });
+    if (worldSig.peek()) { if (panel) holdView(was); else setView({ lon0: ctx.view.lon0, lat0: ctx.view.lat0 }); }
     /* 立即同步补画：ResizeObserver 回调跑在当帧 rAF 之后——重分配后的空画布若等下一帧才画，空白帧会先被合成上屏；
        没重分配时取景也已随可见区变，同帧画上免得地图慢一拍才归中。 */
     if (ctx.repaint) ctx.repaint();
+  }
+  /* 面板（检查器、抽屉、时间坞的细轨）开合：图面在屏幕上不动，视中心按可见区左上角与尺寸的变化平移过去——保持视中心的话检查器一滑开
+     图面就在光标下横移半个检查器宽，原地再点就点空。选中的那一个对象要被盖住时，图面只跟着面板挪到它露出来为止 */
+  function holdView(was: typeof seen): void {
+    const k = ctx.view.degPerPx, dl = seen.l - was.l, dr = dl + seen.w - was.w;
+    setView({ lon0: ctx.view.lon0 + (dl + dr) / 2 * k / cosk(), lat0: ctx.view.lat0 - (seen.t - was.t + (seen.h - was.h) / 2) * k }, true);
+    const p = selPoint();
+    if (!p) return;
+    const r = seen.w - COVER_PAD_PX;
+    for (const lonShift of visibleWorldCopies(cam(), ctx.meta)) {
+      const x = project({ ...cam(), lonShift }, p.lon, p.lat)[0], x0 = x + dl;   // x0＝它在原来的可见区里的位置
+      const over = x0 < 0 || x0 > was.w ? 0 : dr < 0 && x > r ? x - r : dl > 0 && x < COVER_PAD_PX ? x - COVER_PAD_PX : 0;
+      if (over) { setView({ lon0: ctx.view.lon0 + over * k / cosk(), lat0: ctx.view.lat0 }, true); return; }
+    }
+  }
+  /** 选中的那一个对象在哪；连线、派系与框选的一组没有单个位置＝null */
+  function selPoint(): { lon: number; lat: number } | null {
+    const w = worldSig.peek(), s = selSig.peek(), u = selUnit(w, s);
+    return u ? unitPos(u, yearSig.peek()) : selNode(w, s) || selDecor(w, s);
   }
   function cssSize(): [number, number] { return [wrap.clientWidth, wrap.clientHeight]; }
   function pxSize(): [number, number] { const [w, h] = cssSize(); return [Math.round(w * ctx.DPR), Math.round(h * ctx.DPR)]; }
@@ -620,10 +645,10 @@ export function createHost(ctx: ShellCtx): Host {
       ? Math.max((bb.lonMax - bb.lonMin) * lonCos(ctx.meta, (bb.latMin + bb.latMax) / 2) / w, (bb.latMax - bb.latMin) / h) * 1.1 : 0.5;
     return { min: minDppFor(ctx.meta, fit), max: Math.max(fit, ctx.meta.view?.degPerPx0 || 0) };
   }
-  function setView(v: { lon0: number; lat0: number; degPerPx?: number }): void {
+  function setView(v: { lon0: number; lat0: number; degPerPx?: number }, hold?: boolean): void {
     const [w, h] = cssSize();
     const degPerPx = v.degPerPx == null ? ctx.view.degPerPx : Math.max(v.degPerPx, dppRange().min);
-    const c = frameView({ ...clampView(v, ctx.meta), degPerPx }, ctx.meta, w, h);
+    const c = frameView({ ...clampView(v, ctx.meta), degPerPx }, ctx.meta, w, h, hold);
     ctx.view.lon0 = c.lon0; ctx.view.lat0 = c.lat0; ctx.view.degPerPx = degPerPx;
   }
   function syncTiles(): void { tiles.setView(viewBB(), ctx.view.degPerPx); }

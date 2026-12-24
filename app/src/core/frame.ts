@@ -49,23 +49,24 @@ export function clampToFrame(f: Frame, lon: number, lat: number): [number, numbe
   return [wrapLon(past <= 360 - lonOffset(f, lon) ? f.lonMax : f.lonMin, false), la];
 }
 
-/** 一个轴上的取景：图幅装得下就居中；装不下时图廓边至多进到视口内 slack（单位与 c 同为度） */
-function fitAxis(c: number, lo: number, hi: number, half: number, slack: number): number {
-  if (hi - lo <= 2 * half) return (lo + hi) / 2;
+/** 一个轴上的取景：图幅装得下就居中（hold＝不居中，只挪到整个看得见）；装不下时图廓边至多进到视口内 slack（单位与 c 同为度） */
+function fitAxis(c: number, lo: number, hi: number, half: number, slack: number, hold: boolean): number {
+  if (hi - lo <= 2 * half) return hold ? Math.max(hi - half, Math.min(lo + half, c)) : (lo + hi) / 2;
   return Math.max(lo + half - slack, Math.min(hi - half + slack, c));
 }
 
-/** 相机取景：在 clampView 之后调。w/h＝可见区 CSS 像素；球面结果经度折回 [-180,180)、纬度守 ±VIEW_LAT_MAX */
-export function frameView(view: ViewState, meta: Meta | undefined, w: number, h: number): { lon0: number; lat0: number } {
+/** 相机取景：在 clampView 之后调。w/h＝可见区 CSS 像素；球面结果经度折回 [-180,180)、纬度守 ±VIEW_LAT_MAX。
+    hold＝面板开合时的取景：装得下的图幅停在原处不居中，否则检查器一滑开图面就在光标下横移 */
+export function frameView(view: ViewState, meta: Meta | undefined, w: number, h: number, hold = false): { lon0: number; lat0: number } {
   const f = mapFrame(meta), dpp = view.degPerPx;
-  let lat0 = fitAxis(view.lat0, f.latMin, f.latMax, h / 2 * dpp, FRAME_SLACK * h * dpp);
+  let lat0 = fitAxis(view.lat0, f.latMin, f.latMax, h / 2 * dpp, FRAME_SLACK * h * dpp, hold);
   if (f.sphere) lat0 = Math.max(-VIEW_LAT_MAX, Math.min(VIEW_LAT_MAX, lat0));
   if (f.wrap) return { lon0: view.lon0, lat0 };
   const k = f.sphere ? Math.cos(toRad(lat0)) : 1;
   const half = w / 2 * dpp / k, slack = FRAME_SLACK * w * dpp / k;
-  if (!f.sphere) return { lon0: fitAxis(view.lon0, f.lonMin, f.lonMax, half, slack), lat0 };
+  if (!f.sphere) return { lon0: fitAxis(view.lon0, f.lonMin, f.lonMax, half, slack, hold), lat0 };
   const s = 360 * Math.round((view.lon0 - (f.lonMin + f.lonMax) / 2) / 360);   // 离视中心最近的那份图幅拷贝
-  return { lon0: wrapLon(fitAxis(view.lon0 - s, f.lonMin, f.lonMax, half, slack) + s, false), lat0 };
+  return { lon0: wrapLon(fitAxis(view.lon0 - s, f.lonMin, f.lonMax, half, slack, hold) + s, false), lat0 };
 }
 
 /** 相机（带 lonShift＝其中一份世界拷贝）下那份图幅的屏幕矩形；满经跨的图东西无界 */

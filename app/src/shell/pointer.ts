@@ -2,13 +2,13 @@
    浏览左拖/中键/Space+左拖=平移；编辑·选择空白拖=框选（Shift=强制框选）；
    按住地点/布景/部队=拖移；连线可点点或拖拽成线；其余工具空白按下只作点击。
    模块内闭持全部拖拽/笔迹瞬态；frame 经 PointerView 只读画线笔迹/框选/光标位。 */
-import { unproject, zoomAtView, panByView, viewCosK } from "../core/projection.ts";
+import { unproject, zoomAtView, panByView, viewCosK, type ViewState } from "../core/projection.ts";
 import { frameRectsPx, inFrame, mapFrame } from "../core/frame.ts";
-import { nodeTitle, ALL_KINDS, CERTAINTY, EDGE_STYLE, EVENT_TYPES, NODE_STYLE, UNIT_STATUS, DECOR_BASE, ECO, canonComposite, parseComposite, terrainProps } from "../core/constants.ts";
+import { nodeTitle, ALL_KINDS, CERTAINTY, EDGE_STYLE, EVENT_TYPES, NODE_STYLE, UNIT_STATUS, DECOR_BASE, ECO, OP_KIND, canonComposite, parseComposite, terrainProps } from "../core/constants.ts";
 import { paintStep } from "../core/territory.ts";
 import { climateAt, zoneIndex, zoneStep } from "../core/climzone.ts";
 import { BRUSH_NOTCHES, brushRadiusCells, brushDabStepDeg, interpolatePath } from "../core/brush.ts";
-import { adjacentPhaseT, ownerAt, phasesOf } from "../core/time.ts";
+import { activeAt, adjacentPhaseT, ownerAt, phasesOf } from "../core/time.ts";
 import { calOf, fmtWhen } from "../core/calendar.ts";
 import { elevUnitM, elevSmooth, heightStepM, hovCover, upliftOn } from "../core/elev.ts";
 import { isGen2 } from "../core/gen2.ts";
@@ -26,11 +26,11 @@ import { worldSig, yearSig, selSig, hoverSig, layersSig, selNode, selEdge, selUn
   opDrawSig, opSelSig, selectOp, clearOpSel, cancelOpDraw, routePtsSig,
   addTypeSig, paintFactionSig, paintLayerSig, paintTerrainSig, terrainAxisSig, terrainAxisOf, climPaintSig, decorKindSig, decorSizeSig,
   brushSizeSig, brushEraseSig, decorEraseSig, decorEraseRadiusPx, eraNewSig, heightStepMSig, upliftPeakMSig, upliftModeSig, basinFloorMSig,
-  mutateWorld, mutateWorldLive, pushHistoryOnce, beginStroke, endStroke, undoWorld, redoWorld,
-  deleteNodeAt, deleteUnitAt, deleteEdgeIdx, deleteDecorAt,
+  mutateWorld, mutateWorldLive, pushHistoryOnce, beginStroke, endStroke, cancelStep, undoWorld, redoWorld,
+  deleteNodeAt, deleteUnitAt, deleteEdgeIdx, deleteDecorAt, deleteSelOp,
   type EditSub, type Sel }
   from "../app/state.ts";
-import { addNode, addEdge, addFreeEdge, addLabel, addOp, addDecor, addAsset, applyEra, removeNode, removeOp,
+import { addNode, addEdge, addFreeEdge, addLabel, addOp, addDecor, addAsset, applyEra, opsOf, removeNode,
   removeDecor, removeUnit, setUnitWaypoint, setUnitRing, setUnitFacing, setNodeRangeKm, setNodeVision, moveNode, moveDecor, dataLon, paintTerrainPath, paintHeightPath, paintUpliftPath, paintClimatePath }
   from "../app/editops.ts";
 import { poolGet } from "../app/stamps.ts";
@@ -40,13 +40,14 @@ import { $ } from "./dom.ts";
 import type { ShellCtx } from "./ctx.ts";
 import type { Host } from "./host.ts";
 import type { LibraryIO } from "./library.ts";
-import type { Edge, World, WorldNode } from "../core/types.ts";
+import type { Decor, Edge, World, WorldNode } from "../core/types.ts";
 
 /** 画的盆的结局在光标读数里的说法（下标同 core/gen2.BasinWaters 的 kind） */
 const BASIN_KIND = ["外流湖", "咸湖", "盐滩", "被海灌进"] as const;
 
 /* —— 拖拽/笔迹瞬态（每帧读写，不进 signals）—— */
-interface PanDrag { x: number; y: number; lon0: number; lat0: number; click: boolean }
+/** x/y/lon0/lat0＝折算的起点；px/py 与 seen＝上一次移动到的位置与当时的视角；downX/downY＝按下处（click＝没拖开就松手算点击） */
+interface PanDrag { x: number; y: number; lon0: number; lat0: number; px: number; py: number; seen: ViewState; downX: number; downY: number; click: boolean }
 interface OpStroke { pts: [number, number][]; lastX: number; lastY: number; free?: Edge["type"] }   // free=自由画连线笔迹（收笔入该型 pts 边），否则作战线
 interface BoxSel { x0: number; y0: number; x1: number; y1: number; moved: boolean; decorOnly?: boolean }   // decorOnly=布景子工具的框选（只圈布景）
 interface PaintStroke { mask: PaintMask; fid: string; idx: number; lastX: number; lastY: number }   // lastX/Y=上一个指针位置（插值锚点，见 strokePath）
@@ -54,14 +55,15 @@ interface DecorStroke { erase: boolean; lastX: number; lastY: number }   // last
 /* 对象拖动的共同瞬态：x0/y0=按下点（画布 CSS px）、pushed=已越死区并记过一步撤销。
    死区见 ARM_PX / armDrag——点选带手抖不该算一次编辑。 */
 interface ObjDrag { x0: number; y0: number; pushed: boolean }
-interface MultiDrag extends ObjDrag { sx: number; sy: number; t: number;
-  orig: { id: string; lon0: number; lat0: number }[];        // 框选中的地点原位（moveNode 按位移整组平移）
-  uorig: { id: string; lon0: number; lat0: number }[];       // 框选中的部队在起手时刻的原位（拖动改写该时刻航点）
-  dorig: { id: string; lon0: number; lat0: number }[] }      // 框选中的布景原位（moveDecor 按位移整组平移）
+/** 拖着走的对象（一个或框选的一组）：各记起手时的原位，按光标走过的经纬差平移——拿光标处当新位置会让抓着边角的对象先跳一截 */
+interface MoveDrag extends ObjDrag { sx: number; sy: number; t: number;
+  orig: { id: string; lon0: number; lat0: number }[];        // 地点
+  uorig: { id: string; lon0: number; lat0: number }[];       // 部队在起手时刻的位置（拖动改写该时刻航点）
+  dorig: { id: string; lon0: number; lat0: number }[];       // 布景
+  next?: string }                                            // 按在一摞里选中的那支上：没拖就松手，轮到这一支
 type RangeDrag = RingHit & ObjDrag;
 /** 拖朝向箭头尖：旋转中心＝部队位置；记号中心、杆起点离它多远、一倍箭头多长（屏幕 px，按下那一刻的）用来把光标距离折成长短倍数 */
 type FacingDrag = { id: string; lon: number; lat: number; mx: number; my: number; ext: number; len1: number } & ObjDrag;
-type IdDrag = { id: string; next?: string } & ObjDrag;   // next＝按在一摞里选中的那支上：没拖就松手，轮到这一支
 
 /** frame 每帧只读的交互视图（画线预览/框选矩形/笔刷环定位共用） */
 export interface PointerView {
@@ -88,8 +90,8 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     setView(zoomAtView(ctx.view, ctx.meta, w, h, x, y, f, z.max, z.min));
   };
 
-  /* 悬停速览提示（v0.14 #tip）：部队/地点/连线 hover 出小卡；拖动/绘制时隐藏。
-     部队优先同 clickAt 之序（画在最上层者先答），故战术图上悬停部队即知可点。 */
+  /* 悬停速览提示（v0.14 #tip）：部队/地点/作战线/连线 hover 出小卡；拖动/绘制时隐藏。
+     次序与门同 clickAt（画在最上层者先答）：浮签说的就是点下去选中的那一个 */
   const tip = $("tip");
   const updateTip = (x: number, y: number, nd: WorldNode | null): void => {
     const world = worldSig.value;
@@ -97,7 +99,8 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     const layers = layersSig.peek(), yearNow = yearSig.peek();
     const inside = onMap(x, y);
     const uh = inside ? unitAt(world, x, y) : null, un = uh && (uh.held || uh.u);
-    const ed = inside && !un && !nd ? pickEdge(cam(), ctx.meta, world, yearNow, x, y, layers) : null;
+    const oh = inside && !un && !nd ? opAt(world, x, y) : null, op = oh && opsOf(world, oh.evId)![oh.i];
+    const ed = inside && !un && !nd && !op ? pickEdge(cam(), ctx.meta, world, yearNow, x, y, layers) : null;
     /* 可靠性后缀（柱B）：确证不出字（缺省无须声明），推断/传说才标——同检查器卡片之规 */
     const certSuf = (v: unknown): string => { const c = tget(CERTAINTY, v); return c ? ` · ${esc(c.名)}` : ""; };
     let html = "";
@@ -124,6 +127,9 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
       const pop = (!isEv && nd.字段 && nd.字段.人口) ? ` · 人口 ${esc(nd.字段.人口)}` : "";
       html = `<b>${esc(nodeTitle(nd))}</b> ${isEv ? `${esc(et.sym)}${esc(et.名)}` : esc(s.名)}${isEv && nd.year != null ? ` · ${esc(fmtWhen(calOf(ctx.meta.calendar), ctx.meta.mapKind === "tactical", nd.year, true))}` : ""}` +
         `${f ? ` · ${esc(f.名称 || f.id)}` : (isEv ? "" : " · 中立")}${pop}${certSuf(nd.certainty)}${isEv && nd.result ? `<br>${esc(nd.result)}` : ""}`;
+    } else if (op) {
+      const 名 = (tget(OP_KIND, op.kind) || OP_KIND.attack).名, nm = [op.troop, op.label].filter(Boolean).join(" · "), f = op.side ? world.factions.find(q => q.id === op.side) : null;
+      html = `<b>${esc(nm || 名)}</b>${nm ? ` · ${esc(名)}` : ""}${f ? ` · ${esc(f.名称 || f.id)}` : ""}`;
     } else if (ed) {
       const st = tget(EDGE_STYLE, ed.edge.type) || { 名: ed.edge.type };
       const a = world.nodes.find(q => q.id === ed.edge.from), b = world.nodes.find(q => q.id === ed.edge.to);
@@ -147,14 +153,12 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     if (hoverSig.peek()) hoverSig.value = null;
   });
 
-  let drag: PanDrag | null = null, nodeDrag: IdDrag | null = null,
+  let drag: PanDrag | null = null, moveDrag: MoveDrag | null = null,
     paintStroke: PaintStroke | null = null, opStroke: OpStroke | null = null,
     terrainStroke: { lastX: number; lastY: number; wiped: { n: number } } | null = null, decorStroke: DecorStroke | null = null,
-    boxSel: BoxSel | null = null, multiDrag: MultiDrag | null = null,
-    unitDrag: IdDrag | null = null, rangeDrag: RangeDrag | null = null, facingDrag: FacingDrag | null = null,
+    boxSel: BoxSel | null = null, rangeDrag: RangeDrag | null = null, facingDrag: FacingDrag | null = null,
     mxy: [number, number] | null = null;
   let spaceHeld = false, linkDrag: { fromId: string; x: number; y: number; moved: boolean } | null = null,
-    decorDrag: IdDrag | null = null,
     clickTrack: { x: number; y: number; moved: boolean } | null = null, nudgeT = 0,
     ecoSprayLast: { x: number; y: number } | null = null,   // 生态笔播撒印章的上次落点（按间距节流，避免每帧堆章）
     ecoSweepLast: { x: number; y: number } | null = null;   // 生态笔异生态扫除的上次位置（O(布景数)/次，不能每个插值点都跑一遍）
@@ -172,18 +176,26 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
   };
   /* 拾取门（点选/悬停/框选与绘制同一套可见性）：图层显隐 + 编辑态全见/浏览态 rank 缩放门——
      关掉的层不再"隐形可选"；部队/布景拾取同规则在各调用点看 units/decor 层。 */
-  const pickGate = () => ({ layers: layersSig.peek(), editing: modeSig.peek() === "edit" });
+  const pickGate = () => ({ layers: layersSig.peek(), editing: modeSig.peek() === "edit", sel: new Set(selMembers(selSig.peek()).nodeIds) });
   /* 图廓外是纸：点击、悬停、落点在那里一律无效，只认平移。判据与遮罩同一个 core/frame.inFrame */
   const onMap = (x: number, y: number): boolean => {
     const ll = unproject(cam(), x, y);
     return inFrame(mapFrame(ctx.meta), ll[0], ll[1]);
   };
   const decorPickable = () => layersSig.peek().decor !== false;
+  const decorStep = (): number => ctx.grid ? ctx.grid.step : 1;   // 印章尺度随格距，与叠加层给 drawDecor 的同一个
+  /** 点到的布景：层关着＝点不到 */
+  const decorAt = (world: World, x: number, y: number): Decor | null => decorPickable() ? pickDecor(cam(), ctx.meta, world, yearSig.peek(), x, y, decorStep()) : null;
   /* 部队可拾取＝与渲染同一道门（layerOn：开关 × tacOnly）。战略图 2026-07-31 起也画部队，
      故判据不再是「战术图 && 层开」——门在 LAYERS 标记上，改层属性即两边同步。 */
   const unitPickable = () => layerOn(layersSig.peek(), ctx.meta, "units");
   /* 选中的部队集合：与叠加层同一个拼法（摆位随它变） */
   const unitSel = (): ReadonlySet<string> | null => { const sv = selSig.peek(); return unitSelSet(sv && sv.kind === "unit" ? sv.id : null, sv && sv.kind === "multi" ? sv.unitIds : null); };
+  /** 点到的作战线；选中的事件点上的线、选中的那条线不在时段里也画着，一并放行 */
+  const opAt = (world: World, x: number, y: number): { evId: string | null; i: number } | null => {
+    const s = selSig.peek();
+    return pickOp(cam(), ctx.meta, world, yearSig.peek(), x, y, layersSig.peek(), s && s.kind === "node" ? s.id : null, opSelSig.peek());
+  };
   /* 点到的部队：层关着＝点不到 */
   const unitAt = (world: World, x: number, y: number): UnitHit | null => unitPickable() ? pickUnit(cam(), ctx.meta, world, yearSig.peek(), x, y, unitSel()) : null;
   /* 编辑态按在部队上。光标下是那一支自己的记号＝选中并起拖（框选成员＝整组拖）；只按在一摞的牌面上＝选中轮到的那支、不起拖
@@ -191,14 +203,16 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
   const pressUnit = (world: World, e: PointerEvent): boolean => {
     const hit = unitAt(world, e.offsetX, e.offsetY);
     if (!hit) return false;
-    const sv = selSig.value, h = hit.held;
-    if (!h) { selSig.value = { kind: "unit", id: hit.u.id }; return true; }
-    if (sv && sv.kind === "multi" && sv.unitIds && sv.unitIds.includes(h.id)) { startMultiDrag(sv, e); return true; }
-    stopPlay();   // 播放中拖部队：冻结时刻，航点只落起手当日（否则逐 move 散作一串、toast 报错日）
-    unitDrag = { id: h.id, pushed: false, x0: e.offsetX, y0: e.offsetY, ...(hit.stack && hit.u !== h ? { next: hit.u.id } : {}) };
-    selSig.value = { kind: "unit", id: h.id };
-    canvas.style.cursor = "move"; canvas.setPointerCapture(e.pointerId);
+    const h = hit.held;
+    if (h) startMoveDrag("unit", h.id, e, hit.stack && hit.u !== h ? hit.u.id : undefined);
+    else selSig.value = { kind: "unit", id: hit.u.id };
     return true;
+  };
+  /** 起平移。click＝没拖开就松手算点击 */
+  const startPan = (e: PointerEvent, click = false): void => {
+    const x = e.clientX, y = e.clientY, seen = { ...ctx.view };
+    drag = { x, y, lon0: seen.lon0, lat0: seen.lat0, px: x, py: y, seen, downX: x, downY: y, click };
+    canvas.setPointerCapture(e.pointerId);
   };
   /* 圈手柄的门＝与 drawRanges 同一道 layerOn（含 tacOnly）而不是生开关：ranges/vision 都标了
      tacOnly，战略图上整体不画，用生开关就留下一圈看不见却拖得动的热区——按下即静默改写半径。
@@ -418,7 +432,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
       return;
     }
     if (sub === "decor" && world) {
-      const d = decorPickable() ? pickDecor(cam(), ctx.meta, world, yearSig.peek(), x, y, ctx.grid ? ctx.grid.step : 1) : null;
+      const d = decorAt(world, x, y);
       if (d) { decorKindSig.value = d.kind; decorSizeSig.value = d.size || 1; brushEraseSig.value = false; }
       return;
     }
@@ -426,14 +440,14 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
       const pd = paintStep(ctx.meta);
       const { bb } = paintDims(ctx.meta, pd);
       const key = Math.floor((lon - bb.lonMin) / pd) + "," + Math.floor((ll[1] - bb.latMin) / pd);
-      for (const f of world.factions) {
-        const Ls = f.paint || [];
-        for (let i = 0; i < Ls.length; i++) {
-          if (paintCellSet(Ls[i], bb, pd).has(key)) {
-            paintFactionSig.value = f.id; paintLayerSig.value = i; brushEraseSig.value = false;
-            return;
-          }
-        }
+      /* 先在此刻画着的层里找，没有才退到别的时段：反过来会取到早已过期的旧主，接着涂进看不见的层 */
+      const T = yearSig.peek();
+      for (const now of [true, false]) for (const f of world.factions) {
+        if (now && !activeAt(f, T)) continue;
+        const i = (f.paint || []).findIndex(L => (!now || activeAt(L, T)) && paintCellSet(L, bb, pd).has(key));
+        if (i < 0) continue;
+        paintFactionSig.value = f.id; paintLayerSig.value = i; brushEraseSig.value = false;
+        return;
       }
     }
   };
@@ -477,16 +491,21 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
       }
     });
   };
-  /* 整组拖移起手（按住框选中的地点/部队任一成员）：地点记原位走 moveNode 平移；
-     部队记「起手时刻」原位，拖动=整组改写该时刻航点（与单部队拖动同语义） */
-  const startMultiDrag = (sv: Extract<Sel, { kind: "multi" }>, e: PointerEvent): void => {
-    stopPlay();   // 播放中拖拽冻结时刻：起手 T=写入 T=收笔 toast 报的 T（否则 toast 报松手时刻、与写入不符）
+  /** 框选的一组里有没有这一个（id 在三类之间可能重名，按类比） */
+  const inGroup = (kind: "node" | "unit" | "decor", id: string): boolean => {
+    const s = selSig.peek();
+    return !!s && s.kind === "multi" && selMembers(s)[`${kind}Ids`].includes(id);
+  };
+  /* 按住一个对象起拖：它在框选的一组里就拖整组，否则选中它、拖它一个。地点与布景平移，部队改写起手那一刻的航点 */
+  const startMoveDrag = (kind: "node" | "unit" | "decor", id: string, e: PointerEvent, next?: string): void => {
+    if (!inGroup(kind, id)) selSig.value = { kind, id };
+    const { nodeIds, unitIds, decorIds } = selMembers(selSig.peek());   // 同批删与方向键微调共用一份成员集合
+    if (unitIds.length) stopPlay();   // 播放中拖部队：冻结时刻，航点只落起手那一刻（否则逐 move 散作一串、回执报的时刻与写入不符）
     const world = worldSig.value!;
     const ll0 = unproject(cam(), e.offsetX, e.offsetY);
     const T = yearSig.peek();
-    const { nodeIds, unitIds, decorIds } = selMembers(sv);   // 同批删与方向键微调共用一份成员集合
     const alive = (o: { id: string; lon0: number; lat0: number } | null): o is { id: string; lon0: number; lat0: number } => !!o;
-    multiDrag = { sx: ll0[0], sy: ll0[1], t: T, pushed: false, x0: e.offsetX, y0: e.offsetY,
+    moveDrag = { sx: ll0[0], sy: ll0[1], t: T, pushed: false, x0: e.offsetX, y0: e.offsetY, next,
       orig: nodeIds.map(id => { const nd = world.nodes.find(n => n.id === id); return nd ? { id, lon0: nd.lon, lat0: nd.lat } : null; }).filter(alive),
       uorig: unitIds.map(id => {
         const un = (world.units || []).find(x => x.id === id), p = un && unitPos(un, T);
@@ -508,25 +527,22 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
          永远走不到 → 左键还按着，pointermove 里笔态已空、落进平移分支，**画布跟着鼠标漂**，
          直到松开左键才停（`buttons===0` 的悬挂自愈守卫此时也不触发，因为左键没松）。 */
       abortDrags();
-      drag = { x: e.clientX, y: e.clientY, lon0: ctx.view.lon0, lat0: ctx.view.lat0, click: false };
+      startPan(e);
       canvas.style.cursor = "grabbing";
-      canvas.setPointerCapture(e.pointerId);
       return;
     }
     if (e.button !== 0) return;   // 右键动作走 contextmenu
     // Space+左键拖=平移（绘图软件惯例，任何模式，v0.14）
     if (spaceHeld) {
       e.preventDefault();
-      drag = { x: e.clientX, y: e.clientY, lon0: ctx.view.lon0, lat0: ctx.view.lat0, click: false };
+      startPan(e);
       canvas.style.cursor = "grabbing";
-      canvas.setPointerCapture(e.pointerId);
       return;
     }
     /* 按在图廓外：浏览态照常拖动平移（松手不算点击），其余工具一概不理。起笔在图内的线可以画出图廓，被遮罩裁掉 */
     if (!onMap(e.offsetX, e.offsetY)) {
       if (modeSig.value === "browse") {
-        drag = { x: e.clientX, y: e.clientY, lon0: ctx.view.lon0, lat0: ctx.view.lat0, click: false };
-        canvas.setPointerCapture(e.pointerId);
+        startPan(e);
       }
       return;
     }
@@ -584,13 +600,14 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
         boxSel = { x0: e.offsetX, y0: e.offsetY, x1: e.offsetX, y1: e.offsetY, moved: false, decorOnly: true };
         canvas.setPointerCapture(e.pointerId); return;
       }
-      const s = selSig.value;   // 按住框选中的布景成员=整组拖移
-      if (s && s.kind === "multi" && s.decorIds && s.decorIds.length && decorPickable()) {
-        const dd = pickDecor(cam(), ctx.meta, world, yearSig.value, e.offsetX, e.offsetY, ctx.grid ? ctx.grid.step : 1);
-        if (dd && s.decorIds.includes(dd.id)) { startMultiDrag(s, e); return; }
+      const dd = selSig.value?.kind === "multi" ? decorAt(world, e.offsetX, e.offsetY) : null;
+      if (dd && inGroup("decor", dd.id)) { startMoveDrag("decor", dd.id, e); return; }   // 按住框选中的布景成员=整组拖移
+      const erase = brushEraseSig.value, kind = decorKindSig.value;
+      if (!erase && kind.startsWith("img:") && !poolGet(kind.slice(4)) && !(world.assets || []).some(a => a.id === kind.slice(4))) {   // 落下去也没有位图可画
+        showToast("这枚自定义印章已不在「常用印章」里，另选一枚再落", { err: true });
+        return;
       }
       beginStroke();                              // 一笔=一步撤销（收笔回收空笔，如橡皮扫空白）
-      const erase = brushEraseSig.value;
       decorStroke = { erase, lastX: e.offsetX, lastY: e.offsetY };
       if (erase) decorEraseSweep(e.offsetX, e.offsetY); else decorPlace(e.offsetX, e.offsetY);
       canvas.setPointerCapture(e.pointerId);
@@ -637,25 +654,9 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
       }
       if (pressUnit(world, e)) return;   // 部队优先于地点（框小、常压在地点上层）
       const hit = pickNode(cam(), ctx.meta, world, yearSig.value, e.offsetX, e.offsetY, pickGate());
-      if (hit) {
-        const s = selSig.value;
-        if (s && s.kind === "multi" && s.ids.includes(hit.id)) {   // 按住框选中的地点=整体拖移（地点+部队）
-          startMultiDrag(s, e);
-        } else {
-          nodeDrag = { id: hit.id, pushed: false, x0: e.offsetX, y0: e.offsetY };
-          selSig.value = { kind: "node", id: hit.id };
-          canvas.style.cursor = "move";
-          canvas.setPointerCapture(e.pointerId);
-        }
-        return;
-      }
-      const dd = decorPickable() ? pickDecor(cam(), ctx.meta, world, yearSig.value, e.offsetX, e.offsetY, ctx.grid ? ctx.grid.step : 1) : null;   // 点选/按住布景=选中并拖移；层隐藏不可选
-      if (dd) {
-        const s = selSig.value;
-        if (s && s.kind === "multi" && s.decorIds && s.decorIds.includes(dd.id)) { startMultiDrag(s, e); return; }   // 按住框选中的布景=整组拖移
-        decorDrag = { id: dd.id, pushed: false, x0: e.offsetX, y0: e.offsetY }; selSig.value = { kind: "decor", id: dd.id };   // 点选→检查器改种类/大小
-        canvas.style.cursor = "move"; canvas.setPointerCapture(e.pointerId); return;
-      }
+      if (hit) { startMoveDrag("node", hit.id, e); return; }
+      const dd = decorAt(world, e.offsetX, e.offsetY);
+      if (dd) { startMoveDrag("decor", dd.id, e); return; }
       // 空白处拖动=框选（v0.14 编辑·选择默认；平移走 空格/中键/WASD）
       boxSel = { x0: e.offsetX, y0: e.offsetY, x1: e.offsetX, y1: e.offsetY, moved: false };
       canvas.setPointerCapture(e.pointerId);
@@ -676,8 +677,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
         canvas.setPointerCapture(e.pointerId);
         return;
       }
-      drag = { x: e.clientX, y: e.clientY, lon0: ctx.view.lon0, lat0: ctx.view.lat0, click: true };   // 左键拖=平移（网页地图惯例）
-      canvas.setPointerCapture(e.pointerId);
+      startPan(e, true);   // 左键拖=平移（网页地图惯例）
       return;
     }
     // 量距/行军/编辑其余工具：空白按下只作点击追踪（不平移，v0.14）
@@ -717,8 +717,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     }
     /* 拖态悬挂自愈：拖拽中弹 confirm()/alert() 会吞掉 pointerup——按键已全松而拖态仍在时，
        按 pointercancel 语义中止（只清态不成交），免得松手后的悬停继续改写世界（2026-07-16 P3）。 */
-    if (e.buttons === 0 && (drag || nodeDrag || unitDrag || decorDrag || multiDrag || rangeDrag || facingDrag
-      || boxSel || linkDrag || clickTrack || paintStroke || terrainStroke || decorStroke || opStroke)) abortDrags();
+    if (e.buttons === 0 && (drag || gestureOn())) abortDrags();
     if (opStroke) {
       if (Math.hypot(e.offsetX - opStroke.lastX, e.offsetY - opStroke.lastY) >= 7) {
         const ll = unproject(cam(), e.offsetX, e.offsetY);
@@ -756,15 +755,15 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
       if (Math.abs(boxSel.x1 - boxSel.x0) + Math.abs(boxSel.y1 - boxSel.y0) > 4) boxSel.moved = true;
       return;
     }
-    if (multiDrag) {
-      if (!armDrag(multiDrag, e)) return;   // 未越死区：这一按下退化为纯点选（选中态不变）
+    if (moveDrag) {
+      if (!armDrag(moveDrag, e)) return;   // 一次拖动=一步撤销；未越死区：这一按下退化为纯点选（点选部队不该改行军路线）
       const ll = unproject(cam(), e.offsetX, e.offsetY);
-      const dLon = ll[0] - multiDrag.sx, dLat = ll[1] - multiDrag.sy;
-      const md = multiDrag;
+      const dLon = ll[0] - moveDrag.sx, dLat = ll[1] - moveDrag.sy;
+      const md = moveDrag;
       mutateWorldLive(w => {
         for (const o of md.orig) moveNode(w, o.id, o.lon0 + dLon, o.lat0 + dLat);
-        for (const o of md.uorig) setUnitWaypoint(w, o.id, md.t, o.lon0 + dLon, o.lat0 + dLat);   // 整组改写起手时刻航点
-        for (const o of md.dorig) moveDecor(w, o.id, o.lon0 + dLon, o.lat0 + dLat);   // 整组平移布景
+        for (const o of md.uorig) setUnitWaypoint(w, o.id, md.t, o.lon0 + dLon, o.lat0 + dLat);
+        for (const o of md.dorig) moveDecor(w, o.id, o.lon0 + dLon, o.lat0 + dLat);
       });
       return;
     }
@@ -787,27 +786,6 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
         ? setNodeRangeKm(w, rd.id, rd.ring, km)   // 地点火力圈（钳底不删）
         : rd.owner === "node" ? setNodeVision(w, rd.id, km)   // 地点视野（拖近零清除）
         : setUnitRing(w, rd.id, rd.ring, km, yearSig.peek()));    // 部队视野/火力：改当刻生效的那一处（拖近零清除）
-      return;
-    }
-    if (unitDrag) {
-      if (!armDrag(unitDrag, e)) return;   // 一次拖动=一步撤销；未越死区不落航点（点选部队不该改行军路线）
-      const ll = unproject(cam(), e.offsetX, e.offsetY);
-      const ud = unitDrag;
-      mutateWorldLive(w => setUnitWaypoint(w, ud.id, yearSig.peek(), ll[0], ll[1]));   // 落/改当日航点
-      return;
-    }
-    if (nodeDrag) {
-      if (!armDrag(nodeDrag, e)) return;   // 一次拖动=一步撤销
-      const ll = unproject(cam(), e.offsetX, e.offsetY);
-      const nd = nodeDrag;
-      mutateWorldLive(w => moveNode(w, nd.id, ll[0], ll[1]));
-      return;
-    }
-    if (decorDrag) {   // 拖移布景（v0.14 movingDecor）
-      if (!armDrag(decorDrag, e)) return;
-      const ll = unproject(cam(), e.offsetX, e.offsetY);
-      const dd = decorDrag;
-      mutateWorldLive(w => moveDecor(w, dd.id, ll[0], ll[1]));
       return;
     }
     if (linkDrag) {   // 连线拖拽：橡皮筋在 rAF 里画（linkFromSig+mxy），这里只记位移
@@ -836,8 +814,12 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
       if (!spaceHeld) updateTip(e.offsetX, e.offsetY, h);
       return;
     }
-    setView({ lon0: drag.lon0 - (e.clientX - drag.x) * ctx.view.degPerPx / cosk(),
-              lat0: drag.lat0 + (e.clientY - drag.y) * ctx.view.degPerPx });
+    /* 拖着的时候视角被别处动过（滚轮、＋－、检查器正在滑开）：起点从上一处按新视角重记，否则按旧起点折算、画面跳一截 */
+    const v = ctx.view, s = drag.seen;
+    if (v.lon0 !== s.lon0 || v.lat0 !== s.lat0 || v.degPerPx !== s.degPerPx) Object.assign(drag, { x: drag.px, y: drag.py, lon0: v.lon0, lat0: v.lat0 });
+    setView({ lon0: drag.lon0 - (e.clientX - drag.x) * v.degPerPx / cosk(),
+              lat0: drag.lat0 + (e.clientY - drag.y) * v.degPerPx });
+    drag.px = e.clientX; drag.py = e.clientY; drag.seen = { ...ctx.view };
   });
   canvas.addEventListener("pointerup", e => {
     const world = worldSig.value;
@@ -863,21 +845,15 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     if (paintStroke) { paintStroke = null; endStroke(); return; }
     if (terrainStroke) { endTerrainStroke(); return; }
     if (decorStroke) { decorStroke = null; endStroke(); return; }
-    if (multiDrag) {
-      const md = multiDrag; multiDrag = null; canvas.style.cursor = "";
-      if (md.pushed && md.uorig.length)   // 含部队的整组拖移收笔：报所记时刻（时间坞忘对时的防呆）
-        showToast(`已记录 ${fmtWhen(calOf(ctx.meta.calendar), ctx.meta.mapKind === "tactical", yearSig.peek())} 位置`, { undo: true });
+    if (moveDrag) {
+      const md = moveDrag; moveDrag = null; canvas.style.cursor = "";
+      if (md.pushed && md.uorig.length)   // 拖了部队：报所记时刻（时间坞忘对时的防呆）
+        showToast(`已记录 ${fmtWhen(calOf(ctx.meta.calendar), ctx.meta.mapKind === "tactical", md.t)} 位置`, { undo: true });
+      else if (!md.pushed && md.next) selSig.value = { kind: "unit", id: md.next };   // 一摞里没拖就松手＝再点一下：轮到下一支
       return;
     }
     if (facingDrag) { facingDrag = null; canvas.style.cursor = ""; return; }   // 朝向拖动收笔（朝向已随移动写入）
     if (rangeDrag) { rangeDrag = null; canvas.style.cursor = ""; return; }   // 圈半径拖动收笔（半径已随移动写入）
-    if (unitDrag) {   // 拖动部队收笔：航点已随移动写入——toast 报所记时刻（时间坞忘对时的防呆）
-      const ud = unitDrag; unitDrag = null; canvas.style.cursor = "";
-      if (ud.pushed) showToast(`已记录 ${fmtWhen(calOf(ctx.meta.calendar), ctx.meta.mapKind === "tactical", yearSig.peek())} 位置`, { undo: true });
-      else if (ud.next) selSig.value = { kind: "unit", id: ud.next };   // 一摞里没拖就松手＝再点一下：轮到下一支
-      return;
-    }
-    if (decorDrag) { decorDrag = null; canvas.style.cursor = ""; return; }
     if (linkDrag) {   // 连线拖拽收笔：拖到另一地点=成线；拖到空处=取消起点；原地未动=保持起点（可再点第二点）
       const ld = linkDrag; linkDrag = null;
       const hit = world && onMap(e.offsetX, e.offsetY) ? pickNode(cam(), ctx.meta, world, yearSig.value, e.offsetX, e.offsetY, pickGate()) : null;
@@ -895,19 +871,18 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
       /* 框终点钳进起点所在那块图幅：框进纸里的部分不许捞到图廓外看不见的对象 */
       const r = frameRectsPx(cam(), ctx.meta).find(q => b.x0 >= q.x0 && b.x0 <= q.x1 && b.y0 >= q.y0 && b.y0 <= q.y1);
       if (r) { b.x1 = Math.max(r.x0, Math.min(r.x1, b.x1)); b.y1 = Math.max(r.y0, Math.min(r.y1, b.y1)); }
-      const decorIds = world && decorPickable() ? decorsInBox(cam(), ctx.meta, world, yearSig.value, b.x0, b.y0, b.x1, b.y1) : [];
+      const decorIds = world && decorPickable() ? decorsInBox(cam(), ctx.meta, world, yearSig.value, b.x0, b.y0, b.x1, b.y1, decorStep()) : [];
       if (b.decorOnly) {   // 布景工具的框选：只圈布景
         selSig.value = decorIds.length ? { kind: "multi", ids: [], decorIds } : null;
         return;
       }
       const ids = world ? nodesInBox(cam(), ctx.meta, world, yearSig.value, b.x0, b.y0, b.x1, b.y1, pickGate()) : [];
       const unitIds = world && unitPickable()   // 部队层隐藏时不隔空捕获
-        ? unitsInBox(cam(), ctx.meta, world, yearSig.value, b.x0, b.y0, b.x1, b.y1) : [];
+        ? unitsInBox(cam(), ctx.meta, world, yearSig.value, b.x0, b.y0, b.x1, b.y1, unitSel()) : [];
       selSig.value = (ids.length || unitIds.length || decorIds.length)
         ? { kind: "multi", ids, ...(unitIds.length ? { unitIds } : {}), ...(decorIds.length ? { decorIds } : {}) } : null;
       return;
     }
-    if (nodeDrag) { nodeDrag = null; canvas.style.cursor = ""; return; }
     if (clickTrack) {   // 非平移工具：未位移=点击动作
       const ct = clickTrack; clickTrack = null;
       if (!ct.moved && world) clickAt(e);
@@ -916,7 +891,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     if (drag) {
       const d = drag; drag = null;
       canvas.style.cursor = spaceHeld ? "grab" : "";
-      if (d.click && !spaceHeld && world && Math.hypot(e.clientX - d.x, e.clientY - d.y) < 4) clickAt(e);   // 浏览左键未拖动=点击选择
+      if (d.click && !spaceHeld && world && Math.hypot(e.clientX - d.downX, e.clientY - d.downY) < 4) clickAt(e);   // 浏览左键未拖动=点击选择
       return;
     }
   });
@@ -928,10 +903,20 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     if (paintStroke) { paintStroke = null; endStroke(); }
     if (terrainStroke) endTerrainStroke();
     if (decorStroke) { decorStroke = null; endStroke(); }
-    boxSel = null; multiDrag = null; rangeDrag = null; facingDrag = null; unitDrag = null;
-    nodeDrag = null; decorDrag = null; linkDrag = null; clickTrack = null;
+    boxSel = null; moveDrag = null; rangeDrag = null; facingDrag = null; linkDrag = null; clickTrack = null;
     drag = null;
     canvas.style.cursor = spaceHeld ? "grab" : "";
+  };
+  /** 有手势在进行：左键按着的拖、画、框选与点击。单纯平移不算——它不碰世界，快捷键照常 */
+  const gestureOn = (): boolean => !!(moveDrag || rangeDrag || facingDrag || boxSel || linkDrag || clickTrack || paintStroke || terrainStroke || decorStroke || opStroke);
+  /* 手势作罢（Esc / Ctrl+Z）：不成交，已经写进世界的连同起手压的那一步撤销一起退回 */
+  const cancelGesture = (): void => {
+    const wrote = !!(paintStroke || terrainStroke || decorStroke || (moveDrag || rangeDrag || facingDrag)?.pushed);
+    if (linkDrag) linkFromSig.value = null;
+    clearTimeout(rebuildTimer); rebuildTimer = undefined;   // 欠着的重建不补：世界退回去时按 terrKey 重建
+    paintStroke = null; terrainStroke = null; decorStroke = null;   // 先于 abortDrags 清掉：它收笔会把画了一半的留下
+    abortDrags();
+    if (wrote) cancelStep();
   };
   canvas.addEventListener("pointercancel", abortDrags);
   /* 点击动作（对齐旧 handleClick）：按模式/子工具分发 */
@@ -941,15 +926,14 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
       const mode = modeSig.value;
       const hit = pickNode(cam(), ctx.meta, world, yearSig.value, e.offsetX, e.offsetY, pickGate());
       const ll = unproject(cam(), e.offsetX, e.offsetY);
-      if (mode === "browse" || (mode === "edit" && editSubSig.value === "select")) {
+      if (mode === "browse" || (mode === "edit" && (editSubSig.value === "select" || editSubSig.value === "unit"))) {   // 军工具点击＝选择；新增部队走军面板，按住列表项拖入地图
         /* 拾取优先级：部队 > 地点 > 作战线 > 连线——部队画在地点之上（战场主角），点你看见的最上层，
            与「选择」子工具 pointerdown 同序。浏览态此前不认部队＝检查器里齐备的部队卡片够不着。 */
         const un = unitAt(world, e.offsetX, e.offsetY);   // 点在一摞上＝轮到的那一支
         if (un) { clearOpSel(); selSig.value = { kind: "unit", id: un.u.id }; }
         else if (hit) { clearOpSel(); selSig.value = { kind: "node", id: hit.id }; }
         else {
-          const selId = (selSig.value && selSig.value.kind === "node") ? selSig.value.id : null;
-          const op = pickOp(cam(), ctx.meta, world, yearSig.value, e.offsetX, e.offsetY, layersSig.value, selId);
+          const op = opAt(world, e.offsetX, e.offsetY);
           if (op) selectOp(op.evId, op.i);
           else {
             clearOpSel();
@@ -979,8 +963,6 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
         }
       } else if (mode === "edit" && editSubSig.value === "link") {
         stepLink(hit ? hit.id : null);
-      } else if (mode === "edit" && editSubSig.value === "unit") {
-        selSig.value = null;   // 军工具点击＝选择（空击清选）；新增走军面板「＋ 新增部队」→按住列表项拖入地图
       } else if (mode === "edit" && editSubSig.value === "delete") {
         if (hit) deleteNodeAt(hit.id);   // 删工具即时删 + 可撤销 toast（去 confirm）
         else {
@@ -1000,8 +982,8 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     if (mode === "measure") { routePtsSig.value = routePtsSig.value.slice(0, -1); return; }   // 右键撤上一点
     if (mode === "edit" && editSubSig.value === "decor") {   // 右键=删单个布景（层隐藏不许盲删）
       const world = worldSig.value;
-      const d = world && decorPickable() && onMap(e.offsetX, e.offsetY) ? pickDecor(cam(), ctx.meta, world, yearSig.value, e.offsetX, e.offsetY, ctx.grid ? ctx.grid.step : 1) : null;
-      if (d) mutateWorld(w => { removeDecor(w, d.id); });
+      const d = world && onMap(e.offsetX, e.offsetY) ? decorAt(world, e.offsetX, e.offsetY) : null;
+      if (d) deleteDecorAt(d.id);
       return;
     }
     if (mode === "edit" && editSubSig.value === "link") linkFromSig.value = null;   // 取消连线起点
@@ -1038,11 +1020,24 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
       if (e.key === "Escape" && ctx.mapId) hideHome();
       return;
     }
-    if (/INPUT|TEXTAREA|SELECT/.test((e.target && (e.target as HTMLElement).tagName) || "")) return;
+    /* 手势进行中：Esc 与 Ctrl+Z＝作罢；笔刷大小、橡皮与空格照常，其余一概不理——撤销、换工具、拨时刻之后，这一拖或这一笔会接着往换过的世界里写 */
+    if (gestureOn()) {
+      const undo = (e.ctrlKey || e.metaKey) && !e.shiftKey && /^z$/i.test(e.key);
+      if (undo || e.key === "Escape") {
+        e.preventDefault();
+        if (!undo) cancelOpDraw();   // Esc 连画线态一起退；Ctrl+Z 只作罢这一笔，还能接着重画
+        cancelGesture();
+        return;
+      }
+      if (!/^[[\]eE ]$/.test(e.key)) return;
+    }
+    /* 打字的框整个让位；滑杆、勾选框与下拉只让出它们自己用的键——拖完笔刷大小滑杆焦点还停在上面，整个让位就等于快捷键全失灵 */
+    const el = e.target as HTMLInputElement | null, tag = (el && el.tagName) || "";
+    const picker = tag === "SELECT" || (tag === "INPUT" && /^(range|checkbox|radio|color|file)$/.test(el!.type));
+    if (picker ? /^(Arrow|Page|Home$|End$|Enter$| $)/.test(e.key) : tag === "INPUT" || tag === "TEXTAREA") return;
     if (e.key === "?") { helpOpenSig.value = true; return; }
     if (e.key === "Escape") {
-      if (opStroke && opStroke.free) { opStroke = null; return; }         // 先退在画的自由线
-      if (opDrawSig.value) { opStroke = null; cancelOpDraw(); return; }   // 再退画线态
+      if (opDrawSig.value) { cancelOpDraw(); return; }                    // 先退画线态
       if (opSelSig.value) { clearOpSel(); return; }                       // 再退作战线选中
       if (inspEditSig.peek()) { inspEditSig.value = false; return; }      // 再退「随时编辑」表单回卡片（两段式：不一步清掉选中）
       selSig.value = null; linkFromSig.value = null; return;
@@ -1073,12 +1068,13 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
       return;
     }
     /* ＋/－=以画布中心缩放；方向键=编辑模式选中地点微调（否则平移）；WASD=平移（v0.14） */
+    const mod = e.ctrlKey || e.metaKey || e.altKey;   // 带修饰键的是浏览器的（保存、收藏、后退、页面缩放），一概不理
     const zoomCenter = (f: number): void => { const [w, h] = cssSize(); zoomAt(w / 2, h / 2, f); };
-    if (e.key === "+" || e.key === "=") { zoomCenter(0.8); return; }
-    if (e.key === "-") { zoomCenter(1.25); return; }
+    if (!mod && (e.key === "+" || e.key === "=")) { zoomCenter(0.8); return; }
+    if (!mod && e.key === "-") { zoomCenter(1.25); return; }
     const panKey = ({ w: [0, -1], W: [0, -1], s: [0, 1], S: [0, 1], a: [-1, 0], A: [-1, 0], d: [1, 0], D: [1, 0],
       ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] } as Record<string, [number, number]>)[e.key];
-    if (panKey) {
+    if (panKey && !mod) {
       e.preventDefault();
       const sel = selSig.peek();
       if (/^Arrow/.test(e.key) && modeSig.peek() === "edit" && sel && (sel.kind === "node" || sel.kind === "multi")) {
@@ -1112,8 +1108,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     /* 删除键仅编辑态生效（览/测=只读）：单对象删除已无 confirm 兜底（即时删+可撤销 toast），
        浏览时查看对象误触 Delete/Backspace 不应删图——门禁与方向键微调同规（军=edit+unit 不受影响） */
     if ((e.key === "Delete" || e.key === "Backspace") && worldSig.value && modeSig.value === "edit") {
-      const os = opSelSig.value;
-      if (os) { mutateWorld(w => { removeOp(w, os.evId, os.i); }); clearOpSel(); return; }   // 选中作战线=删线
+      if (opSelSig.value) { deleteSelOp(); return; }
       const sel = selSig.value;
       if (sel && sel.kind === "multi") {   // 框选=批量删除（地点+部队+布景）
         const { nodeIds, unitIds: uids, decorIds: dids } = selMembers(sel);   // 同微调与整组拖移共用一份成员集合
@@ -1151,11 +1146,25 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     /* ⚠ 时刻格式随图种（原硬编码 true＝战术日戳，战略图上会把年份当日戳读成乱纪年） */
     showToast(`已入场 ${fmtWhen(calOf(ctx.meta.calendar), isTacSig.peek(), yearSig.peek())}`, { undo: true });
   });
+  /* 滚轮增量折成像素：触控板一次几像素、一串几十次，鼠标一格约 100（缩放过的屏上到 50 几），满 WHEEL_NOTCH_PX 即算一格 */
+  const WHEEL_NOTCH_PX = 50, WHEEL_LINE_PX = 33;
+  const wheelPx = (e: WheelEvent): number => e.deltaMode ? e.deltaY * (e.deltaMode === 1 ? WHEEL_LINE_PX : cssSize()[1]) : e.deltaY;
+  let wheelAcc = 0;
+  /** 按档走的（笔刷大小）：攒够一格走一档，1＝往上滚；不够＝0，掉头重攒 */
+  const wheelNotch = (d: number): number => {
+    wheelAcc = d * wheelAcc < 0 ? d : wheelAcc + d;
+    if (Math.abs(wheelAcc) < WHEEL_NOTCH_PX) return 0;
+    const dir = wheelAcc < 0 ? 1 : -1;
+    wheelAcc = 0;
+    return dir;
+  };
   canvas.addEventListener("wheel", e => {
     e.preventDefault();
     /* Alt+滚轮=笔刷/印章大小（对齐 v0.14 nudgeBrush：布景画笔态调印章，其余调笔刷半径） */
+    const d = wheelPx(e);
     if (e.altKey && modeSig.peek() === "edit") {
-      const sub = editSubSig.peek(), dir = e.deltaY < 0 ? 1 : -1;
+      const sub = editSubSig.peek(), dir = wheelNotch(d);
+      if (!dir && ["decor", "paint", "terrain"].includes(sub)) return;
       if (sub === "decor" && !brushEraseSig.peek()) {
         decorSizeSig.value = Math.max(0.5, Math.min(2.5, Math.round((decorSizeSig.peek() + dir * 0.1) * 10) / 10));
         return;
@@ -1169,7 +1178,8 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
         return;
       }
     }
-    zoomAt(e.offsetX, e.offsetY, e.deltaY < 0 ? 0.85 : 1.18);   // v0.14 缩放步进
+    /* 滚了多少缩多少，封顶在鼠标一格（v0.14 缩放步进）；双指捏合浏览器报成 Ctrl+滚轮、增量＝100·ln 倍率，照它折回来 */
+    if (d) zoomAt(e.offsetX, e.offsetY, e.ctrlKey ? Math.max(0.85, Math.min(1.18, Math.exp(d / 100))) : (d < 0 ? 0.85 : 1.18) ** Math.min(1, Math.abs(d) / WHEEL_NOTCH_PX));
   }, { passive: false });
   /* 双击=放大（Shift+双击=缩小；仅浏览——工具模式下双击是两次点击，v0.14） */
   canvas.addEventListener("dblclick", e => {

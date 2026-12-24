@@ -276,6 +276,8 @@ function drawFaceArrow(ctx: CanvasRenderingContext2D, a: FaceArrow, col: string,
 }
 /** 拖动手柄在箭头尖外多远（px） */
 export const FACE_HANDLE_PX = 6;
+/** 朝向手柄只在战术图出：战略图的动向列表没有朝向与箭头两格，拖出来的值清不掉 */
+const faceHandleOn = (meta: Meta | undefined): boolean => (meta || {}).mapKind === "tactical";
 /** 朝向手柄的屏幕位（绘制与拾取同源） */
 export const facingHandlePx = (a: FaceArrow): [number, number] => [a.x1 + a.d[0] * FACE_HANDLE_PX, a.y1 + a.d[1] * FACE_HANDLE_PX];
 
@@ -370,7 +372,7 @@ export function drawUnits(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta
     const u = s.u, selMe = isSel(u), st = unitStateAt(u, T), col = boxColor(world, u, T), [mx, my] = markAt(s), r = s.r;
     if (selMe && !lifted) drawTrail(ctx, cam, col, u, T, s.p, opts.legs && opts.legs.get(u.id));
     if (s.foot && f) claimEdge(f, s.foot[0], s.foot[1]);
-    const handle = u.id === opts.handleUnit, a = spotArrow(cam, meta, s, T, handle);
+    const handle = u.id === opts.handleUnit && faceHandleOn(meta), a = spotArrow(cam, meta, s, T, handle);
     if (a) drawFaceArrow(ctx, a, col, st, f, handle);
     drawMark(ctx, mx, my, r, { shape: unitShape(u), col, fill: unitFillAt(u, T), k: moraleK(u, T), st, sel: selMe, cmd: isCmd(u), turn: markTurn(s) });
     claim(spotBox(s));
@@ -419,18 +421,17 @@ function drawDetectHalo(ctx: CanvasRenderingContext2D, x: number, y: number, foo
   ctx.restore();
 }
 
-/** 框选拾取：当前时刻位置落在屏幕矩形内的部队 id（语义对齐 overlay.nodesInBox；未入场无位置不参与） */
+/** 框选拾取：记号画在屏幕矩形内的部队 id，框到一摞或军级记号的牌面＝它的成员都算。摆位与绘制、点选同一份（sel 同 pickUnit）
+    ——按真实位置判，框住一个军的记号只选中其中几支，接着整组拖就把它拆开 */
 export function unitsInBox(cam: Camera, meta: Meta | undefined, world: World, T: number,
-  x0: number, y0: number, x1: number, y1: number): string[] {
+  x0: number, y0: number, x1: number, y1: number, sel?: ReadonlySet<string> | null): string[] {
   const xs = Math.min(x0, x1), xe = Math.max(x0, x1), ys = Math.min(y0, y1), ye = Math.max(y0, y1);
   const ids = new Set<string>();
   for (const shift of visibleWorldCopies(cam, meta)) {
-    const c2: Camera = { ...cam, lonShift: shift };
-    for (const u of world.units || []) {
-      const p = unitPos(u, T); if (!p) continue;
-      const [px, py] = project(c2, p.lon, p.lat);
-      if (px >= xs && px <= xe && py >= ys && py <= ye) ids.add(u.id);
-    }
+    const lay = layoutUnits({ ...cam, lonShift: shift }, meta, world, T, sel);
+    const inBox = (x: number, y: number): boolean => x >= xs && x <= xe && y >= ys && y <= ye;
+    for (const s of [...lay.singles, ...lay.lifted]) if (inBox(...markAt(s))) ids.add(s.u.id);
+    for (const k of lay.stacks) if (inBox(k.x, k.y)) for (const s of k.members) ids.add(s.u.id);
   }
   return [...ids];
 }
@@ -648,11 +649,11 @@ export function drawRanges(ctx: CanvasRenderingContext2D, cam: Camera, meta: Met
 
 export interface RingHit { owner: "unit" | "node"; id: string; ring: "vision" | "range" | number; lon: number; lat: number }
 
-/** 朝向箭头尖的手柄拾取（编辑态·选中部队）：命中返回旋转中心＝部队当日位置，连同记号中心与箭头的长短基准（拖动改长短按它折算）。
+/** 朝向箭头尖的手柄拾取（战术图编辑态·选中部队）：命中返回旋转中心＝部队当日位置，连同记号中心与箭头的长短基准（拖动改长短按它折算）。
     自带世界拷贝循环；摆位走 layoutUnits 且传同一个选中集合＝与绘制同源（记号沿前沿线挪开过的也点得准）。命中半径与圈手柄同为 7px。 */
 export function pickFacingHandle(cam: Camera, meta: Meta | undefined, world: World, T: number,
   x: number, y: number, unitId: string | null, sel?: ReadonlySet<string> | null): ({ id: string; lon: number; lat: number } & FaceArrow) | null {
-  if (!unitId) return null;
+  if (!unitId || !faceHandleOn(meta)) return null;
   for (const shift of visibleWorldCopies(cam, meta)) {
     const c2: Camera = { ...cam, lonShift: shift }, lay = layoutUnits(c2, meta, world, T, sel);
     for (const s of [...lay.singles, ...lay.lifted]) {

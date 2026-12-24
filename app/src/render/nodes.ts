@@ -209,13 +209,14 @@ function drawNodeMark(ctx: CanvasRenderingContext2D, n: WorldNode, x: number, y:
     ctx.beginPath(); ctx.arc(x, y, 1.7, 0, 7); ctx.fillStyle = col; ctx.fill();
   }
 }
-/** 地点可见门（绘制与拾取同源，防"隐形可选"）：时限 → nodes 总门与 events/notes 类型子门 →
+/** 地点可见门（绘制与拾取同源，防"隐形可选"与"看得见点不中"）：nodes 总门 → 选中的恒见（sel）→ 时限 → events/notes 类型子门 →
     编辑全见 → rank 缩放门。pin 屏幕角标注不在此处理：绘制走 drawPinnedNotes、拾取一律排除。 */
-export interface NodeGateOpts { layers?: Record<string, boolean>; editing?: boolean }
+export interface NodeGateOpts { layers?: Record<string, boolean>; editing?: boolean; sel?: ReadonlySet<string> }
 export function nodeVisibleAt(n: WorldNode, cam: Camera, meta: Meta | undefined, yearNow: number, opts: NodeGateOpts): boolean {
   const L = opts.layers || {};
-  if (!activeAt(n, yearNow)) return false;
   if (L.nodes === false) return false;
+  if (opts.sel && opts.sel.has(n.id)) return true;
+  if (!activeAt(n, yearNow)) return false;
   if (n.type === "event" && L.events === false) return false;
   if (n.type === "label" && L.notes === false) return false;
   if (opts.editing) return true;                       // 编辑也按当年世界编辑，但全部地点可见
@@ -237,15 +238,16 @@ export function drawNodes(
   field: LabelField
 ) {
   const on = (id: string) => (opts.layers || {})[id] !== false;
-  const nodeVisible = (n: WorldNode) => nodeVisibleAt(n, cam, meta, yearNow, opts);
+  const sel = new Set(multiSet);
+  if (opts.selId) sel.add(opts.selId);
+  const gate: NodeGateOpts = { layers: opts.layers, editing: opts.editing, sel };
   /* 占位次序＝让位次序：标注最先（不让位）→ 当日事件（战场焦点，2026-07 提级）→ 地名按 rank；
      部队标签在 drawUnits（同场、更后）——部队让地名（用户拍板：地点语义上固定不动，标签该稳）。 */
   const keyOf = (n: WorldNode): number => n.type === "label" ? -2
     : (n.type === "event" && evCurrentAt(n.year, yearNow) ? -1 : ((tget(NODE_STYLE, n.type) || NODE_STYLE.city).rank || 0));
-  const isSel = (n: WorldNode): boolean => n.id === opts.selId || multiSet.has(n.id);
-  const order = world.nodes.filter(n => !offscreenNode(cam, n) && (nodeVisible(n) || isSel(n))).sort((a, b) => keyOf(a) - keyOf(b));
+  const order = world.nodes.filter(n => !offscreenNode(cam, n) && nodeVisibleAt(n, cam, meta, yearNow, gate)).sort((a, b) => keyOf(a) - keyOf(b));
   for (const n of order) {
-    const selected = isSel(n);
+    const selected = sel.has(n.id);
     if (n.type === "label") {                            // 标注：最先画＝先占避让格局
       if (n.pin) continue;                               // 屏幕角标注在拷贝循环外画（drawPinnedNotes）
       const [lx, ly] = project(cam, n.lon, n.lat);

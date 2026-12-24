@@ -62,11 +62,11 @@ export function pickEdge(
   return best;
 }
 
-/** 作战线拾取（可见规则与 drawOps 一致：独立的线按时段，事件点上的按事件当年或事件被选中）；命中容差随线宽。
+/** 作战线拾取（可见规则与 drawOps 一致：独立的线按时段、选中的那条恒在，事件点上的按事件当年或事件被选中）；命中容差随线宽。
     对齐旧 pickOpD——arrows 图层关闭则不拾取。返回 {evId,i}，独立的线 evId＝null。 */
 export function pickOp(
   cam: Camera, meta: Meta | undefined, world: World, yearNow: number,
-  x: number, y: number, layers?: Record<string, boolean>, selId?: string | null
+  x: number, y: number, layers?: Record<string, boolean>, selId?: string | null, opSel?: { evId: string | null; i: number } | null
 ): { evId: string | null; i: number } | null {
   if (layers && layers.arrows === false) return null;
   let best: { evId: string | null; i: number } | null = null, bd = Infinity;
@@ -80,7 +80,7 @@ export function pickOp(
         if (d < tol && d < bd) { bd = d; best = { evId, i }; }
       }
     };
-    (world.ops || []).forEach((op, i) => { if (activeAt(op, yearNow)) near(op, null, i); });
+    (world.ops || []).forEach((op, i) => { if (activeAt(op, yearNow) || (opSel && opSel.evId == null && opSel.i === i)) near(op, null, i); });
     for (const ev of world.nodes) {
       if (ev.type !== "event" || !ev.ops) continue;
       ev.ops.forEach((op, i) => {

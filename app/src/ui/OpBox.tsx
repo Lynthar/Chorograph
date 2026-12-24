@@ -5,8 +5,10 @@
    部队/标注用非受控输入 + key=选中标识：切换选中即重置，实时输入不被重渲打断（IME 友好）。 */
 import { useRef, useState } from "preact/hooks";
 import { calOf, eraPh, eraTy, fmtWhenForm } from "../core/calendar.ts";
-import { clearOpSel, editObject, isTacSig, mutateWorld, opEdit, opSelSig, parseWhenInput, worldSig } from "../app/state.ts";
-import { opsOf, removeOp } from "../app/editops.ts";
+import { OP_KIND } from "../core/constants.ts";
+import { tget } from "../core/util.ts";
+import { clearOpSel, deleteSelOp, editObject, isTacSig, opEdit, opSelSig, parseWhenInput, worldSig } from "../app/state.ts";
+import { opsOf } from "../app/editops.ts";
 
 export function OpBox() {
   const sel = opSelSig.value;
@@ -45,13 +47,12 @@ export function OpBox() {
     drag.current = null;
     try { (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId); } catch { /* cancel 时可能已释放 */ }
   };
-  const del = () => { mutateWorld(w => { removeOp(w, sel.evId, sel.i); }); clearOpSel(); };
-  const k = (sel.evId ?? "") + ":" + sel.i;
+  const k = (sel.evId ?? "") + ":" + sel.i, kd = tget(OP_KIND, op.kind) || OP_KIND.attack;
 
   return (
     <div id="opBox" style={{ display: "block", ...(pos ? { left: pos.x + "px", top: pos.y + "px", right: "auto" } : {}) }}>
       <div class="bb-head" id="obHead" onPointerDown={onHeadDown} onPointerMove={onHeadMove} onPointerUp={onHeadUp} onPointerCancel={onHeadUp}>
-        <span id="obKind">{op.kind === "defense" ? "🛡 防线" : op.kind === "trail" ? "〰 轨迹" : op.kind === "supply" ? "📦 补给线" : op.kind === "fire" ? "💥 开火线" : "⚔ 攻势线"}</span>
+        <span id="obKind">{kd.icon} {kd.名}</span>
         <span class="sp"></span>
         <button type="button" id="obClose" title="关闭 (Esc)" onClick={() => clearOpSel()}>✕</button>
       </div>
@@ -59,7 +60,7 @@ export function OpBox() {
         <div class="bb-row sub">{[op.troop, op.label].filter(Boolean).join(" · ") || "（无说明）"}</div>
         <div class="bb-row sub" style={{ paddingTop: "0" }}>攻势线只在战略图上画；这张战术图里已有的照旧显示，不能再改，可以删。</div>
         <div class="bb-row">
-          <button type="button" class="tbtn" id="obDel" style={{ color: "var(--q-zhu)" }} title="删除这条攻势线 (Delete)" onClick={del}>🗑 删此线</button>
+          <button type="button" class="tbtn" id="obDel" style={{ color: "var(--q-zhu)" }} title="删除这条攻势线 (Delete)" onClick={deleteSelOp}>🗑 删此线</button>
         </div>
       </>}
       {!locked && <>
@@ -103,7 +104,7 @@ export function OpBox() {
         {op.kind === "defense" && <button type="button" class="tbtn" id="obFlip" title="防线齿=正面(对敌)，翻到另一侧" onClick={() => opEdit(o => { o.reverse = !o.reverse; })}>⇄ 翻转正面</button>}
         {op.kind === "supply" && <button type="button" class="tbtn" id="obFlip" title="小箭头＝补给流向，掉个头" onClick={() => opEdit(o => { o.reverse = !o.reverse; })}>⇄ 翻转方向</button>}
         {op.kind === "fire" && <button type="button" class="tbtn" id="obFlip" title="星芒＝被打的一头，掉个头" onClick={() => opEdit(o => { o.reverse = !o.reverse; })}>⇄ 翻转方向</button>}
-        <button type="button" class="tbtn" id="obDel" style={{ color: "var(--q-zhu)" }} title="删除这条作战线 (Delete)" onClick={del}>🗑 删此线</button>
+        <button type="button" class="tbtn" id="obDel" style={{ color: "var(--q-zhu)" }} title="删除这条作战线 (Delete)" onClick={deleteSelOp}>🗑 删此线</button>
       </div>
       {op.kind === "supply" && <div class="bb-row sub" style={{ paddingTop: "0" }}>只是标注，不判通断：补给断了，就把「止」填到断的那一刻。</div>}
       {op.kind === "fire" && <div class="bb-row sub" style={{ paddingTop: "0" }}>派系填射手的。播放时在起止之间一发接一发地打，停着时是一条线；不判命中。</div>}

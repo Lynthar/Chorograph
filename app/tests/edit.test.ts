@@ -39,6 +39,20 @@ describe("撤销栈", () => {
     h.push(fwd);
     assert.strictEqual(h.canRedo(), false, "新改动应清空重做");
   });
+  it("刚压的那一步又被收回（空笔、手势作罢）：它清掉的重做放回来；中间撤销过就不再放", () => {
+    const at = (lon: number): World => mkWorld({ nodes: [{ id: "a", type: "city", lon, lat: 0 }] });
+    const h = createHistory();
+    h.push(at(1)); h.push(at(2));
+    const back = h.undo(h.undo(at(3))!)!;
+    assert.strictEqual(back.nodes[0].lon, 1);
+    h.push(back); assert.strictEqual(h.canRedo(), false);
+    h.dropLast();
+    assert.strictEqual(h.canRedo(), true);
+    h.push(back); assert.strictEqual(h.revert(at(7))!.nodes[0].lon, 1, "改了一半的：还原");
+    assert.deepStrictEqual([h.canUndo(), h.redo(back)!.nodes[0].lon, h.redo(at(2))!.nodes[0].lon, h.canRedo()], [false, 2, 3, false], "两步重做原样都在");
+    h.undo(at(3)); h.push(at(5)); h.undo(at(6)); h.dropLast();
+    assert.strictEqual(h.redo(at(5))!.nodes[0].lon, 6); assert.strictEqual(h.canRedo(), false);
+  });
   it("容量上限：最老的快照被挤掉", () => {
     const h = createHistory();
     for (let i = 0; i < UNDO_MAX + 5; i++) h.push(mkWorld({ nodes: [{ id: "n" + i, type: "city", lon: i, lat: 0 }] }));

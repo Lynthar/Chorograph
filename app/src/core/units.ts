@@ -240,7 +240,7 @@ export function unitPos(u: Unit, T: number): UnitPos | null {
   return null;
 }
 
-/** 写/改某日航点：同日=只改坐标（其余键全保留），异日=插入并按日排序（原地修改；调用层负责失效 legs 缓存）。
+/** 写/改某日航点：同日=只改坐标（其余键全保留），异日=插入并按日排序（夹在两点中间的接着前一点的状态与朝向）（原地修改；调用层负责失效 legs 缓存）。
     ⚠ 同日改写必须整点展开——原先只捎带 st，2026-07 之后航点长出的 facing/strength/speed/morale
     在「选中当日再拖一下位置」这条最常走的路上被静默抹掉（2026-08 审查坐实的数据损坏）。 */
 export function setUnitPoint(u: Unit, T: number, lon: number, lat: number): void {
@@ -250,8 +250,11 @@ export function setUnitPoint(u: Unit, T: number, lon: number, lat: number): void
      改的是看不见的那一点＝画面纹丝不动（绘制与拾取同源之规）。lib=ES2022 无 findLastIndex。 */
   let i = -1;
   for (let k = u.track.length - 1; k >= 0; k--) if (u.track[k].t === +T) { i = k; break; }
-  if (i >= 0) u.track[i] = { ...u.track[i], ...p };
-  else { u.track.push(p); u.track.sort((a, b) => a.t - b.t); }
+  if (i >= 0) { u.track[i] = { ...u.track[i], ...p }; return; }
+  /* 插在两个航点中间：状态、朝向与箭头只管到下一个航点，不抄给新点＝后半段变回缺省。存量会自己往回找，不必抄 */
+  const nx = u.track.findIndex(q => q.t > +T), a = nx > 0 ? u.track[nx - 1] : null;
+  if (a) for (const k of ["st", "facing", "arrL", "arrW"] as const) if (k in a) Object.assign(p, { [k]: a[k] });
+  u.track.push(p); u.track.sort((x, y) => x.t - y.t);
 }
 
 /** 部队在日戳 T 的状态（UNIT_STATUS 键）：取所处航段起点航点的 st；未入场/无状态=null */

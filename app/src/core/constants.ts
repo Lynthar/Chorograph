@@ -1,7 +1,7 @@
 /* 领域常量（自 v0.14 index.html 原样迁移；黄金基准测试与旧实现深度比对——
    改这里的任何数值都是行为变更，须先想清楚旧存档兼容）。 */
 import { tget } from "./util.ts";
-import type { Arm, Climate, Ecotype, Landform, MarkShape, NoteMark, TerrainId, WorldNode } from "./types.ts";
+import type { Arm, Climate, Ecotype, Landform, MarkShape, NoteMark, Op, TerrainId, WorldNode } from "./types.ts";
 
 /** 水陆判据：高程低于所在格水面 − WATER_EPS 即水（视线判定与侵蚀的陆地下限读它；着色器与 CPU 瓦片写的是字面 0.02，要改一起改） */
 export const WATER_EPS = 0.02;
@@ -241,6 +241,10 @@ export const UNIT_STATUS: Record<string, { 名: string; color: string; old?: tru
   rout:     { 名: "溃退", color: "#556270" },
   burn:     { 名: "起火", color: "#c8561a" },
   standoff: { 名: "对峙", color: "#a8741a", old: true }
+};
+/** 作战线几种的记号与名字（面板、悬浮框、画线提示与删除回执同读） */
+export const OP_KIND: Record<Op["kind"], { icon: string; 名: string }> = {
+  attack: { icon: "⚔", 名: "攻势线" }, defense: { icon: "🛡", 名: "防线" }, trail: { icon: "〰", 名: "轨迹" }, supply: { icon: "📦", 名: "补给线" }, fire: { icon: "💥", 名: "开火线" }
 };
 /** 战场记号（标注的 mark 键）：留在地上的事，与挂在部队角上、跟着部队走的状态分开。modern＝只在现代图的清单里出 */
 export const NOTE_MARKS: Record<NoteMark, { 名: string; modern?: true }> = { fire: { 名: "起火" }, sunk: { 名: "沉没" }, death: { 名: "阵亡" }, strike: { 名: "轰炸", modern: true } };

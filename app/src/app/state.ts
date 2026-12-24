@@ -6,13 +6,13 @@
    编辑管线：一切改动经 mutateWorld（先快照进撤销栈，改完浅拷贝换引用
    通知订阅者，editVer++ 驱动外壳自动保存与寻路上下文重发；grid 标记驱动网格重建）。 */
 import { batch, computed, effect, signal } from "@preact/signals";
-import { EDGE_STYLE, LAYERS, PRESETS } from "../core/constants.ts";
+import { EDGE_STYLE, LAYERS, OP_KIND, PRESETS } from "../core/constants.ts";
 import { calOf, fmtWhenForm, monthsOf, parseWhenForm, ymdOverflow, type CalendarSpec } from "../core/calendar.ts";
 import { playLand, playPlan, playTick, yearRangeOf, type PlayPlan } from "../core/time.ts";
 import { normalizeWorld, type SampleKind } from "../core/world.ts";
 import { objectIssues, type ObjKind } from "../core/validate.ts";
 import { createHistory, terrKey } from "./history.ts";
-import { opsOf, removeDecor, removeEdgeAt, removeFaction, removeNode, removeUnit } from "./editops.ts";
+import { opsOf, removeDecor, removeEdgeAt, removeFaction, removeNode, removeOp, removeUnit } from "./editops.ts";
 import { loadTemplates, type CalTemplate } from "../data/calstore.ts";
 import type { Climate } from "../core/types.ts";
 import type { GeoMapping, GeoNewMap, GeoScan } from "../core/geojson.ts";
@@ -405,6 +405,18 @@ export function deleteEdgeIdx(idx: number): void {
   }
   showToast(`已删除${名}${e.名称 ? `「${e.名称}」` : ""}`, { undo: true });
 }
+/** 删选中的那条作战线（Delete 与悬浮框的「删此线」） */
+export function deleteSelOp(): void {
+  const w = worldSig.peek(), s = opSelSig.peek();
+  const op = w && s && (opsOf(w, s.evId) || [])[s.i];
+  if (!op) return;
+  let done = false;
+  mutateWorld(x => { done = removeOp(x, s.evId, s.i); });
+  if (!done) return;   // 只读拦下了：回执已由闸给过（只读态也点得开悬浮框）
+  clearOpSel();
+  const nm = op.label || op.troop;
+  showToast(`已删除${(tget(OP_KIND, op.kind) || OP_KIND.attack).名}${nm ? `「${nm}」` : ""}`, { undo: true });
+}
 
 /* 派系删除单独一门面：爆炸半径大（地点归属中立化、沿革剔除、作战线 side 清空、涂域连带没）
    故保留 confirm、且不发可撤销 toast——确认框本身即回执（既有语义逐位保留）。
@@ -450,6 +462,15 @@ export function beginStroke(): void { pushHistoryOnce(); strokeVer = editVerSig.
 export function endStroke(): void {
   if (strokeVer >= 0 && editVerSig.peek() === strokeVer) { hist.dropLast(); syncHistFlags(); }
   strokeVer = -1;
+}
+/** 作罢一次已经压过撤销步的拖动或一笔：世界退回起手前，那一步一并收回，选中不变。没压过步的别调——会收走上一步 */
+export function cancelStep(): void {
+  const cur = worldSig.peek();
+  strokeVer = -1;
+  if (!cur || readOnlySig.peek()) return;   // 只读时起手也没压步
+  const prev = hist.revert(cur);
+  if (!prev) { syncHistFlags(); return; }
+  batch(() => { const s = selSig.peek(); applyRestored(cur, prev); selSig.value = s; });
 }
 
 /** 整份世界换掉时作废的会话态：选中、分析与视域的结果都指着换掉的那份。撤销重做、替换当前图、换图共用，在 batch 里调 */
@@ -766,12 +787,12 @@ export function startOpDraw(evId: string | null, kind: Op["kind"]): void {
 export function cancelOpDraw(): void {
   if (opDrawSig.peek()) opDrawSig.value = null;
 }
-/** 选中一条作战线：开悬浮框，挂在事件点上的连事件一起选中（线跨年可见） */
+/** 选中一条作战线：开悬浮框，挂在事件点上的连事件一起选中（线跨年可见），独立的线清掉别的选中 */
 export function selectOp(evId: string | null, i: number): void {
   batch(() => {
     opDrawSig.value = null;
     opSelSig.value = { evId, i };
-    if (evId != null) selSig.value = { kind: "node", id: evId };
+    selSig.value = evId != null ? { kind: "node", id: evId } : null;
   });
   opDirty = false;
 }
@@ -779,6 +800,14 @@ export function clearOpSel(): void {
   if (opSelSig.peek()) opSelSig.value = null;
   opDirty = false;
 }
+/* 作战线与别的对象同一时刻只选中一个：selSig 换了对象而选中的线没跟着换（selectOp 两样一起写）＝线的选中作废。
+   漏了＝Delete 与悬浮框还指着那条线，删掉的不是刚选的 */
+let lastSel: Sel = null, lastOpSel = opSelSig.peek();
+effect(() => {
+  const s = selSig.value, o = opSelSig.value;
+  if (s && o && s !== lastSel && o === lastOpSel) clearOpSel();
+  lastSel = s; lastOpSel = opSelSig.peek();
+});
 /** 编辑选中线的一个字段：首次改动记一步撤销，随后同一选中期间的改动实时广播但不再入栈 */
 export function opEdit(fn: (op: Op) => void): void {
   const sel = opSelSig.peek();

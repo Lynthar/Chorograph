@@ -240,6 +240,11 @@ describe("点部队（与摆位同源）", () => {
     assert.equal(hit.u.id, "mid");
     assert.ok(hit.stack);
   });
+  it("有正面与纵深的部队：阵位里点中，同一高度的左边、右边再远也点不中", () => {
+    const f = mk([U("bar", 0, { frontKm: 80, depthKm: 40, facing: 0 })]);
+    assert.equal(pickUnit(cam, META, f, 0, x + 18, y)?.held?.id, "bar", "阵位以内");
+    for (const dx of [-60, -200, -390, 60, 200, 390]) assert.equal(pickUnit(cam, META, f, 0, x + dx, y), null, `离阵位中心 ${dx} px`);
+  });
   it("牌面外不中；落单的框点中即握住", () => {
     assert.equal(pickUnit(cam, META, w, 0, x + 200, y), null);
     assert.equal(pickUnit(cam, META, w, 0, x, y + 22), null, "牌面下方一个牌高");

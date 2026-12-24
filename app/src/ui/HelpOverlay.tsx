@@ -62,7 +62,7 @@ const HELP_HTML = `
   <table>
     <tr><td><kbd>1</kbd>~<kbd>4</kbd> 工具轨：览/测/绘/军</td><td><kbd>Shift</kbd>+<kbd>1</kbd>~<kbd>6</kbd> 绘子工具（形/点/线/域/景/注，再按＝回选择）　<kbd>Shift</kbd>+<kbd>7</kbd> 部队</td><td><kbd>P</kbd> 播放/暂停时间轴　<kbd>0</kbd> 复位视角</td></tr>
     <tr><td><kbd>[</kbd>/<kbd>]</kbd> 或 Alt+滚轮 笔刷/印章大小</td><td><kbd>E</kbd> 画笔↔橡皮　Alt+点击 取样</td><td><kbd>Delete</kbd>/<kbd>Backspace</kbd> 删除选中（框选＝批量）</td></tr>
-    <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd> 撤销　<kbd>Ctrl</kbd>+<kbd>Y</kbd>/<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> 重做</td><td><kbd>Ctrl</kbd>+<kbd>K</kbd> 聚焦搜索　右键＝量距撤点/删单个布景/取消画线·连线起点</td><td><kbd>Esc</kbd> 逐层退出（画线→线选中→清选择；弹层/图库同理）　<kbd>?</kbd> 帮助</td></tr>
+    <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd> 撤销　<kbd>Ctrl</kbd>+<kbd>Y</kbd>/<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> 重做</td><td><kbd>Ctrl</kbd>+<kbd>K</kbd> 聚焦搜索　右键＝量距撤点/删单个布景/取消画线·连线起点</td><td><kbd>Esc</kbd> 逐层退出（画线→线选中→清选择；弹层/图库同理）　拖着或画着时按 <kbd>Esc</kbd> 或 <kbd>Ctrl</kbd>+<kbd>Z</kbd>＝这一下作罢　<kbd>?</kbd> 帮助</td></tr>
     <tr><td>览/绘·选择/军：<kbd>Shift</kbd>+左键拖＝框选（地点＋部队）</td><td>绘·选中地点：方向键＝微调（<kbd>WASD</kbd> 恒为平移）</td><td>双击放大（仅浏览；Shift+双击缩小）</td></tr>
   </table>
   <h4>世界参数（⚙ 设置）</h4>

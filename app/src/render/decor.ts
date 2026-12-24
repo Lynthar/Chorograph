@@ -189,6 +189,25 @@ function assetImg(a: Asset): HTMLImageElement {
   return im;
 }
 
+/** 一枚印章这会儿画成什么样：l/u/r/d＝体的四边离锚点多远（px），im＝位图印章的图 */
+interface DecorLook { s: number; im: HTMLImageElement | null; l: number; u: number; r: number; d: number }
+const assetsOf = (world: World): Map<string, Asset> | null => world.assets && world.assets.length ? new Map(world.assets.map(a => [a.id, a])) : null;
+/** 画不出来的返 null：缩远到不足 1 px，位图没有资产、还没解码。绘制、点选与框选同走它——各判各的就会点中看不见的印章 */
+function decorLook(d: Decor, byAsset: Map<string, Asset> | null, step: number, degPerPx: number): DecorLook | null {
+  if (typeof d.kind === "string" && d.kind.startsWith("img:")) {
+    const a = byAsset && byAsset.get(d.kind.slice(4)), im = a ? assetImg(a) : null;
+    if (!a || !im || !im.complete || !im.naturalWidth) return null;
+    const s = decorSizePx(d.kind, d.size || 1, step, degPerPx, d.id);
+    if (!(s >= 1)) return null;
+    const ar = (a.w && a.h) ? a.w / a.h : 1, dw = ar >= 1 ? s : s * ar, dh = ar >= 1 ? s / ar : s;
+    return { s, im, l: dw / 2, u: dh, r: dw / 2, d: 0 };
+  }
+  const s = decorSizePx(d.kind, d.size || 1, step, degPerPx, d.id);
+  if (!(s >= 1)) return null;
+  const [hw, up, dn] = tget(PRIM_BOX, d.kind) || PRIM_BOX_DEF;
+  return { s, im: null, l: hw * s, u: up * s, r: hw * s, d: dn * s };
+}
+
 /** 手绘布景层：遍历 world.decor[]（纪年过滤），投影后按 decorSizePx（DECOR_BASE×size×缩放
     →缓增封顶＋id 抖动）落印章。尺度按格距 step 标定（同 drawEco）：战略 1° 格观感不变，
     细网格战术图印章随格缩小——旧固定按 1° 标定，0.006° 格上每枚印章巨大。 */
@@ -196,31 +215,24 @@ export function drawDecor(ctx: C, cam: Camera, world: World, yearNow: number, st
   sel?: { id?: string | null; ids?: Set<string> | null }): void {
   const decor = world.decor || [];
   if (!decor.length) return;
-  const assets = world.assets;
-  const byAsset = assets && assets.length ? new Map(assets.map(a => [a.id, a])) : null;
+  const byAsset = assetsOf(world);
   const isSel = (id: string) => !!sel && (sel.id === id || (sel.ids ? sel.ids.has(id) : false));
   ctx.save();
   for (const d of decor) {
     if (!activeAt(d, yearNow)) continue;
-    if (typeof d.kind === "string" && d.kind.startsWith("img:")) {   // 自定义印章：位图，底中锚定
-      const a = byAsset && byAsset.get(d.kind.slice(4)); if (!a) continue;   // 悬空引用/无资产表=跳过
-      const im = assetImg(a); if (!im.complete || !im.naturalWidth) continue;   // 未解码当帧跳过
-      const base = decorSizePx(d.kind, d.size || 1, step, cam.degPerPx, d.id);
-      if (base < 1) continue;                                // 亚像素远景不画（深放大由缓增封顶接管，永不退场）
-      const ar = (a.w && a.h) ? a.w / a.h : 1;
-      const dw = ar >= 1 ? base : base * ar, dh = ar >= 1 ? base / ar : base;
-      const [x, y] = project(cam, d.lon, d.lat);
-      if (x < -50 - dw || y < -50 - dh || x > cam.w + 50 + dw || y > cam.h + 50 + dh) continue;   // ⚠ 底缘须加 dh：印章底中锚定、体在锚点上方，锚点落到画布下方 50px 时大印章仍有半截在画面里（缺 dh 即整章突然消失，而 pickDecor 按完整体判中＝那条带里点得中一个没画出来的印章）
-      ctx.drawImage(im, x - dw / 2, y - dh, dw, dh);         // 底中锚定：印章"站"在点上
-      if (isSel(d.id)) selBox(ctx, x - dw / 2, y - dh, x + dw / 2, y);
-      continue;
-    }
-    const s = decorSizePx(d.kind, d.size || 1, step, cam.degPerPx, d.id);
-    if (s < 1) continue;                                     // 亚像素远景不画
+    const k = decorLook(d, byAsset, step, cam.degPerPx);
+    if (!k) continue;
     const [x, y] = project(cam, d.lon, d.lat);
-    if (x < -50 - 1.3 * s || y < -50 - 1.1 * s || x > cam.w + 50 + 1.3 * s || y > cam.h + 50 + 1.1 * s) continue;
-    drawPrim(ctx, d.kind, x, y, s, decorHash(d.id));
-    if (isSel(d.id)) { const [hw, up, dn] = tget(PRIM_BOX, d.kind) || PRIM_BOX_DEF; selBox(ctx, x - hw * s, y - up * s, x + hw * s, y + dn * s); }
+    if (k.im) {   // 自定义印章：位图，底中锚定＝印章"站"在点上
+      const dw = 2 * k.l, dh = k.u;
+      if (x < -50 - dw || y < -50 - dh || x > cam.w + 50 + dw || y > cam.h + 50 + dh) continue;   // ⚠ 底缘须加 dh：印章底中锚定、体在锚点上方，锚点落到画布下方 50px 时大印章仍有半截在画面里（缺 dh 即整章突然消失，而 pickDecor 按完整体判中＝那条带里点得中一个没画出来的印章）
+      ctx.drawImage(k.im, x - dw / 2, y - dh, dw, dh);
+    } else {
+      const s = k.s;
+      if (x < -50 - 1.3 * s || y < -50 - 1.1 * s || x > cam.w + 50 + 1.3 * s || y > cam.h + 50 + 1.1 * s) continue;
+      drawPrim(ctx, d.kind, x, y, s, decorHash(d.id));
+    }
+    if (isSel(d.id)) selBox(ctx, x - k.l, y - k.u, x + k.r, y + k.d);
   }
   ctx.restore();
 }
@@ -233,15 +245,15 @@ function selBox(ctx: C, x0: number, y0: number, x1: number, y1: number): void {
   ctx.restore();
 }
 
-/** 框选命中的全部布景 id（锚点落框内即选中；对齐 nodesInBox 的锚点判定） */
+/** 框选命中的全部布景 id（画着的、锚点落框内即选中；对齐 nodesInBox 的锚点判定）。step 同 drawDecor */
 export function decorsInBox(cam: Camera, meta: Meta | undefined, world: World, yearNow: number,
-  x0: number, y0: number, x1: number, y1: number): string[] {
+  x0: number, y0: number, x1: number, y1: number, step = 1): string[] {
   const xs = Math.min(x0, x1), xe = Math.max(x0, x1), ys = Math.min(y0, y1), ye = Math.max(y0, y1);
-  const ids = new Set<string>();
+  const ids = new Set<string>(), byAsset = assetsOf(world);
   for (const shift of visibleWorldCopies(cam, meta)) {
     const c2: Camera = { ...cam, lonShift: shift };
     for (const d of world.decor || []) {
-      if (!activeAt(d, yearNow)) continue;
+      if (!activeAt(d, yearNow) || !decorLook(d, byAsset, step, cam.degPerPx)) continue;
       const [px, py] = project(c2, d.lon, d.lat);
       if (px >= xs && px <= xe && py >= ys && py <= ye) ids.add(d.id);
     }
@@ -250,37 +262,22 @@ export function decorsInBox(cam: Camera, meta: Meta | undefined, world: World, y
 }
 
 /** 拾取最近的布景（取样/拖移/右键删共用）：命中＝点落在【所画的体】外扩 13px 余量内——两类印章
-    同一套语义（体在锚点上方，点体即中），几何与 drawDecor 逐条同源：矢量印取 PRIM_BOX×s 包络、
-    自定义 img 印取底中锚定的 dw×dh 矩形；资产悬空/亚像素远景时回退锚点 13px（没画出来的只按锚点拾取）。
-    尺寸走 decorSizePx（含缓增封顶与 id 抖动＝绘制同源）；step 须与 drawDecor 同源传 grid.step（缺省 1）。
+    同一套语义（体在锚点上方，点体即中），画没画、体有多大与 drawDecor 同走 decorLook——没画出来的点不中；
+    step 须与 drawDecor 同源传 grid.step（缺省 1）。
     多枚命中：先比到体的距离，体内并列（同为 0，密林/成岭常见）再比锚点距离取最近者。 */
 export function pickDecor(cam: Camera, meta: Meta | undefined, world: World, yearNow: number,
   x: number, y: number, step = 1): Decor | null {
-  const assets = world.assets;
-  const byAsset = assets && assets.length ? new Map(assets.map(a => [a.id, a])) : null;
+  const byAsset = assetsOf(world);
   let best: Decor | null = null, bd = Infinity, ba = Infinity;
   for (const shift of visibleWorldCopies(cam, meta)) {
     const c2: Camera = { ...cam, lonShift: shift };
     for (const d of world.decor || []) {
       if (!activeAt(d, yearNow)) continue;
+      const k = decorLook(d, byAsset, step, cam.degPerPx);
+      if (!k) continue;
       const [px, py] = project(c2, d.lon, d.lat);
-      const ad = Math.hypot(px - x, py - y);   // 锚点距离：体内并列时的次序键，也是无体可算时的回退
-      let dd = ad;
-      if (typeof d.kind === "string" && d.kind.startsWith("img:")) {
-        const a = byAsset && byAsset.get(d.kind.slice(4));
-        const base = decorSizePx(d.kind, d.size || 1, step, cam.degPerPx, d.id);
-        if (a && base >= 1) {
-          const ar = (a.w && a.h) ? a.w / a.h : 1;
-          const dw = ar >= 1 ? base : base * ar, dh = ar >= 1 ? base / ar : base;
-          dd = boxDist(x, y, px - dw / 2, py - dh, px + dw / 2, py);
-        }
-      } else {
-        const s = decorSizePx(d.kind, d.size || 1, step, cam.degPerPx, d.id);
-        if (s >= 1) {                          // 亚像素远景不给体（与绘制同门）
-          const [hw, up, dn] = tget(PRIM_BOX, d.kind) || PRIM_BOX_DEF;
-          dd = boxDist(x, y, px - hw * s, py - up * s, px + hw * s, py + dn * s);
-        }
-      }
+      const ad = Math.hypot(px - x, py - y);   // 锚点距离：体内并列时的次序键
+      const dd = boxDist(x, y, px - k.l, py - k.u, px + k.r, py + k.d);
       if (dd < 13 && (dd < bd || (dd === bd && ad < ba))) { bd = dd; ba = ad; best = d; }
     }
   }

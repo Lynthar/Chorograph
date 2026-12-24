@@ -747,6 +747,14 @@ describe("几何", () => {
     const sq: [number, number][] = [[0, 0], [4, 0], [4, 4], [0, 4]];
     assert.strictEqual(pointInPoly(2, 2, sq), true);
     assert.strictEqual(pointInPoly(5, 2, sq), false);
+    for (const x of [-1, -500]) assert.strictEqual(pointInPoly(x, 2, sq), false, "左侧，射线横穿两条边");
+    assert.strictEqual(pointInPoly(2, -1, sq), false, "上方");
+    assert.strictEqual(pointInPoly(2, 5, sq), false, "下方");
+  });
+  it("凹多边形：缺口里算外，两臂里算内，缺口左右都不受牵连", () => {
+    const u: [number, number][] = [[0, 0], [9, 0], [9, 9], [6, 9], [6, 3], [3, 3], [3, 9], [0, 9]];
+    for (const [x, y, v] of [[4.5, 6, false], [1.5, 6, true], [7.5, 6, true], [4.5, 1.5, true], [-1, 6, false], [10, 6, false], [-1, 1.5, false]] as [number, number, boolean][])
+      assert.strictEqual(pointInPoly(x, y, u), v, `(${x}, ${y})`);
   });
   it("凸包剔除内点", () => {
     assert.strictEqual(convexHull([[0, 0], [4, 0], [4, 4], [0, 4], [2, 2], [1, 1]]).length, 4);
