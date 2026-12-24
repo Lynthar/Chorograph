@@ -264,6 +264,8 @@ export const MARK_SHAPES: Record<MarkShape, string> = { sq: "方块", ci: "圆",
 export const MARK_PX: readonly [number, number] = [8, 24];
 /** 朝向箭头的长短与粗细（倍数）可取的范围：清洗、表单、拖动同钳 */
 export const ARR_L: readonly [number, number] = [0.5, 3], ARR_W: readonly [number, number] = [1, 3];
+/** 作战线的粗细（px）：悬浮框滑杆的两端。存档里粗过上端的收到上端，比下端细的照收（轨迹常写 0.8） */
+export const OP_W: readonly [number, number] = [1, 8];
 
 /* 兵棋部队兵种预设（符号/默认速度/默认移动方式）。
    2026-07-30 整表换代为通用十三类，2026-07-31 加「运输」＝十四类。表的次序即表单下拉次序：

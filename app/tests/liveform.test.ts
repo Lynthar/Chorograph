@@ -3,22 +3,22 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import * as S from "../src/app/state.ts";
 import { calOf } from "../src/core/calendar.ts";
-import { kvShown, liveForm, type FormRead } from "../src/ui/liveform.ts";
+import { enroll, fieldDraft, keepClick, kvShown, liveForm, type FormRead } from "../src/ui/liveform.ts";
 
 interface Fake { id: string; tag: string; value: string; defaultValue: string; validity: { badInput: boolean }; own: boolean; closest(s: string): unknown }
 const PART = {};   // 自己管提交的那一块
 const box = (id: string, v = "", o: Partial<Fake> = {}): Fake => ({ id, tag: "input", value: v, defaultValue: v, validity: { badInput: false }, own: false,
   closest(s) { return s === "[data-own]" && this.own ? PART : null; }, ...o });
 /** 一张假表单：stored＝存着的值，写入端把读到的收进去，「重绘」＝按存着的值换 defaultValue 再 sync */
-function rig(fields: Fake[], opt: { keep?: boolean } = {}) {
+function rig(fields: Fake[], opt: { keep?: boolean; inWorld?: boolean } = {}) {
   const log: Record<string, string | undefined>[] = [], hits: string[][] = [];
-  const root = { querySelector: (s: string) => fields.find(f => "#" + f.id === s) || null, querySelectorAll: () => fields.filter(f => f.tag !== "select"), contains: (x: unknown) => x === PART };
+  const root = { querySelector: (s: string) => fields.find(f => "#" + f.id === s) || null, querySelectorAll: () => fields.filter(f => f.tag !== "select"), contains: (x: unknown) => x === PART || fields.includes(x as Fake) };
   let extra: ((r: FormRead) => void) | null = null;
   const live = liveForm<object>(() => root as never, (r, over) => {
     log.push({ ...Object.fromEntries(r.ids.map(id => [id, r.val(id)])), ...over }); hits.push(fields.filter(f => r.touched(f.id)).map(f => f.id));
     extra?.(r);
     return !opt.keep;
-  });
+  }, opt.inWorld);
   const ev = (f: Fake) => ({ target: f }) as never;
   return { log, hits, live, on: (fn: (r: FormRead) => void) => { extra = fn; },
     type(f: Fake, v: string, bad = false) { f.value = bad ? "" : v; f.validity.badInput = bad; live.onInput(ev(f)); },
@@ -90,6 +90,40 @@ describe("检查器表单的即存", () => {
     assert.equal(t.log.length, 0);
     t.type(a, "新"); t.live.commit({ 可靠性: "推断" });
     assert.deepEqual(t.log, [{ a: "新", 可靠性: "推断" }]); assert.deepEqual(t.hits, [["a"]]);
+  });
+  it("焦点格里有没有没存的字：敲着＝有；敲回原样、刚存过、没动过＝没有；自己管的一块与表单之外的格＝不归它答", () => {
+    const a = box("a", "旧"), o = box("o", "1", { own: true }), out = box("x"), t = rig([a, o]), ask = (f: Fake) => fieldDraft(f as never), off = enroll(t.live);
+    assert.deepEqual([a, o, out].map(ask), [false, undefined, undefined]);
+    t.type(a, "新"); assert.equal(ask(a), true);
+    t.type(a, "旧"); assert.equal(ask(a), false);
+    t.render({ a: "更旧" }); assert.equal(a.value, "更旧", "敲回原样之后撤销：框里跟着变");
+    t.type(a, "新"); t.change(a); assert.equal(ask(a), false);
+    off(); assert.equal(ask(a), undefined);
+  });
+  it("值不落进世界的表单（⏳ 的起止）：敲着没敲着都不归世界撤销，存还是照存", () => {
+    const a = box("a", "旧"), t = rig([a], { inWorld: false }), off = enroll(t.live);
+    assert.equal(fieldDraft(a as never), undefined);
+    t.type(a, "150"); assert.equal(fieldDraft(a as never), undefined);
+    t.change(a); assert.deepEqual([t.log, fieldDraft(a as never)], [[{ a: "150" }], undefined]);
+    off();
+  });
+  it("按下按钮引发的提交把按钮挪开了：松手还在它原来的地方＝替它点一次；没挪开、拖出去再松、钮没了、右键、没有提交＝不插手", () => {
+    const a = box("a", "旧"), t = rig([a]);
+    let clicks = 0, n = 0;
+    const btn = (): Record<string, unknown> => { const b: Record<string, unknown> = { isConnected: true, getBoundingClientRect: () => ({ left: 10, right: 90, top: 100, bottom: 130 }), contains: (x: unknown) => x === b, click: () => { clicks++; } }; return b; };
+    const tap = (o: { button?: number; x?: number; hit?: boolean; gone?: boolean; type?: boolean } = {}): number => {
+      const b = btn(); clicks = 0; t.render({ a: a.value });
+      if (o.type !== false) t.type(a, "新" + ++n);
+      keepClick.down({ button: o.button ?? 0, target: { closest: () => b } } as never);
+      t.change(a); t.out(a);
+      if (o.gone) b.isConnected = false;
+      keepClick.up({ target: o.hit ? b : {}, clientX: o.x ?? 50, clientY: 110 } as never);
+      return clicks;
+    };
+    assert.deepEqual([tap(), tap({ hit: true }), tap({ x: 95 }), tap({ gone: true }), tap({ button: 2 }), tap({ type: false })], [1, 0, 0, 0, 0, 0]);
+    keepClick.down({ button: 0, target: { closest: () => null } } as never); t.type(a, "末"); t.change(a);
+    keepClick.up({ target: {}, clientX: 50, clientY: 110 } as never);
+    assert.equal(clicks, 0, "按在空处");
   });
   it("属性框：填了几行、模板其余的行还留着接着填；存的变了就按存的写；一条没有＝类型模板", () => {
     const typed = "人口：三万\n驻军：\n城防：";

@@ -1,7 +1,7 @@
 /* 图库 IO：IndexedDB/文件夹两来源的开图·入库·删除·快照回写、自动保存、
    启动流程（迁移→文件夹重连→深链/开始界面分流）、战术图生成与父子导航、
    图库动作桥（HomePanel/SettingsOverlay 组件经 libActionsSig 调用；库 IO 全在外壳）。 */
-import { effect } from "@preact/signals-core";
+import { effect, signal } from "@preact/signals-core";
 import { createAutosave, type Autosave } from "../data/autosave.ts";
 import { createTabSync, tabMapKey } from "../data/tabsync.ts";
 import { openLibrary } from "../data/library.ts";
@@ -16,7 +16,7 @@ import { frameBoxPx, frameFitView, frameView, mapFrame, type FrameRect } from ".
 import { FAC_PALETTE, outsideCount, pullIntoFrame } from "../app/editops.ts";
 import { phasesIn, phasesOf } from "../core/time.ts";
 import { validateWorld, formatIssues, spanIssue, worldCap, type Issue } from "../core/validate.ts";
-import { createTacticalWorld, TAC_CARRY } from "../core/tactical.ts";
+import { createTacticalWorld, tacCarried } from "../core/tactical.ts";
 import { demActions } from "./demimport.ts";
 import { tplOf } from "../core/battlefield.ts";
 import { gridGeom } from "../core/grid.ts";
@@ -26,13 +26,14 @@ import { safeName, errText, newId } from "../core/util.ts";
 import { exportScaleFit, pngSetDpi } from "../core/png.ts";
 import { SHARED_TAG_ID, embedShareHtml, packShare, shareHash, unpackShare } from "../core/share.ts";
 import { drawLegend } from "../render/legend.ts";
-import { noteMeasure, pinnedStackH } from "../render/overlay.ts";
+import { layerOn, noteMeasure, pinnedStackH } from "../render/overlay.ts";
+import { mayPeak } from "../render/spots.ts";
 import { pickBootEntry, planOpen, wantsDeepStart, type OpenSnap } from "./openplan.ts";
 import { landWorld } from "./orchestrate.ts";
 import { calOf, fmtT, fmtWhen } from "../core/calendar.ts";
 import { worldSig, yearSig, selSig, layersSig, libViewSig, libActionsSig,
   playingSig, togglePlay, stopPlay, closeSettings, mutateWorld, replaceWorld, uiPrefsSig,
-  showToast, loadStageSig, saveConflictSig, setRailTool, readOnlySig, geoImportSig, ruleFieldSig, settingsSig, rangeSig, visFailSig, visPendSig, type ExportPlan, type LibActions }
+  showToast, holdToast, toastLow, spotPendSig, spotTableSig, loadStageSig, saveConflictSig, setRailTool, readOnlySig, geoImportSig, ruleFieldSig, erodeDownSig, tilesDownSig, settingsSig, rangeSig, visFailSig, visPendSig, type ExportPlan, type LibActions }
   from "../app/state.ts";
 import type { ShellCtx, FolderHandle } from "./ctx.ts";
 import { exclusive } from "./singleflight.ts";
@@ -293,18 +294,26 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
     host.setView({ lon0: v.lon0, lat0: v.lat0, degPerPx: v.degPerPx ?? ctx.view.degPerPx });
     dl.urlView = dl.urlYear = false;      // URL 直达只压制首次打开
     host.rebuildIfNeeded(); refreshLib();   // 兜底（正常已在批末建过、键相符＝零开销）
-    noteOutside(p.world);
+    outside = p.world.meta;
   }
-  /* 图廓外的点对象开图就报，并给一键移入。微任务里才判只读：bootShared 是先 setWorld、后置 readOnlySig，
-     同步判会给只读读者一个改不动的按钮。 */
-  function noteOutside(w: World): void {
-    const n = outsideCount(w);
-    if (n) queueMicrotask(() => {
-      if (readOnlySig.peek()) return;
-      showToast(`${n} 个对象在图幅外，被图廓外的纸盖住、也点不到`,
+  /* 与刚打开的这张图有关的回执，都等它显示出来（加载页撤掉）再说：先是开图的人自己的（导入汇总、数据提示），后是图廓外的
+     点对象这一条——它等加载页撤掉、也不在图库页上，再让出一拍给前者。outside＝还没说过的那张图 */
+  let outside: Meta | null = null;
+  const shown = (): boolean => !loadStageSig.peek() && !ctx.libOpen;
+  function noteOutside(): void {
+    const m = outside;
+    if (!m || !shown()) return;
+    outside = null;
+    setTimeout(() => toastLow(() => {
+      const cur = worldSig.peek();
+      if (!cur || cur.meta !== m || readOnlySig.peek()) return;   // 等的时候换了图就不说；只读的读者改不了
+      if (!shown()) { outside = m; return; }                      // 又回了图库：再回到图上时说
+      const n = outsideCount(cur);
+      if (n) showToast(`${n} 个对象在图幅外，被图廓外的纸盖住、也点不到`,
         { action: { label: "移到图廓边上", run: () => mutateWorld(pullIntoFrame) } });
-    });
+    }), 0);
   }
+  loadStageSig.subscribe(noteOutside);
   /* 切图/离开前把视角与纪年快照回写（浏览器库→条目；文件夹库→foldercache） */
   function snapView(): void {
     if (!ctx.lib || !ctx.mapId) return;
@@ -420,7 +429,7 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
   function showHome(): void { ctx.libOpen = true; refreshLib(); }
   function hideHome(): void { if (ctx.libOpen) { ctx.libOpen = false; refreshLib(); } }
   /** 从图库回到当前这张图（「返回当前地图」与 Esc）：它还没算完就重新盖上加载页——进图即终态 */
-  function backToMap(): void { hideHome(); if (unfinished) void reframeStage(); }
+  function backToMap(): void { hideHome(); if (unfinished) void reframeStage(); noteOutside(); }
   const openMapById = (id: string): Promise<boolean> => (ctx.source === "folder" ? openFolderMap(id) : openBrowserMap(id));
   let listErr: string | null = null;   // 文件夹这次没列完的原因（listMaps 写）；null＝列完了
   async function listMaps(): Promise<(MapEntry | FolderMapEntry)[]> {
@@ -478,18 +487,20 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
   async function importWorld(w: unknown, srcName: string): Promise<string | null> {
     const got = await storeWorld(w, srcName);
     if (!got) return null;
-    if (got.odd.length) showToast(`「${srcName}」有 ${got.odd.length} 条数据提示`, viewList([{ name: srcName, lines: formatIssues(got.odd) }]));
     await openStored(got.id, srcName);
+    if (got.odd.length) showToast(`「${srcName}」有 ${got.odd.length} 条数据提示`, viewList([{ name: srcName, lines: formatIssues(got.odd) }]));
     return got.id;
   }
 
   /** 新建：入库并打开。战场模板图先把地形底稿生成出来再入库（Worker 里算，加载页盖着）；没生成成功就不建这张图——
-      带着模板键而没有底稿的图打开是整幅平原，设置里却写着模板。没成功时按刚填的参数重开新建面板（点创建时面板已关） */
-  async function createNew(w: World): Promise<void> {
+      带着模板键而没有底稿的图打开是整幅平原，设置里却写着模板。没成功时按刚填的参数重开新建面板（点创建时面板已关）。
+      note＝面板上有框被收过时的说明：没离焦就点创建的，那句话随面板一起关掉，得在这里说 */
+  async function createNew(w: World, note?: string): Promise<void> {
     const again = (): void => { settingsSig.value = { mode: "create", token: (settingsSig.peek() || { token: 0 }).token + 1, from: w.meta }; };
     if (!libReady()) { again(); return; }
     const name = (w.meta || ({} as Meta)).名称 || "新地图";
-    if (!tplOf(w.meta) || w.terrainSnap) { if (!(await importWorld(w, name))) again(); return; }
+    const store = async (): Promise<void> => { if (!(await importWorld(w, name))) again(); else if (note) showToast(`已创建「${name}」　⚠ ${note}`); };
+    if (!tplOf(w.meta) || w.terrainSnap) { await store(); return; }
     loadStageSig.value = { name, step: 0, first: "生成地形" };
     try {
       await paintFrame();
@@ -500,7 +511,7 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
         return;
       }
       w.terrainSnap = r.snap; w.edges = r.edges;
-      if (!(await importWorld(w, name))) again();
+      await store();
     } finally { loadStageSig.value = null; }
   }
 
@@ -650,7 +661,7 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
     // 双向链接写在父图的事件点（随父图自动保存；openMapById 会先 flush 落盘再切图）
     mutateWorld(w => { const nd = w.nodes.find(n => n.id === ev.id); if (nd) nd.tacmap = link!; });
     if (!(await openMapById(newId!))) return false;
-    showToast(`已生成「${world.meta.名称}」，${TAC_CARRY}都带过来了；部队要自己摆`, { action: { label: "去「军」面板", run: () => { backToMap(); setRailTool("units"); } } });   // 加载页上点了返回图库的，先回到图上
+    showToast(`已生成「${world.meta.名称}」，带过来：${tacCarried(world)}。部队要自己摆`, { ms: 8000, action: { label: "去「军」面板", run: () => { backToMap(); setRailTool("units"); } } });   // 加载页上点了返回图库的，先回到图上
     return true;
   }
   /* 打开事件点链接的战术图：file/id 优先，丢失按名称找；都找不到=提议重新生成 */
@@ -679,6 +690,8 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
   const EXPORT_DIM_CAP = 16384, EXPORT_AREA_CAP = 64_000_000;
   /** 整幅出图：取景时图廓离可见区边留多少、裁图时图廓外留多少（CSS px；后者罩住外细线 3.5 px 与一线纸边，须小于前者） */
   const EXPORT_FIT_PAD = 16, EXPORT_EDGE = 10;
+  /** 出图最多等峰表这么久（毫秒）：平常不到半秒，过了就当算不出 */
+  const SPOT_WAIT_MS = 10_000;
   /** 出图实得倍数：偏好档按渲染器上限与像素预算钳 */
   function exportScaleOf(R: TerrainRenderer): number {
     const [vw, vh] = host.pxSize();
@@ -768,16 +781,32 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
         ctx.DPR = DPR0;
         canvas.width = w0; canvas.height = h0; ov.width = w0; ov.height = h0;
       }
-      if (whole) host.setView(view0);
+      if (whole) host.setView(view0, true);   // 原样放回：检查器开着时视角可以不在图幅取景的位置上
       if ((scale !== 1 || whole) && ctx.repaint) ctx.repaint();
     }
   }
-  /** 拨了时刻之后等画面跟上：地形换上屏，再等视域算完（算不出、没有规则场也算等到头，由调用方看 visPendSig / visFailSig） */
-  async function caughtUp(): Promise<void> {
-    await host.settled();
-    let off = (): void => {};
-    await new Promise<void>(res => { off = effect(() => { if (!visPendSig.value || !ruleFieldSig.value) res(); }); });
-    off();
+  /** 等 ok 成立；给了 ms 就至多等这么久 */
+  async function until(ok: () => boolean, ms?: number): Promise<void> {
+    let off = (): void => {}, t: ReturnType<typeof setTimeout> | undefined;
+    await new Promise<void>(res => { off = effect(() => { if (ok()) res(); }); if (ms != null) t = setTimeout(res, ms); });
+    clearTimeout(t); off();
+  }
+  /** 该标的山顶高点还没有这份地形的峰表：层开着、地势也够得着门槛 */
+  function peaksOwed(): boolean {
+    const f = ruleFieldSig.peek();
+    return !!f && layerOn(layersSig.peek(), ctx.meta, "spots") && spotTableSig.peek()?.f !== f && mayPeak(f, ctx.meta);
+  }
+  /** 出图之前等画面跟上：地形换上屏，再等视域与峰表算完。算不出、没有规则场也算等到头，由调用方看 visPendSig / visFailSig 与 peaksOwed。
+      still（读信号的 .value）不成立了就不再等：换了图、动了时间轴 */
+  async function caughtUp(still: () => boolean): Promise<void> {
+    const done = signal(false);
+    const wait = async (): Promise<void> => {
+      await host.settled();
+      await until(() => !visPendSig.value || !ruleFieldSig.value);
+      if (peaksOwed()) await until(() => !spotPendSig.value, SPOT_WAIT_MS);
+    };
+    void wait().finally(() => { done.value = true; });
+    await until(() => done.value || !still());
   }
   function downloadBlob(name: string, b: Blob): void {
     const url = URL.createObjectURL(b);
@@ -806,7 +835,7 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
       refreshLib();
     },
     /* 设置弹层「✔ 创建此地图」：blankWorld 由组件按表单生成，这里只负责入库并打开 */
-    createWorld(w) { createNew(w).catch(e => alert("创建失败：" + errText(e))); },
+    createWorld(w, note) { createNew(w, note).catch(e => alert("创建失败：" + errText(e))); },
     /* 设置弹层「📂 导入 JSON」：替换当前图内容（可撤销；对齐旧 importMode="current"） */
     replaceCurrent(json, srcName) {
       if (!worldSig.peek()) { alert("当前没有打开的地图。"); return; }
@@ -814,18 +843,29 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
       if (!replaceWorld(normalizeWorld(json))) return;   // 只读：闸里已经说过
       showToast(`已导入「${srcName}」替换当前图`, { undo: true });
     },
-    /* 设置弹层「📷 出图 PNG」：地形+叠加层合成一张全分辨率 PNG 下载（合成细节见 composeFrame）。 */
-    async exportPng() {
+    /* 设置弹层「📷 出图 PNG」：等画面跟上再合成一张全分辨率 PNG 下载（合成细节见 composeFrame）；取景与时刻照合成那一刻的 */
+    exportPng: exclusive(async (): Promise<void> => {
       if (!worldSig.peek()) return;
       closeSettings();
-      const k = exportScaleNow(), plan = exportPlan();
-      if (k == null || !plan) return;
-      const name = `${ctx.meta.名称 || "舆图"}_${fmtWhen(calOf(ctx.meta.calendar), ctx.meta.mapKind === "tactical", yearSig.peek())}${scaleSuffix(k)}.png`;
-      const b = await composeFrame(k);
-      if (!b) { showToast("出图没有成功：浏览器没能合成这张图片。把清晰度调低一档再试", { err: true }); return; }
-      downloadBlob(name, b);
-      showToast(`已导出 PNG：清晰度 ×${plan.k}${k < plan.want ? `（超出本机画布上限，没到 ×${plan.want}）` : ""} · ${plan.whole ? "整幅" : "当前视野"} · ${plan.w} × ${plan.h} 像素`);
-    },
+      if (exportScaleNow() == null) return;
+      stopPlay();
+      const id = ctx.mapId;
+      let unhold = (): void => {};
+      const late = setTimeout(() => { unhold = holdToast("等地形算完再出图…"); }, 400);   // 片刻就好的（只差峰表、视域）不说
+      try {
+        await caughtUp(() => !!worldSig.value && ctx.mapId === id);
+        clearTimeout(late);
+        const plan = exportPlan();
+        if (ctx.mapId !== id || !plan || !ctx.R) { showToast("等的时候换了图，没有出图", { err: true }); return; }
+        const k = exportScaleOf(ctx.R), short = [erodeDownSig.peek() ? "侵蚀计算不可用，按屏上现在的地形出的图" : tilesDownSig.peek() ? "侵蚀精修不可用，放大处的细节没补齐" : "",
+          visPendSig.peek() || visFailSig.peek() ? "视域圈没算出来，画的是之前那一份" : "", peaksOwed() ? "高点没算出来，图上没标" : ""].filter(x => x);
+        const name = `${ctx.meta.名称 || "舆图"}_${fmtWhen(calOf(ctx.meta.calendar), ctx.meta.mapKind === "tactical", yearSig.peek())}${scaleSuffix(k)}.png`;
+        const b = await composeFrame(k);
+        if (!b) { showToast("出图没有成功：浏览器没能合成这张图片。把清晰度调低一档再试", { err: true }); return; }
+        downloadBlob(name, b);
+        showToast(`已导出 PNG：清晰度 ×${plan.k}${k < plan.want ? `（超出本机画布上限，没到 ×${plan.want}）` : ""} · ${plan.whole ? "整幅" : "当前视野"} · ${[`${plan.w} × ${plan.h} 像素`, ...short].join("；")}`, { err: short.length > 0 });
+      } finally { clearTimeout(late); unhold(); }
+    }, undefined),
     exportPlan,
     /* 「🎞 分帧出图」：逐相位拨时间轴，等画面跟上再合成，每个相位一张 PNG（浏览器对连续多文件下载会请求一次授权），末了拨回原时刻。
        等的时候时间轴或图被人动了就停：接着出会和人抢时间轴，也不把时刻拨回去 */
@@ -838,29 +878,31 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
       if (k == null) return;
       stopPlay();
       const nm = meta.名称 || "舆图", cal = calOf(meta.calendar), T0 = yearSig.peek();
-      const stale: number[] = [], bad: number[] = [];
-      let at = 0, t = T0;
-      const mine = (): boolean => worldSig.peek()?.meta === meta && yearSig.peek() === t;
+      const stale: number[] = [], noPeak: number[] = [], bad: number[] = [];
+      let at = 0, t = T0, unhold = (): void => {};
+      const mine = (): boolean => worldSig.value?.meta === meta && yearSig.value === t;
       try {
         for (; at < n && mine(); at++) {
           const p = ph[at], no = at + 1;
           yearSig.value = t = p.t;
-          showToast(`分帧出图 ${no} / ${n}`);
-          await caughtUp();
+          unhold = holdToast(`分帧出图 ${no} / ${n}`);
+          await caughtUp(mine);
           if (!mine()) break;
           if (visPendSig.peek() || visFailSig.peek()) stale.push(no);
+          if (peaksOwed()) noPeak.push(no);
           const b = await composeFrame(k);
           if (b) downloadBlob(`${nm}_帧${no}_${safeName(p.名称 || `相位${no}`)}_${safeName(fmtT(cal, p.t))}${scaleSuffix(k)}.png`, b);
           else bad.push(no);
         }
       } finally {
+        unhold();
         if (mine()) { yearSig.value = T0; if (ctx.repaint) ctx.repaint(); }
       }
       const which = (a: number[]): string => `第 ${a.join("、")} 帧`;
       const notes = [at < n ? `时间轴或地图被动过，后面 ${n - at} 帧没出` : "", bad.length ? `${which(bad)}没合成出来` : "",
-        stale.length ? `${which(stale)}的视域圈没算出来，画的是之前那一份` : "", k < uiPrefsSig.peek().exportScale ? `超出本机画布上限，清晰度按 ×${Math.round(k * 10) / 10}` : "",
+        stale.length ? `${which(stale)}的视域圈没算出来，画的是之前那一份` : "", noPeak.length ? `${which(noPeak)}的高点没算出来，图上没标` : "", k < uiPrefsSig.peek().exportScale ? `超出本机画布上限，清晰度按 ×${Math.round(k * 10) / 10}` : "",
         n < all.length ? `${all.length - n} 个相位在时间轴的起止之外，跳过了` : ""].filter(x => x);
-      showToast([`已导出 ${at - bad.length} 帧`, ...notes].join("；"), { err: at < n || bad.length > 0 || stale.length > 0 });
+      showToast([`已导出 ${at - bad.length} 帧`, ...notes].join("；"), { err: at < n || bad.length + stale.length + noPeak.length > 0 });
     }, undefined),
     /* 设置弹层「↺ 重置为内置示例」：重置为内置示例大陆（单块那张） */
     async resetToSample() {
@@ -942,7 +984,7 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
       }
     },
     /* 只读页「↓ 存入我的图库」：数据本就在读者手里，接管成自己的可编辑副本走与导入同一道闸。
-       ⚠ 先解只读再入库——importWorld 末尾要开图，开图路径上有编辑态的落地。 */
+       ⚠ 先解只读再入库——入库之后要开图，开图路径上有编辑态的落地。 */
     async adoptShared() {
       const w = worldSig.peek();
       if (!w) return;
@@ -954,7 +996,8 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
          history 不可用（罕见的嵌入环境）不该拦下入库，故单独 try。 */
       try { history.replaceState(null, "", location.pathname + location.search); } catch (e) {}
       dl.wantData = null; dl.wantRo = false;
-      const id = await importWorld(JSON.parse(JSON.stringify(w)), nm);
+      const got = await storeWorld(JSON.parse(JSON.stringify(w)), nm), id = got && got.id;
+      if (got) await openStored(got.id, nm);
       /* 接管成立的判据是**本次**建成并打开了副本，不是「环境里有个 mapId」：#map=<本地图>&ro=1 的演示只读下
          旧 id 一直在，create 被拒后照旧解锁＝之后的自动保存写回原图。失败就把只读与 URL 原样放回。 */
       if (!id || ctx.mapId !== id) {
@@ -964,7 +1007,7 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
         if (id) showToast("副本已建好，但打开失败——请从图库里打开它", { err: true });
         return;
       }
-      showToast(`已存入图库「${nm}」　现在可以编辑了`);
+      showToast(`已存入图库「${nm}」　现在可以编辑了` + (got!.odd.length ? `　⚠ ${got!.odd.length} 条数据提示` : ""), viewList([{ name: nm, lines: formatIssues(got!.odd) }]));
     },
     async linkFolder() {
       if (!fsSupported() || !libReady()) return;

@@ -4,16 +4,18 @@ import assert from "node:assert/strict";
 import { buildGridCells } from "../src/core/grid.ts";
 import { frameFitView } from "../src/core/frame.ts";
 import { minDppFor } from "../src/core/projection.ts";
-import { LAYERS } from "../src/core/constants.ts";
+import { LAYERS, OP_W } from "../src/core/constants.ts";
 import { validateWorld } from "../src/core/validate.ts";
-import { blankWorld, COORD_ABS, KM_ABS, normalizeWorld, WORLD_KM_PER_DEG, WORLD_RADIUS_KM } from "../src/core/world.ts";
+import { blankWorld, COORD_ABS, KM_ABS, normalizeWorld, RIVER_W_MAX, WORLD_KM_PER_DEG, WORLD_RADIUS_KM } from "../src/core/world.ts";
 import { blankTacticalWorld, TAC_DIA_KM } from "../src/core/tactical.ts";
 import { phasesOf, spanOk, TIME_MAX, timeOver, whenOver, yearRangeOf } from "../src/core/time.ts";
 import { calOf, parseWhenForm, parseYMD, tacT, yearSpanT } from "../src/core/calendar.ts";
 import { pickCalendarCfg } from "../src/data/calstore.ts";
 import { parseWhenInput } from "../src/app/state.ts";
+import { drawEdges, drawOp } from "../src/render/edges.ts";
 import { drawOverlay } from "../src/render/overlay.ts";
-import type { World } from "../src/core/types.ts";
+import { riverSD, riverSet } from "../src/render/rivers.ts";
+import type { Edge, Op, World } from "../src/core/types.ts";
 
 const J = <T>(o: T): T => JSON.parse(JSON.stringify(o)) as T;
 const raw = (far: number | string, km: number) => ({
@@ -68,6 +70,70 @@ describe("坐标与公里量的量级闸", () => {
     for (const degPerPx of [fit.degPerPx, minDppFor(m, fit.degPerPx), 1e6]) for (const meta of [m, { ...m, mapKind: undefined }]) {
       n = 0; drawOverlay(ctx, { lon0: 100.1, lat0: 30.1, degPerPx, w: 1200, h: 800, flat: true }, meta, w, 1, 1, { layers, grid, editing: true });
       assert.ok(n > 50, "真画了");
+    }
+  });
+});
+
+describe("线宽与河宽的量级闸", () => {
+  const flat = { mapKind: "tactical", worldModel: "flat", kmPerDeg: 111.19, terrain: "plain", gridN: 60, bbox: { lonMin: 100, lonMax: 100.2, latMin: 30, latMax: 30.2 } } as const;
+  const DPP = 1e-5, cam = { lon0: 100.1, lat0: 30.1, degPerPx: DPP, w: 1200, h: 800, flat: true }, X = (px: number): number => 100.1 + (px - 600) * DPP;
+  const world = (edges: unknown[], ops: unknown[] = []): World => ({ meta: flat, factions: [], nodes: [], decor: [], units: [], terrainOverrides: [], edges, ops }) as unknown as World;
+  const grid = buildGridCells(flat, [{ lon: X(100), lat: 30.1, t: "water" }], 1);   // 屏幕左侧那一格是水：河头在里面，整段渐隐
+  /** 数画布调用，记下淡着填的蓝色小段：[左, 右, 透明度]；超过 cap 就抛 */
+  const recorder = (cap: number) => {
+    let n = 0, xs: number[] = [];
+    const seen: [number, number, number][] = [], tick = (): void => { if (++n > cap) throw new Error("一帧画不完"); };
+    const t: Record<string, unknown> = { globalAlpha: 1, measureText: (s: string) => ({ width: s.length * 7 }), beginPath: () => { tick(); xs = []; }, moveTo: (x: number) => { tick(); xs.push(x); }, lineTo: (x: number) => { tick(); xs.push(x); },
+      fill: () => { tick(); if (t.fillStyle === "#3f7fc4" && (t.globalAlpha as number) < 1) seen.push([Math.min(...xs), Math.max(...xs), t.globalAlpha as number]); } };
+    return { ctx: new Proxy(t, { set: (o, k, v) => { o[k as string] = v; return true; }, get: (o, k) => k in o ? o[k as string] : tick }) as unknown as CanvasRenderingContext2D, seen, n: () => n };
+  };
+  const river = (pts: [number, number][], w: number): Edge => ({ type: "river", pts, widthM: w, ws: pts.map((_, i) => i ? w : w * 0.9) }) as unknown as Edge;
+  const paint = (e: Edge, cap = 1e6) => { const r = recorder(cap); drawEdges(r.ctx, cam, flat, world([e]), 1, new Map(), {}, null, grid); return r; };
+
+  it("作战线的粗细：粗过上端的收到上端，不是正数的不要，比滑杆下端细的照收；校验各说一声", () => {
+    const pts = [[100, 30], [100.1, 30.1]], ws = [1e6, OP_W[1], 0.8, 0, -3, "x", "5", undefined], ops = ws.map(w => ({ kind: "defense", pts, ...(w === undefined ? {} : { w }) }));
+    const raw = { meta: flat, nodes: [{ id: "e", type: "event", 名称: "役", lon: 100, lat: 30, year: 1, ops: J(ops) }], edges: [], ops: J(ops) }, w = normalizeWorld(J(raw));
+    for (const got of [w.ops!, w.nodes[0].ops!]) assert.deepEqual(got.map(o => o.w), [8, 8, 0.8, undefined, undefined, undefined, 5, undefined]);
+    assert.deepEqual(validateWorld(raw).warnings.filter(x => x.path.startsWith("ops")).map(x => `${x.path}|${x.msg}`),
+      ["ops[0].w|线的粗细至多 8（现为 1000000），打开时按 8 画", "ops[3].w|线的粗细须是正数（现为 0），打开时改用缺省粗细", "ops[4].w|线的粗细须是正数（现为 -3），打开时改用缺省粗细", 'ops[5].w|线的粗细须是正数（现为 "x"），打开时改用缺省粗细']);
+  });
+  it("水面宽与逐点宽收到上限，校验各说一声；建得出来的最大的图上生成的河都在线内，打开不改一个数", () => {
+    const raw = { meta: flat, nodes: [], edges: [{ type: "river", widthM: 1e300, pts: [[100, 30], [100.1, 30.1], [100.2, 30.1]], ws: [5, 1e12, 30] }] };
+    assert.deepEqual(validateWorld(raw).warnings.map(x => `${x.path}|${x.msg}`), ["edges[0].widthM|水面宽超出 10 万 km，打开时按它计", "edges[0].ws|逐点河宽有几处超出 10 万 km，打开时按它计"]);
+    const e = normalizeWorld(J(raw)).edges[0];
+    assert.deepEqual([e.widthM, e.ws], [RIVER_W_MAX, [5, RIVER_W_MAX, 30]]);
+    const big = blankWorld({ worldModel: "flat", terrain: "auto", genVer: 2, genStyle: "multi", genSeed: 3, genLand: 1, genMtn: 1, genIsl: 0.5, genRiv: 1, genWater: 1, kmPerDeg: WORLD_KM_PER_DEG[1], bbox: { lonMin: 0, lonMax: 3600, latMin: 0, latMax: 1700 } }, "2026-01-01");
+    const top = Math.max(...big.edges.map(r => r.widthM!));
+    assert.ok(top > 1e7 && top * 2 < RIVER_W_MAX, `最宽 ${top} m，河口再加倍`);
+    assert.deepEqual(J(normalizeWorld(J(big))).edges, J(big).edges);
+  });
+  it("线宽写得极大又伸到天边的防线与攻势线：一帧画得完，与最粗的一条画得一样多", () => {
+    for (const kind of ["defense", "attack"] as const) {
+      const count = (w: number): number => { const r = recorder(20000); drawOp(r.ctx, cam, { kind, pts: [[100.05, 30.1], [1e6, 30.1], [100.05, 30.1005]], w } as unknown as Op, world([])); return r.n(); };
+      assert.equal(count(1e6), count(OP_W[1]));
+      assert.ok(count(OP_W[1]) > 40, "真画了");
+    }
+  });
+  it("河宽极大、一头在天边或来回几千趟的河：渐隐、收尖切出来的小段封得住", () => {
+    const zig = Array.from({ length: 4000 }, (_, i): [number, number] => i ? [i % 2 ? X(40000) : X(-40000), 30.1 + i * 1e-9] : [X(100), 30.1]);
+    for (const w of [1, 1e5, RIVER_W_MAX, 1e300]) for (const pts of [[[X(100), 30.1], [1e6, 30.1]], [[X(100), 30.1], [1e6, 30.1], ...zig.slice(1)], zig, [[X(300), 30.1], [1e6, 30.1]]] as [number, number][][]) assert.ok(paint(river(pts, w)).n() > 10);
+  });
+  it("几万段河有一半宽过整张图：分桶立刻分完，图上照样处处是水面", () => {
+    const edges = Array.from({ length: 30 }, (_, k) => ({ type: "river", widthM: k % 2 ? 1e6 : 8, pts: Array.from({ length: 1500 }, (_, i) => [100 + (i * 37 % 1500) / 7500, 30 + ((i * 53 + k) % 1500) / 7500]) }));
+    const w = world(edges), t = performance.now(), warn = console.warn;
+    console.warn = () => {};   // 一桶段数超过取样上限时它会说一声
+    const s = riverSet(flat, w, 1, 1e-6)!;
+    console.warn = warn;
+    assert.ok(s.n > 60000 && performance.now() - t < 5000, `${s.n} 段 ${Math.round(performance.now() - t)} ms`);
+    for (const [lon, lat] of [[100, 30], [100.1, 30.1], [100.2, 30.2]]) assert.ok(riverSD(s, lon, lat, 1e-6) < 0, "图上处处是水面");
+  });
+  it("渐隐的一段：一万像素以内照六像素一刀从头切到尾；再长的只切看得见的，屏上每一刀照样不过六像素、透明度照弧长走", () => {
+    for (const [len, all] of [[9000, true], [60000, false]] as const) {
+      const { seen } = paint(river([[X(100), 30.1], [X(100 + len), 30.1]], 3));
+      if (all) assert.ok(Math.abs(seen.length - len / 6) <= 3, `${seen.length} 刀`); else assert.ok(seen.length < 300, `${seen.length} 刀`);
+      const vis = seen.filter(s => s[1] >= 0 && s[0] <= 1200);
+      assert.ok(vis.length >= 180, `屏上 ${vis.length} 刀`);
+      for (const [a, b, al] of vis) assert.ok(b - a < 6.01 && Math.abs(al - ((a + b) / 2 - 100) / len) < 1e-6, `${a}–${b} ${al}`);
     }
   });
 });
@@ -137,6 +203,9 @@ describe("时刻的量级闸", () => {
 });
 
 describe("该是文本的不是文本", () => {
+  it("母图快照写成了数或文本：删键，照没有快照打开", () => {
+    for (const terrainSnap of [3, "x", true]) assert.equal("terrainSnap" in normalizeWorld({ meta: {}, nodes: [], terrainSnap }), false);
+  });
   it("名称与链接：数字转成文本，别的删键；布景没有印章的剔除、缺 id 的补一个；地貌涂改剔除，没写地形的留着", () => {
     const w = normalizeWorld({ meta: { phases: [{ t: 1, 名称: 5 }] }, factions: [{ id: "f", 名称: 3, link: [] }], nodes: [{ id: "a", type: "city", lon: 1, lat: 1, 名称: 1812, link: 7 }], edges: [{ type: "road", from: "a", to: "a", 名称: 7 }],
       units: [{ id: "u", kind: "linf", 名称: 20 }, { id: "v", kind: "linf", 名称: { a: 1 } }], decor: [{ kind: "tree", lon: 1, lat: 1 }, { id: "d_m0", kind: "tree", lon: 1, lat: 1 }, { id: 5, kind: "tree" }, { id: "x", kind: 3 }, { id: "y" }, { id: [1], kind: "tree" }],
@@ -144,6 +213,18 @@ describe("该是文本的不是文本", () => {
     assert.deepEqual([w.factions[0].名称, w.factions[0].link, w.nodes[0].名称, w.nodes[0].link, w.edges[0].名称, w.units.map(u => u.名称), w.meta.phases![0].名称], ["3", undefined, "1812", "7", "7", ["20", undefined], "5"]);
     assert.deepEqual(w.decor.map(d => d.id), ["d_m1", "d_m0", "5", "d_m3"]);
     assert.deepEqual([w.terrainOverrides.map(t => t.t), w.baseOverrides!.terrain!.map(t => t.t)], [["hill", undefined], ["hill"]]);
+  });
+  it("会直接画成字的：作战线的部队与标注、地点的结果 / 火力圈名 / 战术图名，数字转成文本，对象删键；属性里只丢对象，别的原样", () => {
+    const op = { kind: "defense", pts: [[1, 1], [2, 2]], troop: { a: 1 }, label: 6 }, node = { id: "a", type: "event", lon: 1, lat: 1, result: { a: 1 }, ops: [op], ranges: [{ km: 3, 名称: {} }, { km: 4, 名称: 5 }],
+      tacmap: { id: "t", name: ["x"] }, 字段: { 人口: 5000, 特产: ["铁", "盐"], 守将: { 名: "甲" }, 粮: [{ a: 1 }], 深: JSON.parse("[".repeat(20000) + "]".repeat(20000)), 空: null } };
+    const w = normalizeWorld({ meta: {}, nodes: [node], ops: J([op]) }), n = w.nodes[0];
+    for (const o of [w.ops![0], n.ops![0]]) assert.deepEqual(o, { kind: "defense", pts: [[1, 1], [2, 2]], label: "6" });
+    assert.deepEqual([n.result, n.ranges, n.tacmap, n.字段], [undefined, [{ km: 3 }, { km: 4, 名称: "5" }], { id: "t" }, { 人口: 5000, 特产: ["铁", "盐"], 空: null }]);
+  });
+  it("旧版事件表迁成事件点时同样过一遍：名称写成对象的照没写给缺省名", () => {
+    const events = [{ id: "e", at: "a", 名称: {}, result: { a: 1 }, arrows: [{ from: "a", to: "b", label: { a: 1 } }, { from: "a", to: "b", label: 6 }] }];
+    const n = normalizeWorld({ meta: {}, nodes: [{ id: "a", type: "city", lon: 1, lat: 1 }, { id: "b", type: "city", lon: 2, lat: 2 }], events }).nodes[2];
+    assert.deepEqual([n.名称, n.result, n.ops!.map(o => o.label)], ["事件", undefined, ["", "6"]]);
   });
   it("补布景的 id：与从自己的次序起逐个往后找空位的写法逐个相同；占位的再密也不会越找越久", () => {
     type D = { id?: string; kind: string; lon: number; lat: number };

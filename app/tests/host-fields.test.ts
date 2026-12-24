@@ -344,8 +344,10 @@ describe("规则场只认工作档，精修档只进画面（host 高程场记�
     isEq(ctx.ruleField, work, "没有增量＝工作档本身");
     isEq(seen.erodes, erodes0);
     isEq(ctx.elevField!.cols, ctx.grid!.cols * 4, "精修仍在屏");
+    assert.ok(ctx.shown!.kin.has(work));
     redoWorld(); host.rebuildIfNeeded();
     await tick(500);
+    assert.ok(ctx.shown!.kin.has(work), "撤销、重做一笔也只是涂改在变：峰表沿用");
     isEq(seen.erodes, erodes0, "重做那一笔：侵蚀看到的还是改前那份");
     notEq(ctx.ruleField, work);
     isEq(ruleFieldSig.value, ctx.ruleField);
@@ -358,8 +360,9 @@ describe("规则场只认工作档，精修档只进画面（host 高程场记�
     const erodes0 = seen.erodes, hov0 = seen.lastInp!.hovGrid.slice();
     assert.ok(hov0.some(v => v !== 0), "前置：收进去的高程涂改在单里");
     isEq(ctx.ruleField, ruleFieldSig.value);
-    const g0 = ctx.grid;
-    for (let i = 0; i < 3; i++) { mutateWorld(w => { paintHeightPath(w, ctx.grid!, [[100.05, 30.05]], 0.05, 2, null); }, { grid: true }); host.rebuild(); }
+    const g0 = ctx.grid, rules = [ctx.ruleField!];
+    for (let i = 0; i < 3; i++) { mutateWorld(w => { paintHeightPath(w, ctx.grid!, [[100.05, 30.05]], 0.05, 2, null); }, { grid: true }); host.rebuild(); rules.push(ctx.ruleField!); }
+    assert.ok(new Set(rules).size === 4 && rules.every(f => ctx.shown!.kin.has(f)), "落笔叠在同一份解上：哪一笔的峰表都沿用");
     await tick(500);
     isEq(ctx.grid, g0);
     isEq(seen.erodes, erodes0, "不发单");
@@ -613,6 +616,8 @@ describe("规则场只认工作档，精修档只进画面（host 高程场记�
     notEq(ctx.grid, gA, "格换成新时段的（寻路与读数跟着年份走）");
     isEq(seen.uploads, ups0, "屏上先不动：过渡合成不上传");
     assert.ok(ruleFieldSig.value === null, "演算中");
+    assert.ok(ctx.ruleField !== workA && ctx.shown!.rule === workA && ctx.shown!.grid === gA, "图上数字读的仍是屏上那一份");
+    assert.ok(ctx.shown!.kin.has(workA), "屏上没变：那份的峰表照旧能用");
     await flush(); await tick(100);
     isEq(seen.erodes, erodes0 + 1, "发了新时段的单");
     isEq(seen.uploads, ups0, "工作档到手也不换：等精修");
@@ -625,11 +630,13 @@ describe("规则场只认工作档，精修档只进画面（host 高程场记�
     await flush();
     isEq(seen.uploads, ups0 + 1, "到齐：一次换上");
     const workB = ctx.ruleField!, ultraB = ctx.elevField!;
-    assert.ok(workB !== workA && ultraB !== ultraA && ruleFieldSig.value === workB, "换上的是新时段的工作档与精修，同拍落定");
+    assert.ok(workB !== workA && ultraB !== ultraA && ruleFieldSig.value === workB && ctx.shown!.rule === workB, "换上的是新时段的工作档与精修，同拍落定");
+    assert.ok(!ctx.shown!.kin.has(workA) && ctx.shown!.kin.has(workB), "换屏那一刻起旧时段的峰表作废");
     seen.holdUltra = false;
     yearSig.value = 3051;
     host.rebuildIfNeeded();
     assert.ok(ctx.ruleField === workA && ctx.elevField === ultraA && ruleFieldSig.value === workA, "拨回去过的时段：同一次重建里换上那份工作档与它的精修");
+    assert.ok(!ctx.shown!.kin.has(workB));
     isEq(seen.uploads, ups0 + 2);
     yearSig.value = 3060;
     host.rebuildIfNeeded();
@@ -657,6 +664,26 @@ describe("规则场只认工作档，精修档只进画面（host 高程场记�
     mutateWorld(w => { paintHeightPath(w, b.ctx.grid!, [[100.03, 30.03]], 0.05, 2, null); }, { grid: true });
     b.host.rebuild();
     isEq(b.seen.uploads, ups2 + 1, "落笔的同一次重建里上传（输入的同一帧可以变）");
+  });
+
+  it("峰表能不能沿用：没有侵蚀的图落笔沿用、拨年跨过带时段的涂改就作废；自动档落笔起了演算也作废", async () => {
+    const { ctx, seen } = mkCtx();
+    const w0 = W({ erode: "none" });
+    w0.terrainOverrides = [{ lon: 100.05, lat: 30.05, t: "hill", since: 3055 }];
+    const host = createHost(ctx);
+    landWorld(ctx, w0, "t1", 3050);
+    host.rebuildIfNeeded();
+    await tick(500);
+    assert.ok(seen.erodes === 0 && ruleFieldSig.value === ctx.ruleField, "前置：不侵蚀，粗格就是终态");
+    const f0 = ctx.ruleField!, dig = (h: ReturnType<typeof createHost>, c: ShellCtx): void => { mutateWorld(w => { paintHeightPath(w, c.grid!, [[100.03, 30.03]], 0.05, 2, null); }, { grid: true }); h.rebuild(); };
+    dig(host, ctx);
+    const f1 = ctx.ruleField!;
+    assert.ok(f1 !== f0 && ruleFieldSig.value === f1 && ctx.shown!.kin.has(f0));
+    yearSig.value = 3055; host.rebuildIfNeeded();
+    assert.ok(ctx.shown!.rule === ruleFieldSig.value && !ctx.shown!.kin.has(f1), "换屏与落定同拍，也认得出是另一份地形");
+    const b = await epochRig(), work = b.ctx.ruleField!;
+    dig(b.host, b.ctx);
+    assert.ok(ruleFieldSig.value === null && !b.ctx.shown!.kin.has(work));
   });
 
   it("设置应用（grid: ifChanged）：不动地形的项不重建——在飞的精修单不撤、不发工作档单、换上的照旧在屏；动地形的项照旧重建", async () => {

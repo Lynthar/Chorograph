@@ -3,9 +3,9 @@
    标注的**文本体判中**同源于 nodes.noteBox/noteHit（drawNoteText 画的就是那个框）。 */
 import { activeAt, opVisibleAt } from "../core/time.ts";
 import { project, projectSeq, visibleWorldCopies, type Camera } from "../core/projection.ts";
-import { EDGE_STYLE } from "../core/constants.ts";
+import { EDGE_STYLE, hasTacMap } from "../core/constants.ts";
 import { tget } from "../core/util.ts";
-import { nodeVisibleAt, noteHit, noteMeasure, type NodeGateOpts, type NoteMeasure } from "./nodes.ts";
+import { nodeVisibleAt, noteHit, noteMeasure, tacBadgeBox, type NodeGateOpts, type NoteMeasure } from "./nodes.ts";
 import { riverDrawn, riverNear, riverShape, riverWpx } from "./edges.ts";
 import { riverWidest } from "./rivers.ts";
 import { kmPerDeg } from "../core/geo.ts";
@@ -110,7 +110,11 @@ export function pickNode(
       if (n.type === "label" && n.pin) continue;
       if (!nodeVisibleAt(n, cam, meta, yearNow, opts)) continue;
       const [px, py] = project(c2, n.lon, n.lat);
-      const d = (px - x) ** 2 + (py - y) ** 2;
+      let d = (px - x) ** 2 + (py - y) ** 2;
+      if (hasTacMap(n)) {                                // 右下的小图纸伸在半径之外：点它也是点这个事件点
+        const b = tacBadgeBox(px, py);
+        if (x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1) d = Math.min(d, ((b.x0 + b.x1) / 2 - x) ** 2 + ((b.y0 + b.y1) / 2 - y) ** 2);
+      }
       if (d < bd) { bd = d; best = n; }
       if (n.type === "label") notes.push([n, px, py]);
     }

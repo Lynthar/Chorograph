@@ -1,6 +1,6 @@
 /* 快照里的河道：把一组河（母图带过来的，或战场模板解出来的）在快照基底上重走一遍，定出每条的谷底线。
    只在生成战术图那一刻跑一次（core/tactical、core/battlefield），结果存进快照；刻谷与展开在 core/snap。 */
-import { carveChannel, chanCells, packRiv, rimFloor, SNAP_VALLEY_SLOPE } from "./snap.ts";
+import { carveChannel, chanCells, packRiv, rimFloor, SNAP_RIV_MAX_WORK, SNAP_VALLEY_SLOPE } from "./snap.ts";
 import { rdp } from "./geometry.ts";
 import type { BBox, SnapRiv } from "./types.ts";
 
@@ -272,6 +272,7 @@ export function routeRivers(cols: number, rows: number, cellKm: number, z: Float
   }
 
   const rim = rimFloor(z, wat, cols, rows), thal = new Float32Array(n).fill(Infinity), near = new Float32Array(n).fill(Infinity), out: Routed[] = [];
+  const quota = { left: SNAP_RIV_MAX_WORK };
   let zmax = -Infinity;
   for (let i = 0; i < n; i++) if (!wat[i] && z[i] > zmax) zmax = z[i];
   for (const k of order) {
@@ -318,7 +319,7 @@ export function routeRivers(cols: number, rows: number, cellKm: number, z: Float
     }
     if (firstOk < 0) continue;   // 整段都在水里
     for (let v = 0; v < firstOk; v++) V[v * 4 + 2] = V[firstOk * 4 + 2];
-    carveChannel(z, cols, rows, cellM, slope, V, wat, rim, thal, near, zmax);
+    if (!carveChannel(z, cols, rows, cellM, slope, V, wat, rim, thal, near, zmax, quota)) return [];   // 存进快照的河道展开时也过同一道闸：这里刻不完的，存了也不刻
     out.push({ src: J.src, V, w: Float32Array.from(W) });
   }
   return out;

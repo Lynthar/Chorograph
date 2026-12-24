@@ -65,12 +65,25 @@ describe("撤销与重做之后的选中", () => {
     S.undoWorld();
     assert.equal(S.selSig.value, null);
   });
-  it("作战线不认：悬浮框收起，挂着它的事件点还选着", () => {
-    open({ nodes: [city("ev", { type: "event", year: 3, ops: [{ kind: "attack", pts: [[1, 1], [2, 2]] }] })] });
-    S.selectOp("ev", 0);
-    S.opEdit(op => { op.label = "改"; });
-    S.undoWorld();
-    assert.deepEqual([S.opSelSig.value, S.selSig.value], [null, { kind: "node", id: "ev" }]);
+  it("作战线与连线同一条规矩：线还在，悬浮框与挂着它的事件点都留着，再改另记一步；线没了才收", () => {
+    const line = (label: string, x: number): object => ({ kind: "defense", label, pts: [[x, 1], [x, 2]] });
+    for (const evId of ["ev", null]) {
+      const three = [line("一", 1), line("二", 2), line("三", 3)];
+      open(evId ? { nodes: [city("ev", { type: "event", year: 3, ops: three })] } : { nodes: [city("ev")], ops: three });
+      const ops = () => (evId ? now().nodes[0].ops : now().ops)!, picked = () => [S.opSelSig.value, S.selSig.value], node = evId ? { kind: "node", id: "ev" } : null;
+      S.selectOp(evId, 1);
+      S.opEdit(op => { op.label = "改"; });
+      S.undoWorld(); assert.deepEqual([...picked(), ops()[1].label], [{ evId, i: 1 }, node, "二"]);
+      S.redoWorld(); assert.deepEqual([...picked(), ops()[1].label], [{ evId, i: 1 }, node, "改"]);
+      S.opEdit(op => { op.label = "再改"; });
+      S.undoWorld(); assert.equal(ops()[1].label, "改", "撤销之后的改动另记了一步");
+      S.mutateWorld(w => { w.nodes[0].名称 = "别处"; }); S.undoWorld();
+      assert.deepEqual(S.opSelSig.value, { evId, i: 1 }, "撤的是别处的改动");
+      S.mutateWorld(() => { ops().shift(); }); S.selectOp(evId, 0);
+      S.undoWorld(); assert.deepEqual(S.opSelSig.value, { evId, i: 1 }, "前面那条回来了：还是它");
+      S.mutateWorld(() => { ops().push(line("新", 9) as never); }); S.selectOp(evId, 3);
+      S.undoWorld(); assert.deepEqual(picked(), [null, node], "刚画的那条没了：收起");
+    }
   });
 });
 

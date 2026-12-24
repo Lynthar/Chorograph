@@ -3,6 +3,7 @@
    「🆕 新建地图」开设置弹层的 create 模式（对齐旧 hmNew→toggleSettings(true,"create")）。 */
 import { useLayoutEffect } from "preact/hooks";
 import { calOverlaySig, importOpenSig, libActionsSig, libViewSig, openSettings, prefsOpenSig } from "../app/state.ts";
+import { embeddedSrc } from "../core/util.ts";
 
 function fmtTime(ts?: number): string {
   if (!ts) return "—";
@@ -59,7 +60,7 @@ export function HomePanel() {
                 {/* 图种角标（2026-08-19 用户点单「一眼分清哪个是战术图」）：**两种都挂**——只给战术图挂
                     等于要用户拿「没有标记」当标记；压在缩略图角上而不是跟在名字后面，才是「一眼」。 */}
                 <span class={"mc-kind" + (c.tac ? " tac" : "")}>{c.tac ? "⚔ 战术图" : "🗺 战略图"}</span>
-                {m.thumb ? <img class="mc-thumb" src={m.thumb} alt="" /> : <div class="mc-thumb">{c.tac ? "⚔" : "🗺"}</div>}
+                {embeddedSrc(m.thumb) ? <img class="mc-thumb" src={embeddedSrc(m.thumb)} alt="" /> : <div class="mc-thumb">{c.tac ? "⚔" : "🗺"}</div>}
                 <div class="mc-body">
                   <div class="mc-name">{m.name || "未命名"}</div>
                   <div class="mc-sub">{c.tac

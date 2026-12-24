@@ -89,6 +89,8 @@ export interface RiverSet {
 export interface TerrainRivers { set: RiverSet; thr: number }
 
 const MAX_BINS = 1 << 20;
+/** 分桶时段外框一共罩住多少个桶，过了就不再分细：河宽来自存档，几万段都宽过整张图时，每段都落进全部的桶（平常的图至多几万） */
+const MAX_BIN_LOAD = 1e7;
 /** 河段集的档：门槛所在的 2 的整数次幂（纬度当量的度）。一档只收真宽不低于档底的段——放大一档才多收一档的河，
     曲流的密点不进用不着它的缩放 */
 export const riverTier = (thr: number): number => Math.floor(Math.log2(thr));
@@ -169,13 +171,17 @@ function buildSet(abs: Float64Array): RiverSet {
   sz.sort((a, b) => a - b);
   const ext = Math.max(X1 - ox, Y1 - oy, 1e-9);
   let bs = Math.min(ext, Math.max(ext / 1024, 2 * sz[n >> 1])), nx = 1, ny = 1, cnt = new Int32Array(1);
-  for (let tr = 0; ; tr++) {
+  const across = (a: number, b: number, m: number): number => Math.min(m - 1, Math.floor(b / bs)) - Math.max(0, Math.floor(a / bs)) + 1;
+  for (let tr = 0, coarse = false; ; tr++) {
     nx = Math.max(1, Math.ceil((X1 - ox) / bs)); ny = Math.max(1, Math.ceil((Y1 - oy) / bs));
     if (nx * ny > MAX_BINS) { bs *= Math.sqrt(nx * ny / MAX_BINS) * 1.01; continue; }
+    let load = 0;
+    for (let s = 0; s < n; s++) load += across(bx0[s] - ox, bx1[s] - ox, nx) * across(by0[s] - oy, by1[s] - oy, ny);
+    if (load > MAX_BIN_LOAD && nx * ny > 1) { bs *= 2; coarse = true; continue; }
     cnt = new Int32Array(nx * ny);
     let mx = 0;
     for (let s = 0; s < n; s++) eachBin(s, (b) => { mx = Math.max(mx, ++cnt[b]); });
-    if (mx <= RIV_BIN || tr >= 6 || nx * ny * 4 > MAX_BINS) {
+    if (mx <= RIV_BIN || tr >= 6 || coarse || nx * ny * 4 > MAX_BINS) {
       if (mx > RIV_LOOP) console.warn(`河段分桶：一桶 ${mx} 段，超过取样上限 ${RIV_LOOP}，这一片的宽河水面会缺段`);
       break;
     }

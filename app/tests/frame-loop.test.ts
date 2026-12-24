@@ -11,6 +11,7 @@ import { normalizeWorld } from "../src/core/world.ts";
 import type { ShellCtx } from "../src/shell/ctx.ts";
 import type { LibraryIO } from "../src/shell/library.ts";
 import type { PointerView } from "../src/shell/pointer.ts";
+import type { RuleField } from "../src/core/elev.ts";
 
 /** 画了不进指纹、按设计由别的指纹项兜住的来源；新加一项必须写明由谁兜 */
 const DERIVED: Record<string, string> = {
@@ -189,6 +190,21 @@ describe("帧循环指纹：paint() 与 hud 读到的来源都在 stamp() 里", 
     step(16); settle();
     S.playClockSig.value = clock + 16;
     assert.equal(step(16).painted, false, "没有在打的：播放钟走了也不画");
+  });
+
+  it("屏上标没标出山顶，画完报给图例；峰表收走就报没有", () => {
+    reset(); step(1100);
+    const shown = ctxRaw.shown as { rule: RuleField }, rule0 = S.ruleFieldSig.peek(), f = shown.rule, data = f.data.slice(), top = Math.floor(f.rows / 2) * f.cols + Math.floor(f.cols / 2);
+    for (let r = -2; r <= 2; r++) for (let c = -2; c <= 2; c++) data[top + r * f.cols + c] = 1;
+    const tall: RuleField = { ...f, data };
+    assert.equal(S.peaksShownSig.peek(), false);
+    try {
+      ctxRaw.shown = { ...shown, rule: tall, kin: new WeakSet([tall]) }; S.ruleFieldSig.value = tall; S.spotTableSig.value = { f: tall, t: { idx: Int32Array.of(top), prom: Float32Array.of(Infinity) } };
+      step(50);
+      assert.equal(S.peaksShownSig.peek(), true);
+      S.spotTableSig.value = null; step(50);
+      assert.equal(S.peaksShownSig.peek(), false);
+    } finally { ctxRaw.shown = shown; S.ruleFieldSig.value = rule0; S.spotTableSig.value = null; }
   });
 
   it("兜底表里的每一项确实在画面或 hud 里读到了（读不到就该删掉那条）", () => {

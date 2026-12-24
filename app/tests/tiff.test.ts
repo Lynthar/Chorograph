@@ -164,6 +164,16 @@ describe("core/tiff：不完整与故意撑大的文件", () => {
     const f = tiff([{ tags: [...imgTags(4, 4, 16, 2, 1, 1, 4), ...geoTags(0, 10, 1)], blocks: [new Uint8Array(32)], tiled: false }]);
     for (let n = 0; n < f.length; n++) await fails(openTiff(reader(f.slice(0, n)), n), /[\u4e00-\u9fff]/);
   });
+  it("后半截没下完（目录在前、数据在后）：说文件不完整、可能没下载完", async () => {
+    /** rows＝一条几行；把块表那一项指到离文件末尾两个字节处：只有一条时那是块的位置，多条时是块表的位置 */
+    const cut = (rows: number): Uint8Array => {
+      const n = 4 / rows, f = tiff([{ tags: [...imgTags(4, 4, 16, 2, 8, 1, rows), ...geoTags(0, 10, 1)], blocks: Array.from({ length: n }, () => new Uint8Array(8)), tiled: false }]);
+      const d = new DataView(f.buffer), at = d.getUint32(4, true);
+      for (let i = 0; i < d.getUint16(at, true); i++) if (d.getUint16(at + 2 + i * 12, true) === 273) d.setUint32(at + 2 + i * 12 + 8, f.length - 2, true);
+      return f;
+    };
+    for (const [rows, what] of [[4, "高程数据缺了一截"], [2, "文件头里登记的内容缺了一截"]] as const) { const f = cut(rows); await fails(openTiff(reader(f), f.length), new RegExp(`^文件不完整，可能没下载完：${what}$`)); }
+  });
   it("块的数据比尺寸说的少：三种压缩都报出来；长度为 0 的是没写进文件的空块，整块没有数据", async () => {
     const W = 8, H = 8, full = new Uint8Array(W * H * 2).fill(3), short = full.slice(0, 40);
     for (const [comp, enc] of [[1, (b: Uint8Array) => b], [5, lzwEnc], [8, (b: Uint8Array) => new Uint8Array(deflateSync(b))]] as [number, (b: Uint8Array) => Uint8Array][]) {

@@ -1015,20 +1015,20 @@ describe("作战线", () => {
     assert.deepStrictEqual(opSelSig.value, { evId: "e", i: 0 });
     assert.deepStrictEqual(selSig.value, { kind: "node", id: "e" }, "选中线=事件保持选中（跨年可见）");
     const ev0 = editVerSig.value;
-    opEdit(o => { o.troop = "皇天卫"; });
+    opEdit(o => { o.troop = "近卫军"; });
     opEdit(o => { o.w = 6; });
-    assert.strictEqual(worldSig.value!.nodes[0].ops![0].troop, "皇天卫");
+    assert.strictEqual(worldSig.value!.nodes[0].ops![0].troop, "近卫军");
     assert.strictEqual(worldSig.value!.nodes[0].ops![0].w, 6);
     assert.ok(editVerSig.value > ev0 && canUndoSig.value, "改动广播且可撤销");
     undoWorld();
     const op = worldSig.value!.nodes[0].ops![0];
     assert.strictEqual(op.troop, "", "一步撤销回到选中前：troop");
     assert.strictEqual(op.w, 3, "一步撤销回到选中前：w");
-    assert.strictEqual(opSelSig.value, null, "撤销清空作战线选中");
-    selectOp("e", 0);
+    assert.deepStrictEqual(opSelSig.value, { evId: "e", i: 0 }, "线还在，撤销后悬浮框留着");
     opEdit(o => { o.reverse = !o.reverse; });   // 翻转正面=切 reverse 布尔（不动几何）
     assert.strictEqual(worldSig.value!.nodes[0].ops![0].reverse, true);
     assert.deepStrictEqual(worldSig.value!.nodes[0].ops![0].pts, [[1, 2], [3, 4]], "翻转不改坐标");
+    assert.ok(canUndoSig.value, "撤销之后的头一次改动另记一步");
     clearOpSel();
     assert.strictEqual(opSelSig.value, null);
   });

@@ -22,8 +22,11 @@ import { PrefsOverlay } from "./PrefsOverlay.tsx";
 import { ImportOverlay } from "./ImportOverlay.tsx";
 import { DemImportOverlay } from "./DemImportOverlay.tsx";
 import { Guard } from "./Guard.tsx";
+import { wireForms } from "./liveform.ts";
+export { fieldDraft } from "./liveform.ts";   // 给 shell/pointer 问，经 boot 递过去
 
 export function mountUI(): void {
+  wireForms();
   const rail = document.getElementById("railMount");
   if (rail) render(<Guard name="工具轨"><ToolRail /></Guard>, rail);
   const dw = document.getElementById("drawerMount");

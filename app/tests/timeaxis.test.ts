@@ -108,6 +108,13 @@ describe("时间轴的范围", () => {
     assert.strictEqual(yearRangeOf(TAC({}, { span: [10, 14] }), 3107).year, 10);
     assert.strictEqual(yearRangeOf(TAC({}, { span: [10, 14] }), 12.5).year, 12.5);
   });
+  it("战略图出界时落在最晚有东西起头的那一刻，不落在某个时段的止上（那一刻它已经不在了）", () => {
+    const node = (id: string, since: number, until?: number) => ({ id, type: "city", lon: 100.5, lat: 30.5, since, ...(until == null ? {} : { until }) });
+    assert.equal(yearRangeOf(W({ nodes: [node("a", 1000, 1900), node("b", 1500, 1800)] }), NaN).year, 1500);
+    assert.equal(yearRangeOf(W({ nodes: [node("a", 1000, 1900), ev(1700)] }), NaN).year, 1700);
+    assert.equal(yearRangeOf(W({ nodes: [{ id: "c", type: "city", lon: 100.5, lat: 30.5, until: 1900 }] }), NaN).year, 1900, "只有止：没有别的可落");
+    assert.equal(yearRangeOf(W({ meta: { span: [900, 2000] }, nodes: [node("a", 1000, 1900)] }), NaN).year, 1000, "设了起止也一样");
+  });
   it("起止写坏了当没设", () => {
     for (const span of [[5, 5], [9, 2], [1], [1, 2, 3], ["1", "2"], [NaN, 4], "2-4", { 0: 1, 1: 2 }])
       assert.deepStrictEqual(R({ ...W(), meta: { span } } as unknown as World), [2980, 3107], JSON.stringify(span));

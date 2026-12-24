@@ -19,7 +19,7 @@ import { OP_W0, opPts, dataLon } from "../app/editops.ts";
 import { worldSig, yearSig, selSig, hoverSig, layersSig, selNode, selEdge, selUnit,
   modeSig, editSubSig, linkTypeSig, linkFromSig, opDrawSig, opSelSig,
   paintFactionSig, paintLayerSig, brushSizeSig, brushEraseSig, brushSmoothSig, decorEraseSig, decorEraseRadiusPx, terrainAxisSig, terrainAxisOf, isTacSig, upliftModeSig, heightWipeSig, heightWiping,
-  playingSig, playClockSig, routePtsSig, routeResSig, unitLegsSig, visMaskSig, detectSig, ruleFieldSig, landedRuleField, spotTableSig, editVerSig, gridVerSig, saveConflictSig, erodePhaseSig, erodeProgSig, erodeDownSig, tilesDownSig, readOnlySig, uiPrefsSig, terrainStyleSig }
+  playingSig, playClockSig, routePtsSig, routeResSig, unitLegsSig, visMaskSig, detectSig, ruleFieldSig, landedRuleField, spotTableSig, peaksShownSig, editVerSig, gridVerSig, saveConflictSig, erodePhaseSig, erodeProgSig, erodeDownSig, tilesDownSig, readOnlySig, uiPrefsSig, terrainStyleSig }
   from "../app/state.ts";
 import { $ } from "./dom.ts";
 import type { ShellCtx } from "./ctx.ts";
@@ -50,7 +50,9 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
   const paint = (full = false, chrome?: FrameRect): void => {
     const tp = performance.now();
     const layers = layersSig.value, world = worldSig.value, yearNow = yearSig.value;
-    const ruleLanded = landedRuleField();   // 标高点与等高线注记读的场：落定的规则场，演算中沿用上一份
+    const ruleLanded = landedRuleField(), shown = ctx.shown, tab = spotTableSig.value;   // ruleLanded＝落定的规则场，演算中沿用上一份：等高距按它取
+    /* 峰表在 Worker 里算，比换屏晚到：不是按屏上这份地形算的就不画山顶，只有落笔叠上去的涂改沿用上一份（每笔都收一下＝闪）；出图不沿用 */
+    const spotTable = tab && shown && (full ? tab.f === shown.rule : shown.kin.has(tab.f)) ? tab : null;
     host.syncTiles();   // 分块精修：按本帧视口排先算哪几块（上屏由 host 在全图的块到齐时一起做）
     const cstep = layers.terrain ? contourStepOf(ctx.meta, ctx.view.degPerPx, ctx.grid, ctx.wsurf, ruleLanded, ctx.ruleField, viewBB(), !chrome).v : 0;   // 等距：渲染器与注记同吃一档；chrome 只有整幅出图的临时取景才给
     const to = layers.terrain ? terrainOpts(ctx.meta, ctx.view.degPerPx, layers, uiPrefsSig.value.relief, terrainStyleSig.value, ctx.DPR, pxSize(), cstep, zoneField(world), riverSet(ctx.meta, world, yearNow, ctx.view.degPerPx)) : null;
@@ -69,7 +71,8 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
       if (clock == null) { fireRun.clear(); strikeRun.clear(); }
       const fire = clock != null && !full ? fireTick(fireRun, world.ops || [], yearNow, clock) : undefined;   // 出图恒画停着的样子
       const strike = clock != null && !full ? strikeTick(strikeRun, world.nodes, yearNow, clock) : undefined;
-      drawOverlay(octx, cam(), ctx.meta, world, yearNow, ctx.DPR, { layers, selId: selIdForOps, opSel: opSelSig.value, grid: ctx.grid || undefined, wsurf: ctx.wsurf || undefined, multiIds, multiUnitIds, unitSelId, unitLegs: unitLegsSig.value, visMasks: visMaskSig.value, detect: detectSig.value, ruleField: ruleLanded, spotTable: spotTableSig.value, contourStep: cstep, fire, strike, smooth: brushSmoothSig.value, edgeSelIdx, rivers: to ? to.rivers : undefined, editing: modeSig.value === "edit", decorSelId, decorMultiIds, loopBudget, chrome });
+      const seen = drawOverlay(octx, cam(), ctx.meta, world, yearNow, ctx.DPR, { layers, selId: selIdForOps, opSel: opSelSig.value, grid: ctx.grid || undefined, shown, multiIds, multiUnitIds, unitSelId, unitLegs: unitLegsSig.value, visMasks: visMaskSig.value, detect: detectSig.value, spotTable, contourStep: cstep, fire, strike, smooth: brushSmoothSig.value, edgeSelIdx, rivers: to ? to.rivers : undefined, editing: modeSig.value === "edit", decorSelId, decorMultiIds, loopBudget, chrome });
+      if (!full) peaksShownSig.value = seen.peaks;   // 出图的临时取景不算
       if (loopBudget.skipped) terrPass++;
       terrMs = Math.max(TERR_FRAME_MS, performance.now() - tp - loopBudget.spent);
       const m = modeSig.value;
@@ -173,7 +176,7 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
       brushSizeSig.value, brushEraseSig.value, heightWipeSig.value, brushSmoothSig.value, decorEraseSig.value,
       routePtsSig.value, routeResSig.value, unitLegsSig.value, visMaskSig.value, detectSig.value, ruleFieldSig.value, spotTableSig.value,
       // 外壳可变态（非 signal，只能逐帧比）；elevField/ruleField=侵蚀细化异步换入（引用比较有效；推演底图画规则场）
-      ctx.grid, ctx.wsurf, ctx.elevField, ctx.ruleField, ctx.tileLayer, ctx.R, ctx.DPR, ctx.canvas.width, ctx.canvas.height, cw, ch,
+      ctx.grid, ctx.wsurf, ctx.shown, ctx.elevField, ctx.ruleField, ctx.tileLayer, ctx.R, ctx.DPR, ctx.canvas.width, ctx.canvas.height, cw, ch,
       v.lon0, v.lat0, v.degPerPx,
       // 指针瞬态（画线笔迹/框选/光标位）
       m ? m[0] : -1, m ? m[1] : -1,

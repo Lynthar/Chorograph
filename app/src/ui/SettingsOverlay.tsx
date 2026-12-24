@@ -8,7 +8,7 @@
      物理在创建那一刻可见、可谈、然后定死，与「地势定形」同一个可读性哲学）。
    卡片以 token 为 key 整体重挂=每次打开重灌表单。 */
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { appForm, applyForm, carriedMeta, createForm, gen2Offered, newTerrain, newWorld, riverCount, sizeMeta, sizeReadout, snapBox, switchMarch, v2Style, type CreateCtx, type Form, type FormKey } from "../app/settingsform.ts";
+import { appForm, applyForm, carriedMeta, createForm, gen2Offered, newTerrain, newWorld, riverCount, sizeMeta, sizeReadout, snapBox, switchMarch, v2Style, yearEg, yearIssue, type CreateCtx, type Form, type FormKey } from "../app/settingsform.ts";
 import { WORLD_KM_PER_DEG, WORLD_RADIUS_KM } from "../core/world.ts";
 import { lonRefLock, TAC_DIA_KM, tacDiaClamp, TPL_DIA_MAX_KM } from "../core/tactical.ts";
 import { TPL_NAME, TPL_ORDER, tplOf } from "../core/battlefield.ts";
@@ -71,7 +71,7 @@ function PeriodRow({ modern }: { modern: boolean }) {
 
 /** 部队记号（既有图可改）：大小自动 / 手动（手动出一个滑杆，定值、不随缩放）与三种形状各代表什么。
     模块级组件（手动与否要受控，滑杆才跟着出没）；值在 apply 里按 id 读 */
-function MarkRows({ m }: { m: Meta }) {
+function MarkRows({ m, tac }: { m: Meta; tac: boolean }) {
   const [hand, setHand] = useState(m.markPx != null);
   const [px, setPx] = useState(m.markPx ?? 16);
   const names = m.markNames || {};
@@ -86,8 +86,8 @@ function MarkRows({ m }: { m: Meta }) {
       </div>
       <div class="setrow"><label>形状代表什么</label>
         {(Object.keys(MARK_SHAPES) as MarkShape[]).map(k => <input key={k} type="text" id={"sw_mn_" + k} aria-label={`${MARK_SHAPES[k]}代表什么`} style={{ width: "6em" }}
-          placeholder={MARK_SHAPES[k]} defaultValue={names[k] || ""} title={`${MARK_SHAPES[k]}代表什么（如 步兵）：部队表单的形状下拉跟着写；填了的进出图的图例`} />)}
-        <span class="sub">填了的进出图图例</span>
+          placeholder={MARK_SHAPES[k]} defaultValue={names[k] || ""} title={`${MARK_SHAPES[k]}代表什么（如 步兵）：部队表单的形状下拉跟着写${tac ? "；填了的进出图的图例" : ""}`} />)}
+        {tac && <span class="sub">填了的进出图图例</span>}
       </div>
     </>
   );
@@ -162,7 +162,7 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
   useLayoutEffect(() => { was.current = readForm(box.current); }, []);
   /* 地形初稿：选中哪一项是受控的（生成参数那几行、模板那一行随它出没）；底稿类的几项（示例、环岛、底稿）按存着的那一项出，选走了还点得回来 */
   const [terr, setTerr] = useState<string>(shown.terrain!);
-  const pickKind = (tac: boolean): void => { setTacNew(tac); setTerr(newTerrain(base, tac)); };
+  const pickKind = (tac: boolean): void => { setTacNew(tac); setTerr(newTerrain(base, tac)); setNumWarn(""); };   // 两种图各有各的数值框：上一种的提示不带过来
   /* 纪年历法：下拉值＝earth / default（内置 12×30，缺省不落盘）/ 模板 id / keep（「以此参数新建」带进来的）。
      ⚠ 带进来的历法必须有自己的选项：档外值在下拉里无一命中＝浏览器选首项，原图的历法就静默换成默认的 */
   const baseCalKeep = create && base && base.calendar && (base.calendar.kind !== "earth")
@@ -170,6 +170,8 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
   const [calSel, setCalSel] = useState<string>(
     create && base && (base.calendar || {}).kind === "earth" ? "earth" : (baseCalKeep ? "keep" : "default"));
   const calKind = calSel === "earth" ? "earth" : "custom";
+  const [yearWarn, setYearWarn] = useState("");   // 「战役年份」读不出来的原因：点了创建才查，改了框、换了历法或图种就撤
+  useEffect(() => setYearWarn(""), [calSel, tacNew]);
   /* 从这里开历法弹层存下的那一份，回来就选上它 */
   useEffect(() => { calSavedSig.value = null; return calSavedSig.subscribe(s => { if (s) setCalSel(s.id); }); }, []);
   /* 实时尺度读数的重算扳机（表单非受控,onInput 冒泡到卡片容器时 bump 一下） */
@@ -252,9 +254,11 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
       if (world) settingsSig.value = { mode: "create", token: ((settingsSig.peek() || { token: 0 }).token) + 1, from: carriedMeta(world, readForm(box.current), was.current) };
       return;
     }
-    const w = newWorld(readForm(box.current), ctx, new Date().toISOString().slice(0, 10));
+    const v = readForm(box.current), bad = yearIssue(v, ctx);
+    if (bad) { setYearWarn(bad); q<HTMLInputElement>(CTRL.byear).focus(); return; }
+    const w = newWorld(v, ctx, new Date().toISOString().slice(0, 10));
     closeSettings();
-    acts?.createWorld(w);
+    acts?.createWorld(w, numWarn);
   };
   /** 换一换：只换框里的数，与旁边的滑杆一样等点「应用」或「创建」 */
   const reroll = (sel: string, v2: boolean) => { q<HTMLInputElement>(sel).value = String(randSeed(v2)); };
@@ -468,7 +472,7 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
       )}
       {!create && <ErodeRow cur={erodeMode(m)} />}
 
-      {!create && <><h4>部队记号</h4><MarkRows m={m} /></>}
+      {!create && <><h4>部队记号</h4><MarkRows m={m} tac={m.mapKind === "tactical"} /></>}
 
       <h4>纪年</h4>
       <div class="setrow"><label>纪年历法</label>
@@ -493,8 +497,9 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
       </div>
       {create && tacNew && (
         <div class="setrow"><label for="sw_byear">战役年份</label>
-          <input type="text" id="sw_byear" defaultValue="" placeholder={calKind === "earth" ? "如 前204 / 1815" : "如 3107"} />
-          <span class="sub">时间轴锚在这一年；细节日期落图后在时间轴上拨</span></div>
+          <input type="text" id="sw_byear" defaultValue={shown.byear} placeholder={yearEg(calKind === "earth")} aria-invalid={!!yearWarn} onInput={() => setYearWarn("")} />
+          {yearWarn ? <span class="sub" role="alert" style={{ color: "var(--q-zhu)" }}>⚠ {yearWarn}</span>
+            : <span class="sub">写年或年-月，时间轴从那时起排一年；具体日子落图后在时间轴上拨</span>}</div>
       )}
       {(create ? tacNew : m.mapKind === "tactical") && <PeriodRow modern={shown.period === "modern"} />}
 
@@ -536,7 +541,7 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
               }} />
           </div>
           <div class="hint">{ro
-            ? "这是别人分享来的只读地图：改动无从谈起，也不会写进你的图库。想接着做，点顶栏「↓ 存入我的图库」存成自己的可编辑副本。"
+            ? "只读分享：这张图不能改，也不写入图库。想接着做，点顶栏「↓ 存入我的图库」，存成自己的可编辑副本。"
             : "改动自动保存（保存态见顶栏）；「导出」才写回 .json 文件。此处「导入」替换当前图的内容——若想保留当前图，请回「⌂ 图库」点「📥 导入」里的「📂 导入 JSON 为新图」。"}</div>
           {!ro && <StoragePane />}
         </div>
@@ -583,11 +588,11 @@ function ExportPane({ tac }: { tac: boolean }) {
           <button type="button" class={"tbtn" + (p.exportFrame ? " on" : "")} aria-pressed={p.exportFrame}
             title="出图时临时取景到恰好装下整幅图廓，导出图廓以内；屏上的视角不变" onClick={() => setUiPrefs({ exportFrame: true })}>整幅</button>
         </div>
-        <span class="sub">整幅时图名、比例尺与图例跟着图廓走</span>
+        <span class="sub">整幅时{tac ? "图名、比例尺与图例" : "图名与比例尺"}跟着图廓走</span>
       </div>
       {tac && <div class="setrow" role="group" aria-labelledby="sw_legend_lab"><label id="sw_legend_lab">图例</label>
         <label><input type="checkbox" checked={p.legend !== false}
-          onChange={e => setUiPrefs({ legend: (e.currentTarget as HTMLInputElement).checked })} /> 右下角附图例，图上有什么列什么</label>
+          onChange={e => setUiPrefs({ legend: (e.currentTarget as HTMLInputElement).checked })} /> 右下角附图例：图上有的派系、部队记号、状态与战场记号</label>
       </div>}
       <div class="setrow"><label></label>
         <button type="button" class="tbtn" title="导出为 PNG 图片：清晰度与取景照上面选的" onClick={() => acts?.exportPng()}>📷 出图 PNG</button>

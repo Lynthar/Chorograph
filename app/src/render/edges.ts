@@ -9,7 +9,7 @@ import { kmPerDeg } from "../core/geo.ts";
 import { meander, segInView, strideTo } from "../core/geometry.ts";
 import { RIVER_WATER_PX, riverGeom, riverSD, riverWidest, type RiverGeom, type TerrainRivers } from "./rivers.ts";
 import { MEANDER_LAM_MAX, meanderFade, meanderLamM } from "./meander.ts";
-import { FP_CORE, FP_KW, RIV_WIDTH } from "../core/constants.ts";
+import { FP_CORE, FP_KW, OP_W, RIV_WIDTH } from "../core/constants.ts";
 import { waterMask } from "../core/elev.ts";
 import type { Grid } from "../core/grid.ts";
 import { drawFireLine, drawFireShot } from "./fire.ts";
@@ -136,6 +136,9 @@ function bankHalo(ctx: CanvasRenderingContext2D, P: [number, number][], px: numb
 }
 /** 渐隐段切成的小段长（px）：透明度逐小段一档 */
 const FADE_STEP = 6;
+/** 两点之间至多切成这么多小段，再长就只切落在渐隐、收尖里又看得见的那截 · 一条河一共至多切多少 · 那时视口外扩的上限（px）。
+    折线两点的间距与河宽都来自存档：不封顶，一条坏河一帧要切几亿段 */
+const FADE_MAX = 2048, FADE_TOTAL = 16384, FADE_PAD_MAX = 4096;
 /** 带逐点宽、宽到画成水面、或首尾落在水里的河。wet[k]＝第 k 段由地形渲染器当水画（null＝一段都不是）：这里跳过，选中时沿两岸描红晕；
     其余段按逐点宽画线（选中红晕、白衬底、河蓝），挨着水面段的那一头不补圆头——线头压在水面上会露出一截白衬底。
     fh / ft 是首 / 尾渐隐的弧长（px，0＝不渐隐），这段里的线淡到 0；th / tt 是首 / 尾收尖的弧长，这段里线宽从 0 长到满 */
@@ -146,16 +149,28 @@ function drawRiverVar(ctx: CanvasRenderingContext2D, cam: Camera, P0: [number, n
   const L = S0[S0.length - 1], alpha = (s: number): number => Math.min(1, fh > 0 ? s / fh : 1, ft > 0 ? (L - s) / ft : 1);
   const taper = (s: number): number => riverTaper(s, L, th, tt);
   const P: [number, number][] = [P0[0]], px = [px0[0] * taper(0)], A: number[] = [], par: number[] = [];
+  let left = FADE_TOTAL;
   for (let k = 0; k < P0.length - 1; k++) {
     const s0 = S0[k], s1 = S0[k + 1], fade = (fh > 0 && s0 < fh) || (ft > 0 && s1 > L - ft), cut = fade || (th > 0 && s0 < th) || (tt > 0 && s1 > L - tt);
-    const m = cut ? Math.max(1, Math.ceil((s1 - s0) / FADE_STEP)) : 1, v = m > 1 ? segInView(P0[k], P0[k + 1], cam, 32 + Math.max(px0[k], px0[k + 1])) : null;
-    for (let t = 1; t <= m; t++) {
-      if (m > 1) { if (!v || t > Math.ceil(v[1] * m)) t = m; else t = Math.max(t, Math.floor(v[0] * m)); }   // 看不见的几小段合成一段
-      const u = t / m, uh = (t - 0.5) / m;
-      P.push(t === m ? P0[k + 1] : [P0[k][0] + (P0[k + 1][0] - P0[k][0]) * u, P0[k][1] + (P0[k + 1][1] - P0[k][1]) * u]);
+    /* 接一小段，到这一段的 u 处为止；uh＝它的中点，取透明度 */
+    const put = (u: number, uh: number): void => {
+      P.push(u === 1 ? P0[k + 1] : [P0[k][0] + (P0[k + 1][0] - P0[k][0]) * u, P0[k][1] + (P0[k + 1][1] - P0[k][1]) * u]);
       px.push((px0[k] + (px0[k + 1] - px0[k]) * u) * taper(s0 + (s1 - s0) * u));
       A.push(fade ? Math.max(0, alpha(s0 + (s1 - s0) * uh)) : 1); par.push(k);
-    }
+    };
+    const m = cut ? Math.max(1, Math.ceil((s1 - s0) / FADE_STEP)) : 1;
+    if (m <= Math.min(FADE_MAX, left)) { for (let t = 1; t <= m; t++) put(t / m, (t - 0.5) / m); if (cut) left -= m; continue; }
+    const v = segInView(P0[k], P0[k + 1], cam, Math.min(FADE_PAD_MAX, 32 + Math.max(px0[k], px0[k + 1]))), at = (s: number): number => Math.max(0, Math.min(1, (s - s0) / (s1 - s0)));
+    /* [a, b] 里看得见的那截照 FADE_STEP 切，两边看不见的各一段 */
+    const span = (a: number, b: number): void => {
+      const a1 = v ? Math.max(a, Math.min(b, v[0])) : b, b1 = v ? Math.max(a1, Math.min(b, v[1])) : b, q = Math.min(FADE_MAX, Math.max(1, left), Math.ceil((b1 - a1) * m));
+      if (a1 > a) put(a1, (a + a1) / 2);
+      for (let t = 1; t <= q; t++) put(t === q ? b1 : a1 + (b1 - a1) * t / q, a1 + (b1 - a1) * (t - 0.5) / q);
+      if (b > b1) put(b, (b1 + b) / 2);
+      left -= q;
+    };
+    const zh = at(Math.max(fh, th)), zt = at(L - Math.max(ft, tt));
+    if (zh < zt) { span(0, zh); put(zt, (zh + zt) / 2); span(zt, 1); } else span(0, 1);   // 渐隐、收尖之外的中段不切
   }
   /* 跳过的小段：地形渲染器当水画的，与细到不画的（两端画宽的均值过不了 riverDrawn；拾取同判） */
   const n = P.length, wetAt = (j: number): boolean => !!wet && wet[par[j]], off = (j: number): boolean => wetAt(j) || !riverDrawn((px[j] + px[j + 1]) / 2);
@@ -217,6 +232,8 @@ function strokeRiver(ctx: CanvasRenderingContext2D, pts: [number, number][], wpx
    齿距 9px·齿长 4.5px；缺省齿在画线方向左侧，reverse 翻右（岸线惯例＝齿朝水）。
    渲染先行**寻路不吃**（route/grid 无 wall 分支，平价不动）；要吃只走战术分支另议。 —— */
 export interface WallTooth { x: number; y: number; tx: number; ty: number }
+/** 沿线布点时视口外扩的上限（px）：齿与方向标都比它短。外扩跟着存档里的线宽长，线宽写得极大时整条线都算看得见，布点的循环停不下来 */
+const TICK_PAD_MAX = 64;
 /** 齿位（纯几何，node:test 锁；工事线与作战线的防线共用）：起步 0.6×gap、跨段累计弧长、短段跳过；只给视口里（外扩齿长）看得见的 */
 export function wallTeeth(pts: [number, number][], gap: number, len: number, view: { w: number; h: number }, rev?: boolean): WallTooth[] {
   const out: WallTooth[] = [];
@@ -224,7 +241,7 @@ export function wallTeeth(pts: [number, number][], gap: number, len: number, vie
   for (let i = 1; i < pts.length; i++) {
     const ax = pts[i - 1][0], ay = pts[i - 1][1], bx = pts[i][0], by = pts[i][1];
     const seg = Math.hypot(bx - ax, by - ay); if (seg < 0.5) { acc += seg; continue; }
-    const ux = (bx - ax) / seg, uy = (by - ay) / seg, s = rev ? -1 : 1, nx = s * uy, ny = -s * ux, t = segInView(pts[i - 1], pts[i], view, len + 4);
+    const ux = (bx - ax) / seg, uy = (by - ay) / seg, s = rev ? -1 : 1, nx = s * uy, ny = -s * ux, t = segInView(pts[i - 1], pts[i], view, Math.min(TICK_PAD_MAX, len + 4));
     if (t && t[0] > 0) next = strideTo(next, gap, acc + seg * t[0]);
     while (t && next <= acc + seg * t[1]) {
       const px = ax + ux * (next - acc), py = ay + uy * (next - acc);
@@ -330,6 +347,8 @@ function strokeEdge(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta | und
 
 /** riverHeads 里顶替没画出来的连线的占位（不是河，不占端点） */
 const NO_EDGE: Edge = { type: "road" };
+/** 这条线取哪个派系的颜色：归了派系的轨道（深色换成派系色），别的线型都是线型自己的颜色。画它与图例同读 */
+export const edgeFaction = (e: Edge): string | null | undefined => e.type === "rail" ? e.faction : null;
 /** 连线（道路/轨道/河流/商路/工事）；选中的一条垫红晕（对齐旧 isSelEdge）。单相机（overlay 拷贝循环内调用）。
     可靠性（柱B）：逐边 save/restore 施 alpha 与虚线——确证＝dash null + alpha 1 ＝旧渲染逐位。
     rv＝地形渲染器本帧当水画的河（renderer.terrainOpts 给的那一份；缺省＝没画，宽河也画成线） */
@@ -347,7 +366,7 @@ export function drawEdges(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta
   for (let idx = 0; idx < world.edges.length; idx++) {
     const e = world.edges[idx];
     if (!shown(e)) continue;
-    const own = e.type === "rail" && e.faction ? world.factions.find(f => f.id === e.faction)?.color : undefined;   // 轨道归了派系：深色换成派系色
+    const fid = edgeFaction(e), own = fid ? world.factions.find(f => f.id === fid)?.color : undefined;
     const base = tget(EDGE_STYLE, e.type)!, st = own ? { ...base, color: own } : base;
     const cs = certaintyStyle(e.certainty, "edge");
     ctx.save();
@@ -393,7 +412,7 @@ function opChevrons(ctx: CanvasRenderingContext2D, cam: Camera, pts: [number, nu
   ctx.save(); ctx.lineJoin = "round";
   for (let i = 1; i < pts.length; i++) {
     const a = pts[i - 1], b = pts[i], L = Math.hypot(b[0] - a[0], b[1] - a[1]); if (L < 1e-6) continue;
-    const ux = (b[0] - a[0]) / L, uy = (b[1] - a[1]) / L, t = segInView(a, b, cam, s + 4);
+    const ux = (b[0] - a[0]) / L, uy = (b[1] - a[1]) / L, t = segInView(a, b, cam, Math.min(TICK_PAD_MAX, s + 4));
     if (t && t[0] > 0) acc = strideTo(acc, gap, L * t[0]);
     for (; t && acc < L && acc <= L * t[1]; acc += gap) {
       if (total - (run + acc) < 40) break;
@@ -428,7 +447,7 @@ export function drawOp(ctx: CanvasRenderingContext2D, cam: Camera, op: Op, world
   if (pts.length < 2) return;
   const col = opColor(world, op);
   const trail = op.kind === "trail", supply = op.kind === "supply";
-  const w = trail ? Math.min(op.w || TRAIL_W, TRAIL_W_MAX) : supply ? Math.min(op.w || SUPPLY_W, SUPPLY_W_MAX) : op.w || 3;
+  const w = trail ? Math.min(op.w || TRAIL_W, TRAIL_W_MAX) : supply ? Math.min(op.w || SUPPLY_W, SUPPLY_W_MAX) : Math.min(op.w || 3, OP_W[1]);
   ctx.lineJoin = "round"; ctx.lineCap = trail || supply ? "butt" : "round";
   const trace = () => { ctx.beginPath(); pts.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)); ctx.stroke(); };
   if (op.kind === "fire") drawFireLine(ctx, op.reverse ? pts.slice().reverse() : pts, col, selected, firing);

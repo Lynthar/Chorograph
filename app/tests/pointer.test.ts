@@ -3,10 +3,13 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import * as S from "../src/app/state.ts";
 import { layoutUnits, markAt } from "../src/render/unitlayout.ts";
-import { facingHandlePx, spotArrow } from "../src/render/units.ts";
+import { facingHandlePx, pickFacingHandle, spotArrow } from "../src/render/units.ts";
 import { buildGridCells } from "../src/core/grid.ts";
+import { brushRadiusCells } from "../src/core/brush.ts";
 import { unitPos } from "../src/core/units.ts";
-import { asked, bootPointer, city, tacWorld, unit, type PointerRig } from "./fixtures/pointer-rig.ts";
+import { createHost } from "../src/shell/host.ts";
+import { enroll, liveForm } from "../src/ui/liveform.ts";
+import { asked, bootPointer, city, tacWorld, unit, wrap, type PointerRig } from "./fixtures/pointer-rig.ts";
 
 const sel = () => S.selSig.value;
 const at = (o: { lon: number; lat: number }): [number, number] => [o.lon, o.lat];
@@ -25,6 +28,7 @@ describe("浏览态", () => {
     r.drag(300, 300, 340, 280);
     near(r.ctx.view.lon0, v0.lon0 - 40 * 0.0002, 1e-9, "东西"); near(r.ctx.view.lat0, v0.lat0 - 20 * 0.0002, 1e-9, "南北");
     assert.equal(sel(), null);
+    r.drag(300, 300, 303, 300, {}, 3); near(r.ctx.view.lon0, v0.lon0 - 40 * 0.0002, 1e-12, "手抖不到 4 px 不算拖");
     const [x, y] = r.xy(100.15, 30.15);
     r.click(x, y);
     assert.deepEqual(sel(), { kind: "node", id: "a" });
@@ -277,12 +281,12 @@ describe("删作战线", () => {
 describe("检查器滑开、抽屉开合：图面在屏幕上不动", () => {
   const INSP = 292;
   const stack = () => tacWorld({ units: [unit("u1", 100.15, 30.15, { strength: 3000 }), unit("u2", 100.15, 30.15, { strength: 2000 }), unit("u3", 100.15, 30.15)] });
-  for (const [名, dpp, W] of [["放大着看", 0.0002, 1000], ["缩到图幅整个装得下", 0.0005, 1600]] as const) {
-    it(`${名}：光标不挪连点一摞，三支轮着选中`, () => {
-      const r = bootPointer(stack(), { degPerPx: dpp }); r.reflow({ w: W }, W);
+  for (const [名, dpp, W] of [["放大着看", 0.0002, 1000], ["缩到图幅整个装得下", 0.0005, 1600], ["图幅装得下、检查器一开就露不全", 0.3 / 680, 1120]] as const) {
+    for (const tool of ["browse", "draw"] as const) it(`${名}（${tool === "draw" ? "绘" : "览"}）：光标不挪连点一摞，三支轮着选中，手抖两像素也一样`, () => {
+      const r = bootPointer(stack(), { degPerPx: dpp }); r.reflow({ w: W }, W); S.setRailTool(tool);
       const [x, y] = r.xy(100.15, 30.15), seq: unknown[] = [];
       for (let i = 0; i < 4; i++) {
-        r.click(x, y); seq.push((sel() as { id?: string } | null)?.id);
+        r.drag(x, y, x + 2, y, {}, 1); seq.push((sel() as { id?: string } | null)?.id);
         for (let k = 1; k <= 4; k++) r.reflow({ w: sel() ? W - INSP * k / 4 : W });   // 0.22 s 过渡里逐帧改宽
       }
       assert.deepEqual(seq, ["u1", "u2", "u3", "u1"]);
@@ -293,6 +297,28 @@ describe("检查器滑开、抽屉开合：图面在屏幕上不动", () => {
     r.reflow({ w: 1000 - INSP }); near(r.xy(100.12, 30.12)[0], p[0], 1e-6); near(r.xy(100.12, 30.12)[1], p[1], 1e-6);
     r.reflow({ w: 1000 }); near(r.ctx.view.lon0, v.lon0, 1e-12);
     r.reflow({ l: -264, w: 1264 }); near(r.xy(100.12, 30.12)[0] - 264, p[0], 1e-6, "页面上的横坐标");
+  });
+  it("图幅装得下的各种大小：检查器开、合，时轨展开、收起，图面都不动、收起后回到原来的取景；接着平移一下才归中", () => {
+    for (const [W, H, px] of [[1120, 780, 680], [1120, 780, 756], [1387, 840, 817], [1387, 840, 1050], [1046, 648, 560], [1600, 960, 844]] as const) {
+      const r = bootPointer(tacWorld(), { degPerPx: 0.3 / px }), at = `${W}×${H} 图幅 ${px} px`;
+      r.reflow({ w: W, h: H }, W + 1);
+      const v = { ...r.ctx.view }, p = r.xy(100.12, 30.12), still = (): void => { const q = r.xy(100.12, 30.12); near(q[0], p[0], 1e-6, at); near(q[1], p[1], 1e-6, at); };
+      near(v.lon0, 100.15, 1e-9, "前提：原来居中");
+      for (let k = 1; k <= 4; k++) { r.reflow({ w: W - INSP * k / 4 }); still(); }
+      r.reflow({ h: H - 120 }); still(); r.reflow({ h: H }); still();
+      for (let k = 3; k >= 0; k--) { r.reflow({ w: W - INSP * k / 4 }); still(); }
+      near(r.ctx.view.lon0, v.lon0, 1e-9, at); near(r.ctx.view.lat0, v.lat0, 1e-9, at);
+      if (px > W - INSP) continue;
+      r.reflow({ w: W - INSP }); r.drag(200, 200, 210, 200);
+      near(r.ctx.view.lon0, 100.15, 1e-9, at + "：平移一下，在变窄的可见区里居中");
+    }
+  });
+  it("球面图视野贴着 ±180°：图面不动，视心经度照旧折回一圈之内", () => {
+    const r = bootPointer({ meta: { 名称: "球", worldModel: "sphere", terrain: "plain", mapKind: "strategic", relief: 0, erode: "none", bbox: { lonMin: -180, lonMax: 180, latMin: -60, latMax: 60 } }, nodes: [], factions: [], edges: [] }, { lon0: -179.9, lat0: 0, degPerPx: 0.05 });
+    const g = r.ll(300, 200);
+    r.reflow({ w: 1000 - INSP });
+    assert.ok(r.ctx.view.lon0 > 170 && r.ctx.view.lon0 < 180, `视心 ${r.ctx.view.lon0}`);
+    const q = r.ll(300, 200); near(((q[0] - g[0]) % 360 + 540) % 360 - 180, 0, 1e-9); near(q[1], g[1], 1e-9);
   });
   it("选中的对象会被检查器盖住：图面只挪到它露出来为止", () => {
     const r = bootPointer(tacWorld({ nodes: [city("a", 100.23, 30.15)] })), x = r.xy(100.23, 30.15)[0];
@@ -308,6 +334,104 @@ describe("检查器滑开、抽屉开合：图面在屏幕上不动", () => {
     S.loadStageSig.value = { name: "图", step: 1 };
     try { r.reflow({ w: 1300 - INSP }); } finally { S.loadStageSig.value = null; }
     near(r.ctx.view.lon0, lon0, 1e-12);
+  });
+  it("开图时版面自己铺开（工具轨与抽屉、深链选中的对象让检查器滑出来）：视中心不动；之后收起检查器，图面不动", () => {
+    const r = bootPointer(tacWorld({ nodes: [city("a", 100.15, 30.15)] })), { lon0, lat0 } = r.ctx.view, paint = r.ctx.repaint;
+    r.ctx.repaint = null;   // 页面刚起来：组件没挂上、帧循环没起
+    const host = createHost(r.ctx), to = (l: number, w: number): void => { Object.assign(wrap, { l, w }); host.resize(); };
+    to(0, 1440);
+    S.selSig.value = { kind: "node", id: "a" };
+    r.ctx.repaint = paint;
+    to(320, 1120);
+    for (let k = 1; k <= 4; k++) to(320, 1120 - INSP * k / 4);
+    near(r.ctx.view.lon0, lon0, 1e-12); near(r.ctx.view.lat0, lat0, 1e-12);
+    const x = r.xy(100.12, 30.12)[0];
+    S.selSig.value = null;
+    for (let k = 3; k >= 0; k--) to(320, 1120 - INSP * k / 4);
+    near(r.xy(100.12, 30.12)[0], x, 1e-6);
+  });
+  it("换图时上一张图的检查器在加载页底下收起，加载页撤了才量到新尺寸：视中心还是不动", () => {
+    const r = bootPointer(tacWorld({ nodes: [city("a", 100.15, 30.15)] }));
+    S.selSig.value = { kind: "node", id: "a" }; r.reflow({ w: 1000 - INSP });
+    S.loadStageSig.value = { name: "图", step: 1 };
+    try { S.selSig.value = null; r.host.setView({ lon0: 100.14, lat0: 30.15 }); } finally { S.loadStageSig.value = null; }
+    r.reflow({ w: 1000 });
+    near(r.ctx.view.lon0, 100.14, 1e-12);
+  });
+});
+
+describe("选中部队的手柄压在别的东西上：没拖开就松手，算点了底下那个", () => {
+  /* 同一上级三支，牌面在兵力加权中心、压着 a；b 在它正东 25 px，箭头朝西（正北 0°、顺时针 270°）时手柄正落在牌面上 */
+  const org = (over: object): object[] => [unit("a", 100.15, 30.15, { org: "一军", strength: 90000 }), unit("b", 100.155, 30.15, { org: "一军", strength: 20, ...over }), unit("c", 100.15, 30.1535, { org: "一军", strength: 10 })];
+  const badge = (r: PointerRig): [number, number] => { const lay = layoutUnits(r.host.cam(), r.ctx.meta, r.world(), 0); assert.equal(lay.stacks.length, 1, "前提：并成一个牌面"); return [lay.stacks[0].x, lay.stacks[0].y]; };
+  const id = (): unknown => (sel() as { id?: string } | null)?.id;
+  for (const tool of ["draw", "units"] as const) it(`朝向手柄压着一摞的牌面（${tool === "draw" ? "绘" : "军"}）：连点照样轮着选中；拖开了才是转朝向`, () => {
+    const r = bootPointer(tacWorld({ units: org({ track: [{ t: 0, lon: 100.155, lat: 30.15, facing: 270 }] }) }, { markPx: 9 })); S.setRailTool(tool);
+    const [x, y] = badge(r), seq: unknown[] = [];
+    for (let i = 0; i < 4; i++) {
+      if (id() === "b") assert.ok(pickFacingHandle(r.host.cam(), r.ctx.meta, r.world(), 0, x, y, "b", new Set(["b"])), "前提：手柄就在光标下");
+      r.click(x, y); seq.push(id());
+    }
+    assert.deepEqual(seq, ["a", "b", "c", "a"]);
+    assert.equal(undoSteps(), 0);
+    S.selSig.value = { kind: "unit", id: "b" };
+    r.move(x, y); r.down(x, y); r.move(x + 25, y - 60);
+    assert.notEqual(r.world().units![1].track![0].facing, 270);
+    r.move(x, y); r.up(x, y);
+    assert.equal(id(), "b", "拖过了：松手落在牌面上也不算点击"); assert.equal(undoSteps(), 1);
+  });
+  it("视野圈的半径手柄压着牌面、火力圈的压着地点也一样；底下是空地就什么都不发生", () => {
+    const km = 0.012 * 111.19, r = bootPointer(tacWorld({ units: org({}).concat(unit("g", 100.162, 30.15, { vision: km })), nodes: [city("n", 100.2, 30.2, { ranges: [{ km: 3 }] }), city("m", 100.2 + 3 / 111.19, 30.2)] }, { markPx: 9 })); S.setRailTool("draw");
+    S.layersSig.value = { ...S.layersSig.value, ranges: true, vision: true };
+    const w0 = JSON.stringify(r.world()), [x, y] = badge(r);
+    S.selSig.value = { kind: "unit", id: "g" }; r.move(x, y); assert.equal(r.cursor(), "ew-resize", "前提：手柄就在光标下");
+    r.click(x, y); assert.equal(id(), "a");
+    S.selSig.value = { kind: "node", id: "n" };
+    const h = r.xy(100.2 + 3 / 111.19, 30.2); r.move(...h); assert.equal(r.cursor(), "ew-resize", "前提：手柄就在光标下");
+    r.click(...h); assert.equal(id(), "m");
+    S.selSig.value = { kind: "node", id: "n" }; S.mutateWorld(w => { w.nodes = w.nodes.filter(q => q.id !== "m"); });
+    r.click(...h); assert.equal(id(), "n");
+    S.undoWorld(); assert.equal(JSON.stringify(r.world()), w0);
+  });
+});
+
+describe("览态双击：空白处才放大", () => {
+  const dbl = (r: PointerRig, x: number, y: number, o: object = {}): void => { r.click(x, y, o); r.click(x, y, o); r.fire("dblclick", x, y, o); };
+  it("双击落在部队、地点、作战线、连线上只是点了两下（一摞照样轮换），缩放不动；空白处与图廓外的纸上照旧", () => {
+    const r = bootPointer(tacWorld({ units: [unit("a", 100.12, 30.12, { strength: 3000 }), unit("b", 100.12, 30.12)], nodes: [city("n", 100.18, 30.12)], ops: [{ kind: "trail", pts: [[100.12, 30.18], [100.18, 30.18]] }], edges: [{ type: "river", from: "", to: "", pts: [[100.12, 30.2], [100.18, 30.2]] }] }));
+    const v = { ...r.ctx.view };
+    dbl(r, ...r.xy(100.12, 30.12)); assert.deepEqual(sel(), { kind: "unit", id: "b" });
+    for (const [lon, lat] of [[100.18, 30.12], [100.15, 30.18], [100.15, 30.2]] as const) { dbl(r, ...r.xy(lon, lat)); dbl(r, ...r.xy(lon, lat), { shiftKey: true }); }
+    assert.deepEqual({ ...r.ctx.view }, v);
+    dbl(r, ...r.xy(100.15, 30.15)); near(r.ctx.view.degPerPx, v.degPerPx * 0.62, 1e-12);
+    r.host.setView({ lon0: 100, lat0: 30.15, degPerPx: 0.0002 });
+    dbl(r, 200, 350); near(r.ctx.view.degPerPx, 0.0002 * 0.62, 1e-12, "点过对象之后再双击纸上");
+  });
+  it("第一下点中、检查器滑开把图面挪走，第二下落了空：还是不放大", () => {
+    const r = bootPointer(tacWorld({ nodes: [city("n", 100.23, 30.15)] })), [x, y] = r.xy(100.23, 30.15), dpp = r.ctx.view.degPerPx;
+    r.click(x, y); assert.deepEqual(sel(), { kind: "node", id: "n" });
+    r.reflow({ w: 1000 - 146 }); assert.ok(r.xy(100.23, 30.15)[0] < x - 20, "前提：地点从光标下挪开了");
+    r.click(x, y); r.fire("dblclick", x, y);
+    assert.equal(r.ctx.view.degPerPx, dpp);
+  });
+});
+
+describe("光标形状跟着手里的工具与光标下的东西走", () => {
+  it("悬在地点上时用键盘换工具：手型当场收掉；挪到空处也没有", () => {
+    const r = bootPointer(tacWorld({ nodes: [city("n", 100.15, 30.15)] })), p = r.xy(100.15, 30.15);
+    for (const k of ["4", "3", "2"]) {
+      r.key("1"); r.move(...p); assert.equal(r.cursor(), "pointer");
+      r.key(k); assert.equal(r.cursor(), "", `按 ${k}`);
+      r.move(p[0] + 150, p[1]); assert.equal(r.cursor(), "");
+    }
+    r.key("1"); r.move(...p); r.move(p[0] + 150, p[1]); assert.equal(r.cursor(), "");
+  });
+  it("悬在圈手柄上时换到涂域：不留拖动光标；按着空格换工具，平移的手型还在", () => {
+    const r = bootPointer(tacWorld({ nodes: [city("n", 100.15, 30.15, { ranges: [{ km: 3 }] })] })), h = r.xy(100.15 + 3 / 111.19, 30.15); S.setRailTool("draw");
+    S.layersSig.value = { ...S.layersSig.value, ranges: true }; S.selSig.value = { kind: "node", id: "n" };
+    r.move(...h); assert.equal(r.cursor(), "ew-resize");
+    S.pickEditSub("paint"); assert.equal(r.cursor(), ""); r.move(h[0] + 40, h[1]); assert.equal(r.cursor(), "");
+    r.key(" "); r.key("1"); assert.equal(r.cursor(), "grab"); r.move(...r.xy(100.15, 30.15)); assert.equal(r.cursor(), "grab");
   });
 });
 
@@ -594,6 +718,23 @@ describe("焦点停在控件上时的快捷键", () => {
     for (const t of [on("text"), on("number"), on("", "TEXTAREA")]) { r.key("1", t); r.key("]", t); assert.deepEqual([S.modeSig.value, S.brushSizeSig.value], ["edit", 6]); }
     r.key("1", on("range")); assert.equal(S.modeSig.value, "browse");
   });
+  it("检查器表单里的格：没有未存的字＝Ctrl+Z / Ctrl+Y 归世界，框里跟着变，浏览器不再撤那一格；敲着没存＝归浏览器", () => {
+    const r = bootPointer(tacWorld({ nodes: [city("a", 100.1, 30.1)] })), name = (): string => r.world().nodes[0].名称!, ctrl = { ctrlKey: true };
+    for (const tag of ["INPUT", "TEXTAREA"]) {
+      const f = { ...on("text", tag).target, id: "f", value: name(), defaultValue: name(), closest: () => null }, root = { contains: (x: unknown) => x === f, querySelector: () => f, querySelectorAll: () => [f] };
+      const live = liveForm(() => root as never, q => S.commitEdit("node", w => w.nodes[0], n => { n.名称 = q.val("f")!; })), off = enroll(live), ev = { target: f } as never;
+      const type = (v: string): void => { f.value = v; live.onInput(ev); }, draw = (): void => { f.defaultValue = name(); live.sync(); }, key = (k: string, o: object = ctrl): boolean => { const p = r.key(k, { target: f, ...o }); draw(); return p; };
+      type("甲"); live.onChange(ev); draw();
+      assert.equal(key("z"), true); assert.deepEqual([name(), f.value], ["a", "a"], "刚存过");
+      assert.equal(key("y"), true); assert.deepEqual([name(), f.value], ["甲", "甲"]);
+      key("z"); assert.equal(key("Z", { ctrlKey: true, shiftKey: true }), true); assert.equal(name(), "甲");
+      type("乙"); assert.deepEqual([key("z"), key("y")], [false, false]); assert.deepEqual([name(), f.value], ["甲", "乙"], "敲着没存");
+      type("甲"); assert.equal(key("z"), true); assert.deepEqual([name(), f.value], ["a", "a"], "敲回原样");
+      assert.equal(key("a"), false, "别的键照旧让位");
+      off();
+      assert.equal(key("z"), false, "表单之外的格整个让位");
+    }
+  });
 });
 
 describe("取样与落章", () => {
@@ -698,5 +839,21 @@ describe("检查器里正敲着的格与落点、擦除", () => {
     era(true); S.heightWipeSig.value = true; rub();
     assert.deepEqual([...new Set(r.world().heightOverrides!.map(o => (o.since ?? "") + "–" + (o.until ?? "")))].sort(), ["9–", "–5"]);
     S.heightWipeSig.value = false; S.heightStepMSig.value = 0; S.eraNewSig.value = { on: false, since: null, until: null };
+  });
+  it("生态橡皮按笔刷的圈撤树，点一下与拖到底都一样，手摆的山峰留着；布景工具的橡皮照旧用自己的滑杆", () => {
+    const trees = [-0.02, 0, 0.02, 0.05].map((d, i) => ({ id: "t" + i, kind: i % 2 ? "pine" : "tree", lon: 100.15 + d, lat: 30.15, size: 1 }));
+    const boot = (): PointerRig => { const r = bootPointer(tacWorld({ decor: [...trees, { id: "山", kind: "peak", lon: 100.151, lat: 30.15, size: 1 }] })); S.setRailTool("draw"); return r; };
+    const left = (r: PointerRig): string[] => r.world().decor.map(d => d.id);
+    let r = boot(), [x, y] = r.xy(100.15, 30.15);
+    S.pickEditSub("terrain"); S.terrainAxisSig.value = "eco"; S.paintTerrainSig.value = "plain/forest"; S.brushEraseSig.value = true; S.decorEraseSig.value = 1;
+    S.brushSizeSig.value = 14; const R = brushRadiusCells(r.world().meta, "terrain", 14) * r.ctx.grid!.step;
+    near(R, 0.0315, 1e-3, "这一档的半径");
+    r.click(x, y); assert.deepEqual(left(r), ["t3", "山"]);
+    S.undoWorld(); assert.equal(left(r).length, 5);
+    r.drag(...r.xy(100.085, 30.15), ...r.xy(100.115, 30.15), {}, 3);
+    assert.deepEqual(left(r), ["t1", "t2", "t3", "山"], "拖不到一个半径就停手：末点的圈里也干净");
+    r = boot(); [x, y] = r.xy(100.15, 30.15);
+    S.pickEditSub("decor"); S.brushEraseSig.value = true; S.decorEraseSig.value = 1; r.click(x, y);
+    assert.deepEqual(left(r), ["t0", "t2", "t3"]);
   });
 });

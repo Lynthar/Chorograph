@@ -7,7 +7,7 @@ import { landWorld } from "../src/shell/orchestrate.ts";
 import { normalizeWorld } from "../src/core/world.ts";
 import { buildGridCells } from "../src/core/grid.ts";
 import { coarseField, waterSurface, type RuleField } from "../src/core/elev.ts";
-import { layersSig, ruleFieldSig, spotTableSig } from "../src/app/state.ts";
+import { layersSig, ruleFieldSig, spotPendSig, spotTableSig } from "../src/app/state.ts";
 import type { PeakTable } from "../src/core/spots.ts";
 import type { ShellCtx } from "../src/shell/ctx.ts";
 import type { World } from "../src/core/types.ts";
@@ -36,6 +36,32 @@ function open(ctx: ShellCtx, w: World): RuleField {
 const name = (w: World): string => String((w.meta || {}).名称);
 
 describe("标高点编排（shell/spots）", () => {
+  it("「还没跟上」：发单起亮着，峰表对上落定那份场才灭；算出来的是旧场的不算，算不出也灭；层关着不亮", async () => {
+    const f0 = open(ctx, MAP("甲"));
+    assert.equal(spotPendSig.peek(), true);
+    const f1 = coarseField(ctx.grid!, new Float32Array(f0.data.length).fill(0.1));
+    ruleFieldSig.value = f1;
+    await until(() => pend.length === 1);
+    pend[0](table(1));
+    await until(() => pend.length === 2);
+    assert.ok(spotTableSig.peek()!.f === f0 && spotPendSig.peek(), "到的是上一份场的，还欠一单");
+    pend[1](table(2));
+    await until(() => !spotPendSig.peek());
+    assert.equal(spotTableSig.peek()!.f, f1);
+    const warn = console.warn; console.warn = () => {};
+    try {
+      ctx.routeClient.peaks = () => Promise.reject(new Error("坏"));
+      ruleFieldSig.value = f0;
+      assert.equal(spotPendSig.peek(), true);
+      await until(() => !spotPendSig.peek());
+      assert.equal(spotPendSig.peek(), false);
+      assert.equal(spotTableSig.peek()!.f, f1);
+    } finally { console.warn = warn; }
+    layersSig.value = { ...layersSig.peek(), spots: false };
+    ruleFieldSig.value = coarseField(ctx.grid!, new Float32Array(f0.data.length));
+    assert.equal(spotPendSig.peek(), false);
+  });
+
   let ctx: ShellCtx, pend: ((t: PeakTable | null) => void)[], unwire: () => void;
   beforeEach(() => { ({ ctx, pend } = mkCtx()); ruleFieldSig.value = null; spotTableSig.value = null; layersSig.value = { ...layersSig.peek(), spots: true }; unwire = wireSpots(ctx); });
   afterEach(() => { unwire(); ruleFieldSig.value = null; spotTableSig.value = null; });

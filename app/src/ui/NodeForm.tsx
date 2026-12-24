@@ -284,30 +284,30 @@ export function NodeForm({ n }: { n: WorldNode }) {
                 <div class="fx2">
                   <input class="fld" id={"ef_rgk" + i} type="number" min={0} step={0.1} defaultValue={r.km} placeholder="半径 km" aria-label={`火力圈 ${i + 1} · 半径 km`} />
                   <select class="fld" id={"ef_rgf" + i} aria-label={`火力圈 ${i + 1} · 直射 / 曲射`} title="直射＝按视线裁（眼位＝所在处高程＋观察高度）；曲射＝按固定射角的弹道裁，挡在弹道之上的山打不过去">
-                    <option value="arc" selected={r.fire === "arc"}>曲射（弹道）</option>
-                    <option value="direct" selected={r.fire === "direct"}>直射（视线）</option>
+                    <option value="arc" selected={r.fire === "arc"}>曲射</option>
+                    <option value="direct" selected={r.fire === "direct"}>直射</option>
                   </select>
                   {r.fire === "arc" && <input class="fld" id={"ef_rga" + i} type="number" min={5} max={85} step={1} defaultValue={r.arcDeg} aria-label={`火力圈 ${i + 1} · 射角°`}
-                    placeholder={`射角 自动 ${ARC_DEG}°`} title={`曲射射角（度）：${ARC_DEG}° 是最大射程射角；迫击炮 45～85、投石机约 45。留空＝${ARC_DEG}°`} />}
+                    placeholder={`自动 ${ARC_DEG}°`} title={`曲射射角（度）：${ARC_DEG}° 是最大射程射角；迫击炮 45～85、投石机约 45。留空＝${ARC_DEG}°`} />}
                 </div></div>
             ))}
             <div class="seg"><button type="button" class="tbtn" onClick={() => setDrafts([...drafts, { 名称: "", km: "", fire: "arc", arcDeg: "" }])}>＋ 加一个火力圈</button></div>
             <div class="frow"><label>视野半径 km（留空＝不画）· 观察高度 m</label>
               <div class="fx2">
                 <input class="fld" id="ef_vision" type="number" min={0} step={0.1} defaultValue={typeof n.vision === "number" && n.vision > 0 ? String(n.vision) : ""}
-                  placeholder="烽燧瞭望 · 按视线裁" aria-label="视野半径 km" title="瞭望半径：圈内只填视线可达的格（地形遮挡与地平线都计入）；编辑态选中后可拖圈左侧手柄调节" />
+                  placeholder="不画" aria-label="视野半径 km" title="瞭望半径：圈内只填视线可达的格（地形遮挡与地平线都计入）；编辑态选中后可拖圈左侧手柄调节" />
                 <input class="fld" id="ef_eye" type="number" min={0} step="any" defaultValue={typeof n.eyeM === "number" && n.eyeM >= 0 ? String(n.eyeM) : ""}
-                  placeholder={`观察高度 自动 ${nodeEyeM({ ...n, eyeM: undefined })} m`} aria-label="观察高度 m"
+                  placeholder={`自动 ${nodeEyeM({ ...n, eyeM: undefined })}`} aria-label="观察高度 m"
                   title="眼位离地面的高度（米）：城楼、望楼、炮台胸墙；留空＝按类型缺省。视野圈与直射火力圈共用" />
               </div></div>
             {modern && <div class="frow"><label>雷达 探测半径 km（留空＝无）· 天线高度 m · 目标高度 m</label>
               <div class="fx2">
                 <input class="fld" id="ef_radar" type="number" min={0} step={1} defaultValue={typeof n.radar === "number" && n.radar > 0 ? String(n.radar) : ""}
-                  placeholder="探测半径 如 80" aria-label="雷达 探测半径 km" title="雷达探测半径：图上只填雷达视线可达的格（折射按 4/3 地球半径），圈线点划" />
+                  placeholder="如 80" aria-label="雷达 探测半径 km" title="雷达探测半径：图上只填雷达视线可达的格（折射按 4/3 地球半径），圈线点划" />
                 <input class="fld" id="ef_radarm" type="number" min={0} step="any" defaultValue={typeof n.radarM === "number" && n.radarM >= 0 ? String(n.radarM) : ""}
-                  placeholder={`天线 自动 ${RADAR_M} m`} aria-label="天线高度 m" title={`天线离地面的高度（米）；留空＝${RADAR_M} m`} />
+                  placeholder={`自动 ${RADAR_M}`} aria-label="天线高度 m" title={`天线离地面的高度（米）；留空＝${RADAR_M} m`} />
                 <input class="fld" id="ef_radartgt" type="number" min={0} step="any" defaultValue={typeof n.radarTgtM === "number" && n.radarTgtM >= 0 ? String(n.radarTgtM) : ""}
-                  placeholder={`目标 自动 ${RADAR_TGT_M} m`} aria-label="目标高度 m" title={`假定目标离地面的高度（米）：低空 ${RADAR_TGT_M}、中空数千；目标越高，地平线越远。留空＝${RADAR_TGT_M} m`} />
+                  placeholder={`自动 ${RADAR_TGT_M}`} aria-label="目标高度 m" title={`假定目标离地面的高度（米）：低空 ${RADAR_TGT_M}、中空数千；目标越高，地平线越远。留空＝${RADAR_TGT_M} m`} />
               </div></div>}
           </div>
         </details>
@@ -318,7 +318,7 @@ export function NodeForm({ n }: { n: WorldNode }) {
           <div class="frow"><label for="ef_kv">属性（每行「键：值」，值留空的行不保存）</label>
             <textarea class="fld" id="ef_kv" rows={5} defaultValue={kvText} /></div>
           <div class="frow"><label for="ef_note">说明</label>
-            <textarea class="fld" id="ef_note" rows={3} defaultValue={n.note || ""} placeholder="说明" /></div>
+            <textarea class="fld" id="ef_note" rows={3} defaultValue={typeof n.note === "string" ? n.note : ""} placeholder="说明" /></div>
           <div class="frow"><label for="ef_link">Obsidian 双链（不含 [[]]）</label>
             <input class="fld" id="ef_link" defaultValue={n.link || ""} placeholder={isLabel ? "目标笔记名" : `自动（${n.名称 || "当前名称"}）`} /></div>
         </div>

@@ -237,7 +237,7 @@ export function TimeDock() {
         <button aria-pressed={fine} title={tac ? `时间步进：一时（1/${cal.hpd} 日）——小时级战役分帧` : `时间步进：按月（1/${monthsOf(cal)} 年）——时段与事件年份亦可填「3107-3」`}
           onClick={() => setGrain(true)}>{tac ? "时" : "月"}</button>
       </div>
-      {tac && <button type="button" class="dk-ph tr" title="相位：战役分帧的命名时刻，逐个跳、改名、出图" aria-haspopup="dialog" aria-expanded={popSig.value === "phases"}
+      {tac && <button type="button" class="dk-ph tr" title={`相位：战役分帧的命名时刻，逐个跳、${readOnlySig.value ? "" : "改名、"}出图`} aria-haspopup="dialog" aria-expanded={popSig.value === "phases"}
         onClick={() => { popSig.value = popSig.peek() === "phases" ? null : "phases"; }}>相位{phasesL.length > 0 && <span class="cnt">{phasesL.length}</span>}</button>}
       {popSig.value === "phases" && tac && <PhasePop />}
       {popSig.value === "span" && worldSig.value && <SpanPop />}

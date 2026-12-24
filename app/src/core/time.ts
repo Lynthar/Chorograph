@@ -220,11 +220,12 @@ function eachTime(world: World, put: (t: number, until: boolean) => void, terrai
   if (terrain) for (const a of [world.terrainOverrides, world.heightOverrides, world.upliftOverrides]) for (const o of a || []) span(o);
 }
 
-/** 战略图上全部时刻的首尾；一处都没有＝null */
-export function strategicExtent(world: World): { lo: number; hi: number } | null {
-  let lo = Infinity, hi = -Infinity;
-  eachTime(world, (t, until) => { if (until && t >= FOREVER) return; if (t < lo) lo = t; if (t > hi) hi = t; }, true);
-  return hi >= lo ? { lo, hi } : null;
+/** 战略图上全部时刻的首尾；一处都没有＝null。last＝最晚的一个「起」或「发生」的时刻（只有止时取 hi）：
+    时段的止那一刻对象已经不在了，拿它当开图的落脚点，第一眼会是一张空图 */
+export function strategicExtent(world: World): { lo: number; hi: number; last: number } | null {
+  let lo = Infinity, hi = -Infinity, last = -Infinity;
+  eachTime(world, (t, until) => { if (until && t >= FOREVER) return; if (t < lo) lo = t; if (t > hi) hi = t; if (!until && t > last) last = t; }, true);
+  return hi >= lo ? { lo, hi, last: last > -Infinity ? last : hi } : null;
 }
 
 /** 用户在时间轴上设的起止（meta.span）成不成形：两个有限数、量级不离谱、起早于止。不成形的按没设 */
@@ -235,7 +236,7 @@ export interface YearRange extends Ends { year: number }
 
 /** 时间轴的范围，两种图同一条规则：用户设的起止，再被图里的内容撑开。没设时战略图取内容的首尾、留出余量，
     一处时刻都没有＝3000–3100；战术图取 tacSpan，它若只是出生时写的那一整年，有了前后两个时刻就收到内容上。
-    year＝现在的时刻收进范围：出界时战略图回到内容的末尾，战术图回到起点 */
+    year＝现在的时刻收进范围：出界时战略图回到最晚有东西起头的那一刻，战术图回到起点 */
 export function yearRangeOf(world: World, yearNow: number): YearRange {
   const m = world.meta || {}, set = spanOk(m.span) ? m.span : null;
   const out = (min: number, max: number, home: number): YearRange => ({ min, max, year: yearNow >= min && yearNow <= max ? yearNow : home });
@@ -257,10 +258,10 @@ export function yearRangeOf(world: World, yearNow: number): YearRange {
   const ex = strategicExtent(world);
   if (set) {
     const max = Math.max(set[1], ex ? ex.hi : -Infinity);
-    return out(Math.min(set[0], ex ? ex.lo : Infinity), max, max);
+    return out(Math.min(set[0], ex ? ex.lo : Infinity), max, ex ? ex.last : max);
   }
-  const { lo, hi } = ex || { lo: 3000, hi: 3100 };
-  return out(Math.floor((lo - 20) / 10) * 10, Math.ceil(hi) + 7, hi);
+  const { lo, hi, last } = ex || { lo: 3000, hi: 3100, last: 3100 };
+  return out(Math.floor((lo - 20) / 10) * 10, Math.ceil(hi) + 7, last);
 }
 
 /* —— 粗细两档：缺省开哪一档、粗档底下还有没有东西 —— */

@@ -1,20 +1,21 @@
-/* 弹层可达性：模态语义 + 焦点收束（设置 / 帮助两个 .scrim>.modal 共用）。
-
-   缺这套时的实况：弹层挂在 #ovlMount，而它在 #app 的**最末**（前面依次是顶栏 / 工具轨 /
-   抽屉 / 检查器 / 时间坞）。打开弹层焦点仍停在被遮罩盖住的触发钮上，按 Tab 会沿 DOM 次序
-   穿过整个被盖住的界面——那些钮看不见却可聚焦可回车，键盘用户等于「焦点失踪」；读屏也收不到
-   「这是对话框」的宣告。此件补三件事：进场把焦点收进弹层、Tab 在弹层内成环、退场还原焦点。
-
-   分工：role/aria-modal/aria-labelledby 由各弹层自己标在 .modal 上（可及名取标题）；
-   Esc 关闭仍在 shell/pointer.ts 全局 keydown 的「弹层优先」分支，此处不重复接管。
-   ⚠ 用它的组件必须在弹层关闭时**真正卸载**（父组件 return null、卡片作子组件），
-   否则 useEffect 的清理不跑＝监听不摘、焦点不还原。 */
+/* 弹层与小浮层的焦点：进场收进来、Tab 在里面绕圈、退场还原到原来的地方；Esc 关弹层在 shell/pointer.ts。
+   弹层挂在 #app 最末，不收＝Tab 穿过整个被盖住的界面。用 useModalFocus 的组件关闭时必须真正卸载（父件 return null、
+   卡片另成子件），否则清理不跑、焦点不还原；role 与 aria-labelledby 由各弹层标在 .modal 上。 */
 import { useEffect } from "preact/hooks";
 import { libViewSig } from "../app/state.ts";
 
-/* display:none 的候选（设置弹层里隐藏的 file input、收起的「生成参数」行）由 getClientRects 滤掉 */
-const FOCUSABLE = 'a[href],button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex]:not([tabindex="-1"])';
-const visible = (n: HTMLElement) => n.getClientRects().length > 0;
+/** 可能停得住焦点的（折叠节头也算一站）；真停不停得住再过 canFocus */
+export const FOCUSABLE = 'summary,a[href],button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex]:not([tabindex="-1"])';
+/** 看得见、停得住焦点。收着的 <details> 里除了节头都不算：浏览器照样给它们布局矩形，只看矩形会把它们当成最后一站，焦点就漏到弹层底下 */
+export const canFocus = (n: HTMLElement): boolean => n.checkVisibility ? n.checkVisibility({ visibilityProperty: true })
+  : n.getClientRects().length > 0 && !n.closest("details:not([open]) > :not(summary)");
+/** 按下 Tab 该由弹层接管时要去的那一站；不会跨出弹层的＝null，交回浏览器原生次序（同组 radio 只停一个等语义不动）。
+    进场焦点在弹层自己（box）上时，往前会走到弹层外面，一并收进来 */
+export function tabTarget<T>(items: readonly T[], at: T | null, box: T, back: boolean): T | null {
+  if (!items.length) return box;
+  const first = items[0], last = items[items.length - 1];
+  return back ? (at === first || at === box ? last : null) : at === last ? first : null;
+}
 
 export function useModalFocus<T extends HTMLElement>(box: { current: T | null }): void {
   useEffect(() => {
@@ -24,23 +25,14 @@ export function useModalFocus<T extends HTMLElement>(box: { current: T | null })
     el.focus();   // 落在容器（tabindex=-1）而非首个控件：读屏先读出标题与正文，也不会把焦点摁在关闭钮上
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Tab") return;
-      const items = Array.from(el.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(visible);
-      if (!items.length) { e.preventDefault(); el.focus(); return; }
-      const first = items[0], last = items[items.length - 1];
-      const at = document.activeElement;
-      /* 只在「这一按会跨出弹层」时接管，其余交回浏览器原生次序（同组 radio 只停一个等语义不动）。
-         两个弹层的首末恰是普通按钮（关闭 ✕ / 页脚动作），故等值判断可靠；
-         进场焦点在容器上时 Shift+Tab 会往弹层**前面**走，一并收进来。 */
-      if (e.shiftKey ? (at === first || at === el) : at === last) {
-        e.preventDefault();
-        (e.shiftKey ? last : first).focus();
-      }
+      const to = tabTarget(Array.from(el.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(canFocus), document.activeElement as HTMLElement | null, el, e.shiftKey);
+      if (to) { e.preventDefault(); to.focus(); }
     };
     el.addEventListener("keydown", onKey);
     return () => {
       el.removeEventListener("keydown", onKey);
       // 还原到唤起弹层的那个钮；它可能已随界面切走（如图库里新建后图库收起），失联就不强夺焦点
-      if (prev && prev.isConnected && visible(prev)) prev.focus();
+      if (prev && prev.isConnected && canFocus(prev)) prev.focus();
     };
   }, []);
 }

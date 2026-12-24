@@ -1,7 +1,7 @@
 /* 标高点绘制：峰表（shell/spots 在 Worker 里算）按（半窗, 突出度门槛）选点并缓存，水面按 grid 缓存；
    走标签避让场**最后**占位（让地名与部队）。数字＝制图面高程取整（与光标读数同一个数）；水面前缀「水面」。 */
 import { pickPeaks, waterSpots, type PeakTable, type SpotHeight, type SpotTable } from "../core/spots.ts";
-import { contourFloorM, elevUnitM } from "../core/elev.ts";
+import { contourFloorM, elevUnitM, type RuleField } from "../core/elev.ts";
 import { kmPerDegXY } from "../core/geo.ts";
 import { EDGE_STYLE } from "../core/constants.ts";
 import { project, type Camera } from "../core/projection.ts";
@@ -22,17 +22,19 @@ const PEAK_FONT = "10px sans-serif", PEAK_INK = "rgba(70,52,28,.95)", PEAK_EDGE 
 /** 每张峰表保留的（窗, 门槛）选点结果数：连续缩放一段路够用，超过就挤掉最老的 */
 const PICK_CACHE_MAX = 32;
 
-/** 这张峰表里有没有会标出来的山顶（只看海拔门槛，不看缩放）：图例按它列「高点」一行 */
-export const hasPeaks = (tab: SpotTable, meta: Meta | undefined): boolean => { const lo = (SPOT_MIN_M - 0.5) / elevUnitM(meta), d = tab.f.data; return tab.t.idx.some(i => d[i] >= lo); };
+/** 海拔门槛（抽象单位，按显示的取整米算） */
+const minE = (meta: Meta | undefined): number => (SPOT_MIN_M - 0.5) / elevUnitM(meta);
+/** 全场有没有够得着门槛的地：没有＝峰表算出来也一个不标，出图不必等它 */
+export const mayPeak = (f: RuleField, meta: Meta | undefined): boolean => { const lo = minE(meta); return f.data.some(e => e >= lo); };
 
 const pickCache = new WeakMap<PeakTable, Map<string, SpotHeight[]>>();
 const waterCache = new WeakMap<Float32Array, SpotHeight[]>();   // 按水面数组记：湖面随高程涂改换新数组
 
 /** 山顶门槛＝本帧等高距（突出度不到一个等距的起伏在线上画不出闭合圈）；地形层关着（cstep=0）时取本图最细等高距。
-    lines＝等高线画着：此时显示值恰为等距整数倍的山顶不标（数字与线重复）。 */
-export function drawSpotHeights(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta | undefined, tab: SpotTable | null, grid: Grid, wsurf: Float32Array, lf: LabelField, cstep: number, lines: boolean): void {
+    lines＝等高线画着：此时显示值恰为等距整数倍的山顶不标（数字与线重复）。返回屏上标没标出山顶（图例按它列「高点」一行）。 */
+export function drawSpotHeights(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta | undefined, tab: SpotTable | null, grid: Grid, wsurf: Float32Array, lf: LabelField, cstep: number, lines: boolean): boolean {
   const U = elevUnitM(meta);
-  let peaks: SpotHeight[] = [];
+  let peaks: SpotHeight[] = [], seen = false;
   if (tab) {
     const f = tab.f, win = Math.max(2, Math.round(SPOT_WIN_PX * cam.degPerPx / f.step));   // 半窗格数＝像素窗 × 度/px ÷ 度/格
     const minProm = cstep > 0 ? cstep : contourFloorM(meta) / U, lineM = lines && cstep > 0 ? cstep * U : 0, key = `${win}:${minProm}:${lineM}`;
@@ -42,7 +44,7 @@ export function drawSpotHeights(ctx: CanvasRenderingContext2D, cam: Camera, meta
     if (hit) peaks = hit;
     else {
       const { kmx, kmy } = kmPerDegXY(meta, f.bb);
-      byKey.set(key, peaks = pickPeaks(tab.t, f, { minProm, minE: (SPOT_MIN_M - 0.5) / U, win, sepC: SPOT_SEP_KM / (f.step * kmx), sepR: SPOT_SEP_KM / (f.step * kmy), lineM, unitM: U }));
+      byKey.set(key, peaks = pickPeaks(tab.t, f, { minProm, minE: minE(meta), win, sepC: SPOT_SEP_KM / (f.step * kmx), sepR: SPOT_SEP_KM / (f.step * kmy), lineM, unitM: U }));
       if (byKey.size > PICK_CACHE_MAX) byKey.delete(byKey.keys().next().value!);
     }
   }
@@ -59,10 +61,11 @@ export function drawSpotHeights(ctx: CanvasRenderingContext2D, cam: Camera, meta
     ctx.font = peak ? PEAK_FONT : WATER_FONT; ctx.fillStyle = peak ? PEAK_INK : WATER_INK;
     const w = ctx.measureText(txt).width, tx = peak ? x + TRI_PX + 3 : x - w / 2, h = peak ? 12 : 13;
     if (!lf.tryPlace({ x: peak ? x - TRI_PX - 1 : tx - 1, y: y - h / 2, w: (peak ? TRI_PX + 4 : 0) + w + 2, h })) continue;
-    if (peak) drawPeakMark(ctx, x, y);
+    if (peak) { drawPeakMark(ctx, x, y); seen ||= x >= 0 && y >= 0 && x <= cam.w && y <= cam.h; }
     ctx.strokeText(txt, tx, y); ctx.fillText(txt, tx, y);
   }
   ctx.restore();
+  return seen;
 }
 /** 三角点：顶角朝上，纸色描边衬底 */
 export function drawPeakMark(ctx: CanvasRenderingContext2D, x: number, y: number): void {

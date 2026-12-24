@@ -69,7 +69,7 @@ async function readIfds(read: TiffRead, size: number): Promise<{ ifds: Ifd[]; le
       const vo = o + (big ? 12 : 8), sz = ts * cnt;
       let buf: Uint8Array;
       if (sz <= (big ? 8 : 4)) buf = body.subarray(vo, vo + sz);
-      else { const at = big ? u64(bv, vo) : bv.getUint32(vo, le); if (at + sz > size) throw new TiffError("目录项越过文件末尾"); buf = await read(at, sz); }
+      else { const at = big ? u64(bv, vo) : bv.getUint32(vo, le); if (at + sz > size) throw new TiffError("文件不完整，可能没下载完：文件头里登记的内容缺了一截"); buf = await read(at, sz); }
       const d = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
       if (type === 2) { tags.set(tag, new TextDecoder("latin1").decode(buf).replace(/\0+$/, "")); continue; }
       const v: number[] = new Array(cnt);
@@ -108,7 +108,7 @@ function imageOf(t: Map<number, number[] | string>, le: boolean, size: number): 
   if (BW * BH > MAX_BLOCK_PX) throw new TiffError(`一块有 ${BW}×${BH} 像素，太大：先用 GDAL 重新分块（gdal_translate -co TILED=YES）`);
   const BX = Math.ceil(W / BW), BY = Math.ceil(H / BH);
   if (!Array.isArray(offs) || !Array.isArray(lens) || offs.length < BX * BY || lens.length < BX * BY || BX * BY > MAX_BLOCKS) throw new TiffError("块表对不上");
-  for (let k = 0; k < BX * BY; k++) if (offs[k] + lens[k] > size) throw new TiffError("块越过文件末尾");
+  for (let k = 0; k < BX * BY; k++) if (offs[k] + lens[k] > size) throw new TiffError("文件不完整，可能没下载完：高程数据缺了一截");
   return { W, H, bps: bits / 8, fmt, comp, pred, le, BW, BH, BX, BY, strips: !tiled, offs, lens };
 }
 

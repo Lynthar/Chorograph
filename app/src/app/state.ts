@@ -142,7 +142,7 @@ export interface LibActions {
   demWater(f: File): Promise<number>;                   // 水体 GeoJSON 的面要素数
   demEstimate(dem: File, cover: File | null, kind: DemKind): DemEstimate | null;
   demImport(req: DemImportReq, onProgress: (p: DemProgress) => void, signal: AbortSignal): Promise<boolean>;
-  createWorld(w: World): void;                          // 设置弹层「创建此地图」→ 入库并打开
+  createWorld(w: World, note?: string): void;           // 设置弹层「创建此地图」→ 入库并打开；note＝有框被收过时的说明，图开好了随回执说
   replaceCurrent(json: unknown, srcName: string): void; // 设置弹层「导入 JSON」→ 替换当前图内容（可撤销）
   exportPng(): void;                                    // 设置弹层「出图 PNG」
   exportPlan(): ExportPlan | null;                      // 按现在的清晰度与取景偏好出图会得到什么；渲染器还没到手＝null
@@ -199,6 +199,10 @@ export function landedRuleField(): RuleField | null {
 export const cellsVerSig = signal(0);
 /** 标高点峰表（shell/spots 独写）：落定规则场的全场峰表，演算中沿用上一份；换图清空 */
 export const spotTableSig = signal<SpotTable | null>(null);
+/** 标高点峰表还没跟上落定的规则场（shell/spots 独写）：算完、算不出、层关着都是 false。出图等它 */
+export const spotPendSig = signal(false);
+/** 屏上这一帧标没标出山顶（帧循环画完写，图例读）：放得下几个随缩放与避让变，从峰表推不出来 */
+export const peaksShownSig = signal(false);
 
 /* —— 弹层：帮助 / 设置（v0.14 .ovl；设置分 app=改当前世界参数 / create=新建地图）—— */
 export const helpOpenSig = signal(false);
@@ -553,13 +557,14 @@ export function cancelStep(): void {
   applyRestored(cur, prev);
 }
 
-/** 整份世界换掉时作废的会话态：选中、分析与视域的结果都指着换掉的那份。撤销重做、替换当前图、换图共用，在 batch 里调。keep＝换过之后还认得出的选中 */
-function dropWorldRefs(keep: Sel = null): void {
+/** 整份世界换掉时作废的会话态：选中、分析与视域的结果都指着换掉的那份。撤销重做、替换当前图、换图共用，在 batch 里调。
+    keep / op＝换过之后还认得出的选中与作战线；线留着时下一次改动照样另记一步 */
+function dropWorldRefs(keep: Sel = null, op: OpSel = null): void {
   stopPlay();   // 停播：计时器会接着推新世界的时刻
   selSig.value = keep;
   routePtsSig.value = []; routeResSig.value = null;
   linkFromSig.value = null;
-  cancelOpDraw(); clearOpSel();
+  cancelOpDraw(); opSelSig.value = op; opDirty = false;
   unitLegsSig.value = new Map();
   visMaskSig.value = noMasks(); detectSig.value = new Map(); visFailSig.value = false;
 }
@@ -581,25 +586,32 @@ export function replaceWorld(next: World): boolean {
   return done;
 }
 
-/** 世界从 cur 退回（或重做到）next 之后还选着什么：有 id 的按 id 认，多选留下还在的。连线没有 id：原样还在且只此一条，
-    或同一位置上改的就是它（别的连线一条没变），才认；认不准＝不选 */
+/** 没有 id 的一列（连线、作战线）从 was 换成 now 之后，第 i 条在哪儿：原样还在且只此一条，
+    或同一位置上改的就是它（别的一条没变），才认；认不准＝-1 */
+function indexAfter(was: readonly unknown[], now: readonly unknown[], i: number): number {
+  const a = was.map(x => JSON.stringify(x)), b = now.map(x => JSON.stringify(x)), at = b.indexOf(a[i]);
+  if (b[i] === a[i]) return i;
+  if (at >= 0) return b.includes(a[i], at + 1) ? -1 : at;
+  return a.length === b.length && a.every((x, j) => j === i || x === b[j]) ? i : -1;
+}
+/** 世界从 cur 退回（或重做到）next 之后还选着什么：有 id 的按 id 认，多选留下还在的，连线按 indexAfter 认；认不准＝不选 */
 function selAfter(s: Sel, cur: World, next: World): Sel {
   if (!s) return null;
   const has = (list: readonly { id: string }[] | undefined) => (id: string): boolean => (list || []).some(x => x.id === id);
-  if (s.kind === "edge") {
-    const was = cur.edges.map(e => JSON.stringify(e)), now = next.edges.map(e => JSON.stringify(e)), me = was[s.idx];
-    if (now[s.idx] === me) return s;
-    const at = now.indexOf(me);
-    if (at >= 0) return now.includes(me, at + 1) ? null : { kind: "edge", idx: at };
-    return was.length === now.length && was.every((x, i) => i === s.idx || x === now[i]) ? s : null;
-  }
+  if (s.kind === "edge") { const at = indexAfter(cur.edges, next.edges, s.idx); return at < 0 ? null : at === s.idx ? s : { kind: "edge", idx: at }; }
   if (s.kind === "multi") {
     const m = { ids: s.ids.filter(has(next.nodes)), unitIds: (s.unitIds || []).filter(has(next.units)), decorIds: (s.decorIds || []).filter(has(next.decor)) };
     return m.ids.length + m.unitIds.length + m.decorIds.length ? { ...s, ...m } : null;
   }
   return has(s.kind === "node" ? next.nodes : s.kind === "unit" ? next.units : s.kind === "decor" ? next.decor : next.factions)(s.id) ? s : null;
 }
-/** 换上快照里的世界（撤销、重做、作罢一步、改了一半抛错的回滚）；选着的对象还在就留着，它的表单跟着改回来的值走 */
+/** 选中的作战线同此：挂在事件点上的要那个事件点还在 */
+function opAfter(s: OpSel, cur: World, next: World): OpSel {
+  if (!s) return null;
+  const at = indexAfter(opsOf(cur, s.evId) || [], opsOf(next, s.evId) || [], s.i);
+  return at < 0 ? null : at === s.i ? s : { ...s, i: at };
+}
+/** 换上快照里的世界（撤销、重做、作罢一步、改了一半抛错的回滚）；选着的对象与作战线还在就留着，表单与悬浮框跟着改回来的值走 */
 function applyRestored(cur: World, snapshot: World): void {
   const restored = normalizeWorld(snapshot);
   /* 地貌涂改内容没变就沿用当前数组（现状与手动档下侵蚀看到的那份互相也认）：host 按引用认类型网格，
@@ -609,9 +621,9 @@ function applyRestored(cur: World, snapshot: World): void {
   restored.terrainOverrides = kept(restored.terrainOverrides);
   if (restored.baseOverrides?.terrain) restored.baseOverrides.terrain = kept(restored.baseOverrides.terrain);
   const gridChanged = terrKey(cur) !== terrKey(restored);   // 地形没变就不重建（撤销秒回）
-  const keep = selAfter(selSig.peek(), cur, restored);
+  const keep = selAfter(selSig.peek(), cur, restored), op = opAfter(opSelSig.peek(), cur, restored);
   batch(() => {
-    dropWorldRefs(keep);
+    dropWorldRefs(keep, op);
     if (keep?.kind === "edge") reindexEdge(keep.idx);
     worldSig.value = restored;
     yearSig.value = yearRangeOf(restored, yearSig.peek()).year;
@@ -676,6 +688,8 @@ export const analysisSubSig = signal<"measure" | "route">("measure");
 export const layersOpenSig = signal(false);
 /** 上下文抽屉展开/收起 */
 export const drawerOpenSig = signal(true);
+/** 检查器开着没有：有选中就开 */
+export const inspOpenSig = computed(() => !!(worldSig.value && selSig.value));
 /** 当前模式/子工具对应的工具轨条目 */
 export function railToolOf(m: ShellMode, sub: EditSub): RailTool {
   return m === "browse" ? "browse" : m === "edit" ? (sub === "unit" ? "units" : "draw") : "measure";
@@ -747,14 +761,51 @@ export const uiPrefsSig = signal<UiPrefs>({ theme: "light", den: "loose", legend
 export function setUiPrefs(p: Partial<UiPrefs>): void { uiPrefsSig.value = { ...uiPrefsSig.peek(), ...p }; }
 
 /* —— toast：一次提交＝一步撤销的确认回执。错误一律朱、撤销键金（时间倒回语义）；
-   停留 2.6s（Toast 组件计时）；action=逃生门动作（如保存失败→立即导出）。
+   停留 2.6s（Toast 组件计时），句子长又要读完再点钮的给 ms 停久些，hold 的那条不自己收（holdToast）；action=逃生门动作（如保存失败→立即导出）。
    step＝带撤销的回执说的那一步：它不在栈顶了（撤过、又改过、换了图），回执上的「撤销」就作废。 —— */
-export interface ToastMsg { text: string; err?: boolean; undo?: boolean; step?: object | null; action?: { label: string; run(): void }; token: number }
+export interface ToastMsg { text: string; err?: boolean; hold?: boolean; undo?: boolean; step?: object | null; action?: { label: string; run(): void }; ms?: number; token: number }
 export const toastSig = signal<ToastMsg | null>(null);
 let toastToken = 0;
-export function showToast(text: string, opts: { err?: boolean; undo?: boolean; action?: { label: string; run(): void } } = {}): void {
+export function showToast(text: string, opts: { err?: boolean; hold?: boolean; undo?: boolean; action?: { label: string; run(): void }; ms?: number } = {}): void {
   const n = takeWhenNotes();   // 表单时刻回执搭车（见 parseWhenInput）：同一次提交里的警告并进这条回执
-  toastSig.value = { text: n ? `${text}　${n.text}` : text, ...opts, step: opts.undo ? hist.top() : null, err: opts.err || (n ? n.err : false), token: ++toastToken };
+  if (low?.msg) low = low.msg === toastUp() ? { say: low.say, msg: null } : null;   // 顶掉了正显示着的让路回执＝它回去等
+  onScreen = toastSig.value = { text: n ? `${text}　${n.text}` : text, ...opts, step: opts.undo ? hist.top() : null, err: opts.err || (n ? n.err : false), token: ++toastToken };
+}
+/* 让路的回执：屏上有别的就等它收起再说，正显示着被顶掉也回头再说一遍——两条各带动作钮时谁也不顶谁。只留最近一条 */
+let onScreen: ToastMsg | null = null;   // 弹出来还没收起的那条
+let low: { say: () => void; msg: ToastMsg | null } | null = null;   // msg＝正显示着的它；null＝在等
+const toastUp = (): ToastMsg | null => onScreen === toastSig.peek() ? onScreen : null;
+/** say 轮到时才跑，里面照常 showToast；过期了（换了图）由它自己判，不说就算了 */
+export function toastLow(say: () => void): void {
+  low = { say, msg: null };
+  if (!toastUp()) sayLow();
+}
+function sayLow(): void {
+  const was = toastSig.peek(), say = low?.say;
+  low = null;
+  say?.();
+  if (say && toastSig.peek() !== was) low = { say, msg: toastSig.peek() };
+}
+/** 回执收起了（点了钮或到时，Toast 组件报）：有让路等着的就轮到它。已经被别的顶掉的那条不算 */
+export function toastDone(m: ToastMsg): void {
+  if (m !== toastUp()) return;
+  onScreen = null;
+  if (low?.msg) low = null;   // 收起的就是它：说过了
+  else sayLow();
+  if (held && !toastUp()) showToast(held, { hold: true });
+}
+/* 还没完的事的回执：一直留着，被别的顶掉、那条收起之后再回来。返回的函数＝事情完了，收掉它（紧接着多半弹一条说结果的） */
+let held: string | null = null;
+export function holdToast(text: string): () => void {
+  held = text;
+  showToast(text, { hold: true });
+  return () => {
+    held = null;
+    const m = toastUp();
+    if (!m?.hold) return;
+    toastDone(m);
+    if (toastSig.peek() === m) toastSig.value = null;
+  };
 }
 /** 回执上的「撤销」还对得上自己那一步 */
 export const toastUndoable = (m: ToastMsg): boolean => !!m.step && m.step === hist.top();
@@ -819,6 +870,12 @@ function noteWhen(text: string, err: boolean): void {
   whenTimer = setTimeout(() => { whenTimer = null; const n = takeWhenNotes(); if (n) showToast(n.text, { err: n.err }); }, 0);
 }
 
+/** 读一格时刻：t＝读出来的（空着、读不出、记不下＝null），bad＝读不出或记不下的原因（没有＝空串） */
+export function readWhen(cal: CalendarSpec, tac: boolean, str: string): { t: number | null; bad: string } {
+  const t = parseWhenForm(cal, tac, str);
+  if (t == null) return { t, bad: str && `日期无法识别：${str}` };   // 主动清空＝合法操作，不打扰
+  return whenOver(cal, tac, t) ? { t: null, bad: `时刻太大，记不下：${str}` } : { t, bad: "" };
+}
 /* —— 表单时刻输入：解析 + 把两类**静默变形**说出来（各表单的提交点用它替 parseWhenForm）——
    ① 越界进位：`3107-99-99` 会静默变成 SE3115·六月初九（差 8 年）。core 不能拒——进位是 v0.14
       既有语义且被黄金基准逐位锁定（见 calendar.ymdOverflow 注释），只能在这一层回执。
@@ -826,11 +883,9 @@ function noteWhen(text: string, err: boolean): void {
       一个手误就静音抹掉已填的年代。这里同样只报不改——空删语义本身是有意的。
    ⚠ 只用在「提交」处（onChange / ui/liveform），别挂到逐键 onInput 上——那会边打字边弹。 */
 export function parseWhenInput(cal: CalendarSpec, tac: boolean, raw: unknown, lost = "　该项已清空" /* 认不出时这一格会怎样 */): number | null {
-  const str = String(raw == null ? "" : raw).trim();
-  const v = parseWhenForm(cal, tac, str);
-  if (!str) return v;                                   // 主动清空＝合法操作，不打扰
-  if (v == null) { noteWhen(`日期无法识别：${str}${lost}`, true); return v; }
-  if (whenOver(cal, tac, v)) { noteWhen(`时刻太大，记不下：${str}${lost}`, true); return null; }
+  const str = String(raw == null ? "" : raw).trim(), { t: v, bad } = readWhen(cal, tac, str);
+  if (bad) noteWhen(bad + lost, true);
+  if (v == null) return v;
   if (tac) { const norm = ymdOverflow(cal, str); if (norm) noteWhen(`日期越界，已归一为 ${norm}`, false); }
   return v;
 }
@@ -918,7 +973,8 @@ export const routeBusySig = signal(false);
 export const routeStaleSig = signal(false);
 /* —— 作战线（战役事件点 ops[] 与战术图上独立的 world.ops；evId＝null 指后者）：绘制态 + 选中态 —— */
 export const opDrawSig = signal<{ evId: string | null; kind: Op["kind"] } | null>(null);   // 画线态：地图上按住拖一笔成线
-export const opSelSig = signal<{ evId: string | null; i: number } | null>(null);           // 选中的作战线（悬浮框编辑）
+type OpSel = { evId: string | null; i: number } | null;
+export const opSelSig = signal<OpSel>(null);           // 选中的作战线（悬浮框编辑）
 
 /** 切换模式：清空分析拾取点与连线起点（外壳据 modeSig 切换点击语义与光标） */
 export function setMode(m: ShellMode): void {

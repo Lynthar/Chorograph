@@ -99,7 +99,7 @@ describe("核对行军编排", () => {
     assert.notEqual(marchCheckSig.peek()!.ver, editVerSig.peek(), "改过");
     seen.sent.length = 0;
     marchReqSig.value = true;
-    await until(() => seen.sent.length === 1);
+    await until(() => seen.sent.length >= 1);   // 两支算得快时两次查之间就从 0 到 2，等不到恰好 1
     undoWorld();
     await until(finished);
     assert.equal(marchCheckSig.peek()!.total, 2, "途中改图照样算完");

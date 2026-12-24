@@ -447,7 +447,8 @@ body{font-family:var(--f-hei);-webkit-font-smoothing:antialiased;user-select:non
 .frow{display:flex;flex-direction:column;gap:3px}
 .frow label{font-size:var(--fs-xs);color:var(--q-dim);font-weight:600}
 .frow .fx2,.span2{display:flex;gap:6px}
-.span2{flex:1;min-width:0}
+.span2{min-width:0}
+.seg>.span2,.bb-row>.span2{flex:1}   /* 只在横排里吃剩余宽度：左栏是竖排，在那里 flex:1 吃的是剩余高度，两格会撑成大方块 */
 .span2 .fld{flex:1;min-width:0}
 .fld{min-height:28px;padding:3px 9px;background:var(--q-in);border:1px solid var(--q-lnf);border-radius:var(--r-sm);   /* 与 #searchBox 同档：同为文本输入 */ font-size:var(--fs-sm);color:var(--q-tx);width:100%;margin:2px 0;font-family:inherit}
 .fld::placeholder{color:var(--q-faint)}
@@ -456,11 +457,23 @@ body{font-family:var(--f-hei);-webkit-font-smoothing:antialiased;user-select:non
 textarea.fld{height:auto;min-height:52px;padding:7px 9px;resize:vertical;line-height:1.6;font-family:var(--f-hei)}
 select.fld,button.fld{cursor:pointer}
 
+/* ── 动向：一个航点一块（.wp-hd 时刻与删除 / .wp-2 两列对齐 / .wp-r 一行里按剩余宽度分） ── */
+.wp{display:flex;flex-direction:column;gap:4px;margin:3px 0 9px}
+.wp-hd{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.wp-2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 6px}
+.wp-r{display:flex;gap:6px}
+.wpc{flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:4px;font-size:var(--fs-sm);color:var(--q-faint);white-space:nowrap}
+.wpc .fld{flex:1 1 0;width:0;min-width:0;margin:0;padding:1px 3px}
+/* 微调钮在这么窄的格里占掉三成宽，数与占位就被裁：不出它，↑ ↓ 键照样加减。检查器里一行排几个数的（.fx2）同此 */
+:is(.wpc,.in-body .fx2) input[type="number"]{-moz-appearance:textfield;appearance:textfield}
+:is(.wpc,.in-body .fx2) input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+
 /* ── 浮动工具属性条 ── */
-.fprops{position:absolute;top:12px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:10px;
-  background:var(--q-pn);border:1px solid var(--q-ln);box-shadow:var(--q-shadow);border-radius:var(--r);padding:7px 14px;color:var(--q-tx);white-space:nowrap;font-size:var(--fs-sm);z-index:5;max-width:calc(100% - 48px)}
+/* 左右各钉一边、按内容收窄再居中：放得下就一行，放不下照可见区的宽折行（left:50% 居中只剩一半宽可用，折不对） */
+.fprops{position:absolute;top:12px;left:12px;right:12px;width:fit-content;margin:0 auto;display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:6px 18px;   /* 组与组之间留宽一档当分隔：画竖线的话，折行时会悬在行尾或行首 */
+  background:var(--q-pn);border:1px solid var(--q-ln);box-shadow:var(--q-shadow);border-radius:var(--r);padding:7px 14px;color:var(--q-tx);white-space:nowrap;font-size:var(--fs-sm);z-index:5}
+.fprops .fg{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}   /* 折行时一起走的一组：名、滑杆与读数 */
 .fprops .fl{color:var(--q-dim)}
-.fprops .fsep{width:1px;height:16px;background:var(--q-ln)}
 .fprops .fk{font:600 var(--fs-xs)/1 var(--f-mono);color:var(--q-tx)}   /* 里程/笔刷大小/缩放的**读数值**（非快捷键）＝满墨,与 .slider output、.mtable .mr .v、.coords b 同规 */
 .fprops input[type="range"]{width:90px;flex:none}
 .fprops .ftg{padding:3px 9px;border-radius:var(--r-xs);border:1px solid var(--q-ln);color:var(--q-dim);font-size:var(--fs-xs);min-height:22px;cursor:pointer}

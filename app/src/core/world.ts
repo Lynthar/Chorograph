@@ -1,12 +1,12 @@
 /* 世界数据的规范化与构造（自 v0.14 index.html 原样迁移，黄金基准平价锁定）。
    normalizeWorld 是"单点迁移"哲学的载体：外部导入/旧存档缺什么补什么、旧字段就地升级，
    改这里的任何分支都是行为变更——旧档打开后的内容会跟着变，先想兼容。 */
-import { ALL_KINDS, ARR_L, ARR_W, LEGACY_KIND, LEGACY_TYPE, ERODE_STAMP, EVENT_TYPES, MARK_PX, MARK_SHAPES, MZ_MAX, UNIT_KINDS } from "./constants.ts";
+import { ALL_KINDS, ARR_L, ARR_W, LEGACY_KIND, LEGACY_TYPE, ERODE_STAMP, EVENT_TYPES, MARK_PX, MARK_SHAPES, MZ_MAX, OP_W, UNIT_KINDS } from "./constants.ts";
 import { autoGridN, gridGeom } from "./grid.ts";
 import { gen2Params, gen2Rivers, isGen2, type GenRiver } from "./gen2.ts";
 import { MARCH_STAMP, parseStrength } from "./units.ts";
 import { phasesOf, spanOk, timeOver, TIME_MAX } from "./time.ts";
-import { HEX6, hexRGB, overMag, tget } from "./util.ts";
+import { HEX6, hexRGB, noText, overMag, tget } from "./util.ts";
 import { DEFAULT_BBOX, type BBox, type CalendarCfg, type Climate, type Edge, type GenStyle, type Meta, type TerrainMode, type World, type WorldModel } from "./types.ts";
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- 入参是任意外部 JSON，宽松索引即语义 */
@@ -14,6 +14,8 @@ import { DEFAULT_BBOX, type BBox, type CalendarCfg, type Climate, type Edge, typ
 /** 存档里的坐标（度）与公里量最大认到这里：再大的数，叠加层按格、按像素数过去的循环停不下来。坐标与平面图幅同一条线；
     公里量盖得住建得出来的最大的图（3600° × 每度 10 万 km） */
 export const COORD_ABS = 1e6, KM_ABS = 1e9;
+/** 水面宽（米）的上限：生成器在建得出来的最大的图上画的河有一万多公里宽，逐点宽在河口再加倍，都要在线内——钳到它们，存档每次打开都会被改 */
+export const RIVER_W_MAX = 1e8;
 /** 过量级闸的键：对象的位置，与地点、部队、航点上的公里量（core/validate 同读，报的与钳的是同一批；圈的 km 另点名） */
 export const POS_KEYS = ["lon", "lat"] as const, KM_KEYS = ["radiusKm", "range", "vision", "radar", "frontKm", "depthKm"] as const;
 
@@ -104,6 +106,7 @@ export function normalizeWorld(w: unknown): World {
     if (Array.isArray(o.climateZones)) o.climateZones = o.climateZones.filter(isRec);
     if (!Array.isArray(o.climateZones) || !o.climateZones.length) delete o.climateZones;
   }
+  if (o.terrainSnap != null && !isRec(o.terrainSnap)) delete o.terrainSnap;   // 撤销栈按对象引用记快照，数与文本会让它抛错、图打不开
   // assets（自定义印章资产）同「缺键不落盘」：保 {id,src} 合法记录，空/非数组删键
   if (o.assets != null) {
     o.assets = Array.isArray(o.assets) ? o.assets.filter((a: any) => isRec(a) && a.id && typeof a.src === "string") : null;
@@ -164,17 +167,21 @@ export function normalizeWorld(w: unknown): World {
   /** 作战线折线净化（同 edges.pts；渲染/拾取对 null 成员会崩）：op 无 from/to 可回退，有效点不足 2 剔整条 */
   const okOp = (op: any): boolean => {
     if (!isRec(op) || !Array.isArray(op.pts)) return false;
+    text(op, ["troop", "label"]);
     op.pts = op.pts.filter((q: any) => Array.isArray(q) && isFinite(+q[0]) && isFinite(+q[1])).map(capPts);
+    if (op.w != null) { if (+op.w > 0) op.w = Math.min(+op.w, OP_W[1]); else delete op.w; }   // 齿与方向标的大小跟着线宽走
     return op.pts.length >= 2;
   };
   o.nodes.forEach((n: any) => {
-    text(n, ["名称", "link"]);
+    text(n, ["名称", "link", "result"]);
+    if (isRec(n.tacmap)) text(n.tacmap, ["name"]);
+    if (isRec(n.字段)) for (const k of Object.keys(n.字段)) if (noText(n.字段[k])) delete n.字段[k];   // 属性的值数字与文本混用是常态，只丢写不成字的
     dropIfNotArray(n, ["owners", "ops", "ranges"]);
     capSpans(n.owners); capSpans(n.ops);
     if (timeOver(n.year)) delete n.year;
     if (Array.isArray(n.ranges)) n.ranges = n.ranges.filter(isRec);   // 含 null 的防御圈会让 drawRanges 读 null.km 抛
     capKeys(n, POS_KEYS, COORD_ABS); capKeys(n, KM_KEYS, KM_ABS);
-    if (n.ranges) for (const r of n.ranges) capKeys(r, ["km"], KM_ABS);
+    if (n.ranges) for (const r of n.ranges) { capKeys(r, ["km"], KM_ABS); text(r, ["名称"]); }
     const lt = tget(LEGACY_TYPE, n.type); if (lt) n.type = lt;                  // 旧地点类型自动升级
     if (n.type === "event" && !tget(EVENT_TYPES, n.evtype)) n.evtype = "battle";   // v0.11：旧事件点默认=战役
     if (Array.isArray(n.owners)) n.owners = n.owners.filter(isRec);
@@ -197,6 +204,7 @@ export function normalizeWorld(w: unknown): World {
   o.edges = o.edges.filter((e: any) => !(isRec(e) && e.gen === true && e.branch === true));
   o.edges.forEach((e: any) => {   // 自由画河道折线 pts 净化（同 ops.pts 防御）：剔非法坐标、不足 2 点删键；旧 from/to 边无 pts 零影响
     text(e, ["名称"]);
+    capKeys(e, ["widthM"], RIVER_W_MAX);
     if (e.pts == null) { delete e.ws; delete e.mz; return; }
     /* 逐点河宽与曲流强度随 pts 一起剔；长度对不上或有坏值就删键（整条退回 widthM、不弯）——留着错位的值，渲染与拾取会读到别的点。
        曲流强度钳成 0..MZ_MAX 的整数 */
@@ -211,7 +219,7 @@ export function normalizeWorld(w: unknown): World {
         }).map(capPts)
       : null;
     if (!Array.isArray(e.pts) || e.pts.length < 2) { delete e.pts; delete e.ws; delete e.mz; return; }
-    if (ws && kept.every(v => isFinite(v) && v > 0)) e.ws = kept; else delete e.ws;
+    if (ws && kept.every(v => isFinite(v) && v > 0)) e.ws = kept.map(v => Math.min(RIVER_W_MAX, v)); else delete e.ws;
     if (mz && keptZ.every(v => isFinite(v))) e.mz = keptZ.map(v => Math.max(0, Math.min(MZ_MAX, Math.round(v)))); else delete e.mz;
   });
   // genRiverOff（生成河的删改记录）同「缺键不落盘」：只留非负整数、升序去重，空或非数组删键（越界格号由读端自然落空）
@@ -224,6 +232,7 @@ export function normalizeWorld(w: unknown): World {
     const byId = (id: unknown) => (o.nodes || []).find((n: any) => n.id === id);
     o.events.forEach((ev: any, k: number) => {
       if (!isRec(ev) || byId(ev.id)) return;        // 非对象成员跳过（旧档迁移不经 validate）；已迁移过则跳过＝幂等
+      text(ev, ["名称", "result"]);
       const at = byId(ev.at);
       const base = at ? [at.lon, at.lat] : [106 + (k % 5), 38];
       const nd: any = { id: ev.id || ("ev_m" + k), 名称: ev.名称 || "事件",
@@ -234,6 +243,7 @@ export function normalizeWorld(w: unknown): World {
       if (Array.isArray(ev.arrows)) {
         const ops = ev.arrows.map((a: any) => {
           const A = isRec(a) && byId(a.from), B = isRec(a) && byId(a.to); if (!A || !B) return null;
+          text(a, ["label"]);
           return { kind: "attack", pts: [[A.lon, A.lat], [B.lon, B.lat]], side: a.side || null, troop: "", label: a.label || "", w: 3 };
         }).filter(Boolean);
         if (ops.length) nd.ops = ops;

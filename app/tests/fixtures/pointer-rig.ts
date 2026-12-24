@@ -10,6 +10,7 @@ import { LAYERS } from "../../src/core/constants.ts";
 import type { ShellCtx } from "../../src/shell/ctx.ts";
 import type { LibraryIO } from "../../src/shell/library.ts";
 import type { World } from "../../src/core/types.ts";
+import { fieldDraft } from "../../src/ui/liveform.ts";
 
 type Fn = (e: unknown) => void;
 type Mods = Partial<{ altKey: boolean; shiftKey: boolean; ctrlKey: boolean; metaKey: boolean; button: number; buttons: number }>;
@@ -73,7 +74,7 @@ export function bootPointer(world: object, view: Partial<ViewState> = {}): Point
     canvas, ov: el(), DPR: 1, meta: {}, view: { lon0: 0, lat0: 0, degPerPx: 0.0002 },
     routeClient: { usingWorker: true, setContext: noop, erode: none, cancelErode: noop, erodeUltra: none, cancelUltra: noop, meso: none, cancelMeso: noop, erodeTile: none, cancelTiles: noop },
     R: { kind: "gl", render: noop, rendererName: () => "假", uploadGrid: noop, uploadTiles: noop },
-    grid: null, elevField: null, ruleField: null, tileLayer: null, wsurf: null, builtFor: null, repaint: null, onReframe: null,
+    grid: null, elevField: null, ruleField: null, tileLayer: null, wsurf: null, builtFor: null, repaint: noop, onReframe: null,
     lib: null, mapId: "t", baseVer: null, source: "browser", folderDir: null, fcache: {}, bootNote: "", savedAt: null, saveErr: null, libOpen: false
   } as unknown as ShellCtx;
   const host = createHost(ctx), w = normalizeWorld(world), bb = w.meta.bbox!;
@@ -88,7 +89,7 @@ export function bootPointer(world: object, view: Partial<ViewState> = {}): Point
   host.rebuildIfNeeded();
   Object.assign(ctx.view, { lon0: (bb.lonMin + bb.lonMax) / 2, lat0: (bb.latMin + bb.latMax) / 2, degPerPx: 0.0002 }, view);
   host.resize();
-  const ptr = wireInteractions(ctx, host, { hideHome: noop } as unknown as LibraryIO, { resetView: noop });
+  const ptr = wireInteractions(ctx, host, { hideHome: noop } as unknown as LibraryIO, { resetView: noop, fieldDraft });
   let held = 0;
   const ev = (x: number, y: number, o: object): object => ({ offsetX: x, offsetY: y, clientX: x, clientY: y, button: 0, buttons: held, pointerId: 1,
     altKey: false, shiftKey: false, ctrlKey: false, metaKey: false, preventDefault: noop, ...o });

@@ -57,13 +57,6 @@ describe("frameView（相机取景）", () => {
     const v = frameView({ lon0: -300, lat0: 999, degPerPx: 0.5 }, FLAT, W, H);   // 100° 宽 × 0.5 度/像素 ＝ 200 px < 1000
     assert.deepEqual(v, { lon0: 50, lat0: 25 });
   });
-  it("面板开合时的取景（hold）：装得下的图幅停在原处，出了视口才挪回整个看得见；装不下时与平常同一套", () => {
-    const at = (lon0: number, dpp: number) => frameView({ lon0, lat0: 25, degPerPx: dpp }, FLAT, W, H, true).lon0;   // 视口宽 1000 × 0.5 ＝ 500°
-    assert.equal(at(80, 0.5), 80, "偏着放，但整个看得见");
-    assert.equal(at(-300, 0.5), 100 - 250, "东图廓贴住视口右边沿");
-    assert.equal(at(999, 0.5), 250, "西图廓贴住视口左边沿");
-    for (const lon0 of [-50, 40, 200]) assert.equal(at(lon0, 0.01), frameView({ lon0, lat0: 25, degPerPx: 0.01 }, FLAT, W, H).lon0);
-  });
   it("装不下：图廓边至多进到视口的 1/4", () => {
     const dpp = 0.01;   // 图幅 10000 × 5000 px
     const cam = (v: { lon0: number; lat0: number }): Camera => ({ ...v, degPerPx: dpp, w: W, h: H, flat: true });

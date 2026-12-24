@@ -127,11 +127,13 @@ const PIN_BASE: Record<PinCorner, number> = { nw: 46, ne: 16, sw: 42, se: 42 };
 const PIN_GAP = 8, PLATE_X = 8, PLATE_Y = 3, PIN_X = 14;
 /** 某角排好的一摞：各条的块高，连同这一角的限宽与首条离边的距离 */
 interface PinStack { ns: { n: WorldNode; h: number }[]; w: number; h: number; maxW: number; base: number }
+/** 这条标注当刻排不排在屏幕角上（四角都不是的不画）：排版与图例同读 */
+export const pinnedAt = (n: WorldNode, T: number, selId?: string | null): boolean => n.type === "label" && PINS.includes(String(n.pin) as PinCorner) && (activeAt(n, T) || n.id === selId);
 /** 某角当刻可见的标注按 maxW 折行之后的一摞；m 缺省＝不折、不量宽 */
 function pinStack(world: World, T: number, pin: PinCorner, selId: string | null | undefined, m: NoteMeasure | null, maxW: number): PinStack {
   let w = 0;
   const ns = world.nodes
-    .filter(n => n.type === "label" && String(n.pin) === pin && (activeAt(n, T) || n.id === selId))
+    .filter(n => String(n.pin) === pin && pinnedAt(n, T, selId))
     .map(n => {
       const ls = noteLines(m || (() => 0), n, maxW);
       if (m) for (const t of ls) w = Math.max(w, m(t, noteFont(n)));
@@ -249,11 +251,16 @@ export function drawNodeMark(ctx: CanvasRenderingContext2D, type: string | undef
     ctx.beginPath(); ctx.arc(x, y, 1.7, 0, 7); ctx.fillStyle = col; ctx.fill();
   }
 }
-/** 事件点已有战术图的角标：记号右下一张对折的小图纸。整个落在 pickNode 的命中半径里，点它就是点事件点 */
+/** 事件点已有战术图的角标：记号右下一张三折的小图纸，在「正在发生」与选中那两道圈之外。画它与点它（pickNode）同读这个框 */
+export const tacBadgeBox = (x: number, y: number): { x0: number; y0: number; x1: number; y1: number } => ({ x0: x + 9, y0: y + 9, x1: x + 20, y1: y + 18 });
 export function drawTacBadge(ctx: CanvasRenderingContext2D, x: number, y: number, col: string): void {
-  ctx.beginPath(); ctx.rect(x + 2.5, y + 2.5, 6, 5);
+  const { x0, y0, x1, y1 } = tacBadgeBox(x, y), a = x0 + (x1 - x0) / 3, b = x1 - (x1 - x0) / 3, d = 1.8;   // d＝折起来的高低差
+  ctx.lineJoin = "round"; ctx.beginPath();
+  ctx.moveTo(x0, y0 + d); ctx.lineTo(a, y0); ctx.lineTo(b, y0 + d); ctx.lineTo(x1, y0);
+  ctx.lineTo(x1, y1 - d); ctx.lineTo(b, y1); ctx.lineTo(a, y1 - d); ctx.lineTo(x0, y1); ctx.closePath();
+  ctx.lineWidth = 3.4; ctx.strokeStyle = "rgba(255,255,255,.9)"; ctx.stroke();
   ctx.fillStyle = "#fbf7ea"; ctx.fill(); ctx.lineWidth = 1.2; ctx.strokeStyle = col; ctx.stroke();
-  ctx.beginPath(); ctx.moveTo(x + 5.5, y + 2.5); ctx.lineTo(x + 5.5, y + 7.5); ctx.lineWidth = 0.9; ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(a, y0); ctx.lineTo(a, y1 - d); ctx.moveTo(b, y0 + d); ctx.lineTo(b, y1); ctx.lineWidth = 0.9; ctx.stroke();
 }
 /** 地点可见门（绘制与拾取同源，防"隐形可选"与"看得见点不中"）：nodes 总门 → 选中的恒见（sel）→ 时限 → events/notes 类型子门 →
     编辑全见 → rank 缩放门。pin 屏幕角标注不在此处理：绘制走 drawPinnedNotes、拾取一律排除。 */
@@ -316,7 +323,10 @@ export function drawNodes(
     const fid = ownerAt(n, yearNow);
     const col = fid ? fcolor(fid) : (isEv ? "#b0202a" : "#555");
     drawNodeMark(ctx, n.type, x, y, col, cs.dash);
-    if (hasTacMap(n)) drawTacBadge(ctx, x, y, col);
+    if (hasTacMap(n)) {
+      const b = tacBadgeBox(x, y);
+      drawTacBadge(ctx, x, y, col); field.claim({ x: b.x0, y: b.y0, w: b.x1 - b.x0, h: b.y1 - b.y0 });   // 名字让开它；避让场自带间隙，再外扩就占到自己名字的首选位
+    }
     if (cs.query) {                                   // 传说＝记号右上「?」浮标（白衬底，同图面文字语言）
       ctx.save(); ctx.font = "bold 9px system-ui,sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
       ctx.lineWidth = 3; ctx.strokeStyle = "rgba(255,255,255,.9)"; ctx.strokeText("?", x + s.r + 3, y - s.r - 2);
@@ -350,6 +360,8 @@ export function drawNodes(
   }
 }
 
+/** 地点范围圈的虚线（图例同用） */
+export const NODE_RANGE_DASH = [4, 4];
 /* 地点范围（radiusKm 虚线圈，对齐旧 drawNodeRanges）：按真实地理尺度画椭圆、随当年归属换色；
    视距太远（<3px）不画、放大自现；选中的地点即便当年不在场/降级隐藏也画（加深显示）。 */
 export function drawNodeRanges(
@@ -375,7 +387,7 @@ export function drawNodeRanges(
     ctx.beginPath(); ctx.ellipse(cx, cy, rx, ry, 0, 0, 7);
     ctx.fillStyle = hexA(col, selected ? 0.14 : 0.08); ctx.fill();
     ctx.lineWidth = selected ? 2 : 1.4; ctx.strokeStyle = hexA(col, selected ? 0.75 : 0.45);
-    ctx.setLineDash([4, 4]); ctx.stroke(); ctx.setLineDash([]);
+    ctx.setLineDash(NODE_RANGE_DASH); ctx.stroke(); ctx.setLineDash([]);
     ctx.restore();
   }
 }

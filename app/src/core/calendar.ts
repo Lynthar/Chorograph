@@ -259,6 +259,8 @@ export function fmtYearForm(cal: CalendarSpec, y: number): string {
 /* 「年-月」输入（两轨共用）。⚠ 分隔符**不含小数点**——custom 的 "3107.5" 必须继续走 parseFloat
    （小数年是历史现状且黄金语义），当成 3107 年 5 月即是静默改值。 */
 const YM_RE = /^(前|-)?(\d{1,6})[-/年]\s*(\d{1,3})\s*月?$/;   // 月 ≤3 位（同 YMD_RE）：两位时「1-100」落到 parseFloat＝月份静默丢失
+/** 这一格的字是不是整串都读得成年份：架空历法走 parseFloat，「3107-6-18」只读开头那截数，后面的悄悄丢掉 */
+export const yearFormWhole = (cal: CalendarSpec, s: string): boolean => cal.kind === "earth" || YM_RE.test(s) || isFinite(+s);
 /** 表单年份解析：先认「年-月」；否则 custom=parseFloat（旧语义）、earth=整数年收「前N」/「-N」/「N」；空/非法→null */
 export function parseYearForm(cal: CalendarSpec, s: unknown): number | null {
   const str = String(s == null ? "" : s).trim();
@@ -314,8 +316,8 @@ export function yearSpanT(cal: CalendarSpec, y: number): [number, number] {
 export function eraPh(cal: CalendarSpec, tac: boolean): string {
   return tac ? "年-月-日" : (cal.kind === "earth" ? "公元年[-月]" : `${cal.era}[-月]`);
 }
-/** 时段「止」那一格的占位符：时段是 [起, 止)，写明不含 */
-export const untilPh = (cal: CalendarSpec, tac: boolean): string => `止·不含（${eraPh(cal, tac)}）`;
+/** 时段「止」那一格的占位符：时段是 [起, 止)，写明不含。写法的提示在旁边「起」那一格里，这里再写一遍窄格放不下 */
+export const UNTIL_PH = "止·不含";
 /** 时段输入控件类型：一律 text。⚠ custom 战略原为 number（旧语义），战略图加月粒度后
     number 打不进「3107-3」——数据解析仍由 parseYearForm 兜住纯数字与小数年。 */
 export function eraTy(_cal: CalendarSpec, _tac: boolean): "text" | "number" {

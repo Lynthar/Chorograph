@@ -163,6 +163,21 @@ const CASES: Record<string, { w: unknown; fatal?: string[]; warnings?: string[] 
       "units[0].名称|名称不是文本（现为 20），打开时转成文本"
     ]
   },
+  "会直接画成字的不是文本": {
+    w: { meta: {}, nodes: [{ id: "a", type: "event", lon: 1, lat: 1, result: 7, ranges: [{ km: 3, 名称: {} }], tacmap: { name: {} }, 字段: { 人口: 5000, 守将: { 名: "甲" } } }],
+      ops: [{ kind: "defense", pts: [[1, 1], [2, 2]], troop: { a: 1 }, label: 6 }], events: [{ id: "e", 名称: {}, result: 5, arrows: [{ from: "a", to: "a", label: {} }] }] },
+    warnings: [
+      "nodes[0].result|结果不是文本（现为 7），打开时转成文本",
+      "nodes[0].tacmap.name|战术图名不是文本（现为 {}），打开时将被丢弃",
+      "nodes[0].字段.守将|属性「守将」写成了对象，打开时将被丢弃",
+      "nodes[0].ranges[0].名称|名称不是文本（现为 {}），打开时将被丢弃",
+      "events[0].名称|名称不是文本（现为 {}），打开时将被丢弃",
+      "events[0].result|结果不是文本（现为 5），打开时转成文本",
+      "events[0].arrows[0].label|作战线的标注不是文本（现为 {}），打开时将被丢弃",
+      "ops[0].troop|作战线的部队不是文本（现为 {\"a\":1}），打开时将被丢弃",
+      "ops[0].label|作战线的标注不是文本（现为 6），打开时转成文本"
+    ]
+  },
   "认不得的地形初稿": { w: { meta: { terrain: "volcano", genVer: 3 }, nodes: [] }, warnings: ["meta.terrain|未知地形初稿 \"volcano\"（可能出自更新的版本），按示例大陆处理"] },
   "认不得的生成器版本": { w: { meta: { terrain: "auto", genVer: 3 }, nodes: [] }, warnings: ["meta.genVer|未知生成器版本 3（可能出自更新的版本），按第一版生成，地形与原图不同"] },
   "标注的战场记号": {

@@ -106,6 +106,9 @@ describe("静态守卫：单一真源", () => {
   it("屏上那份地形的合成只有 shell/onscreen 一处", () => {
     assert.deepStrictEqual(hitsOutside(/\b(deltaOf|applyDelta|dropWeights)\(/, ["core/elev.ts", "shell/onscreen.ts"]), [], "又自己拼了一份「解 + 粗格增量」——走 Face.show(f, o)：少给一样输入，那一处就与别处不是同一份地形");
   });
+  it("交给图片的地址只经 core/util.embeddedSrc：外链不取", () => {
+    assert.deepStrictEqual(hitsOutside(/<img\b(?![^>]*\bsrc=\{embeddedSrc\()/, []), [], "界面里的 <img> 没过 embeddedSrc——存档与图库里的地址是外来数据，写着外链就会向外发请求");
+  });
   it("单飞行闸只有 shell/singleflight 一份", () => {
     assert.deepStrictEqual(hitsOutside(/\b\w*(busy|Busy|eroding)\s*=\s*true\b/, ["shell/singleflight.ts"]), [], "又手写了一份 busy/dirty 闸——走 singleFlight(run, refire)");
   });

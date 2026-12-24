@@ -3,10 +3,10 @@
    · fatal：旧版导入门槛拒绝的（无 meta/nodes 非数组）+ 会让 normalize/渲染直接崩的（数组成员不是对象）；
    · warning：normalizeWorld 会补齐/改写的、以及悬空引用等数据质量问题——照常打开，仅提示写手。
    注意分级红线：凡旧版能打开的档，这里绝不能报 fatal（"旧档无损打开"是 验收）。 */
-import { ALL_KINDS, CERTAINTY, CLIMATE, DECOR, EDGE_STYLE, ERODE_STAMP, EVENT_TYPES, EXAG_RANGE, LEGACY_KIND, LEGACY_TYPE, MZ_MAX, NODE_STYLE, NOTE_MARKS, UNIT_KINDS, isValidTerrain } from "./constants.ts";
+import { ALL_KINDS, CERTAINTY, CLIMATE, DECOR, EDGE_STYLE, ERODE_STAMP, EVENT_TYPES, EXAG_RANGE, LEGACY_KIND, LEGACY_TYPE, MZ_MAX, NODE_STYLE, NOTE_MARKS, OP_W, UNIT_KINDS, isValidTerrain } from "./constants.ts";
 import { MARCH_STAMP, parseStrength, TRACK_OK, type TrackKey } from "./units.ts";
 import { phaseT, spanOk, timeOver, TIME_MAX } from "./time.ts";
-import { HEX6, hexRGB, overMag, tget } from "./util.ts";
+import { embeddedSrc, HEX6, hexRGB, noText, overMag, tget } from "./util.ts";
 import { ERODE_MODES } from "./erode.ts";
 import { MAX_RUN_DIM, runsDims } from "./territory.ts";
 import { DH_MAX_M, elevUnitM, upliftOn } from "./elev.ts";
@@ -14,7 +14,7 @@ import { DEFAULT_BBOX, type BBox, type Meta, type PaintRuns, type TerrainMode, t
 import { gridGeom } from "./grid.ts";
 import { snapOk, snapRivOk } from "./snap.ts";
 import { lonRefOf } from "./geo.ts";
-import { COORD_ABS, KM_ABS, KM_KEYS, POS_KEYS, WORLD_KM_PER_DEG, WORLD_RADIUS_KM } from "./world.ts";
+import { COORD_ABS, KM_ABS, KM_KEYS, POS_KEYS, RIVER_W_MAX, WORLD_KM_PER_DEG, WORLD_RADIUS_KM } from "./world.ts";
 
 export interface Issue { path: string; msg: string }
 export interface ValidateResult { ok: boolean; fatal: Issue[]; warnings: Issue[] }
@@ -42,7 +42,10 @@ export const spanIssue = (o: { since?: unknown; until?: unknown }, when: WhenTex
 /** 航点上各样存量的叫法（校验提示用） */
 const TRACK_NAME: Record<TrackKey, string> = { strength: "兵力", speed: "速度", morale: "士气", altM: "飞行高度", frontKm: "正面", depthKm: "纵深", range: "火力半径", vision: "视野半径", radar: "雷达半径" };
 const KM_NAME = { ...TRACK_NAME, radiusKm: "范围半径" };
+/** 当文本用的键的叫法（校验提示用）；不在表里的照键名写 */
+const TEXT_NAME: Record<string, string> = { link: "笔记链接", troop: "作战线的部队", label: "作战线的标注", result: "结果", name: "战术图名" };
 const FAR = `经纬度超出 ±${COORD_ABS / 1e4} 万度，打开时钳到边上`, HUGE_KM = `超出 ${KM_ABS / 1e8} 亿 km，打开时按它计`;
+const WIDE = `超出 ${RIVER_W_MAX / 1e7} 万 km，打开时按它计`;
 const HUGE_T = `超出 ±${TIME_MAX / 1e12} 万亿`;
 /** 地形初稿认得的几种（同 core/types.TerrainMode：少写一种编译不过） */
 const TERRAIN_MODES: Record<TerrainMode, true> = { auto: true, plain: true, island: true, sample: true, snapshot: true };
@@ -68,7 +71,7 @@ function objectChecks(F: Report, W: Report, hasFaction: (id: string) => boolean,
   /** 当文本用的键：normalize 把数字转成文本、别的类型删键 */
   const checkText = (path: string, m: Rec, keys: readonly string[]) => {
     for (const k of keys) if (m[k] != null && typeof m[k] !== "string")
-      W(`${path}.${k}`, `${k === "link" ? "笔记链接" : k}不是文本（现为 ${JSON.stringify(m[k])}），打开时${typeof m[k] === "number" ? "转成文本" : "将被丢弃"}`);
+      W(`${path}.${k}`, `${tget(TEXT_NAME, k) ?? k}不是文本（现为 ${JSON.stringify(m[k])}），打开时${typeof m[k] === "number" ? "转成文本" : "将被丢弃"}`);
   };
   /* 量级闸：与 core/world.normalizeWorld 同一批键、同一个判据（overMag），那边钳、这边说 */
   const checkPos = (path: string, m: Rec) => { if (POS_KEYS.some(k => overMag(m[k], COORD_ABS))) W(path, FAR); };
@@ -91,6 +94,9 @@ function objectChecks(F: Report, W: Report, hasFaction: (id: string) => boolean,
       && (op.pts as unknown[]).filter(q => Array.isArray(q) && isFinite(Number(q[0])) && isFinite(Number(q[1]))).length >= 2;
     if (!usable) { W(p, "作战线需要至少 2 个有效 [经,纬] 坐标点，打开时将被剔除"); return; }
     checkPts(`${p}.pts`, op.pts as unknown[]);
+    checkText(p, op, ["troop", "label"]);
+    if (op.w != null && !(Number(op.w) > 0)) W(`${p}.w`, `线的粗细须是正数（现为 ${JSON.stringify(op.w)}），打开时改用缺省粗细`);
+    else if (overMag(op.w, OP_W[1])) W(`${p}.w`, `线的粗细至多 ${OP_W[1]}（现为 ${JSON.stringify(op.w)}），打开时按 ${OP_W[1]} 画`);
     refFaction(`${p}.side`, op.side);
     checkTimed(p, op);
   };
@@ -127,7 +133,9 @@ function objectChecks(F: Report, W: Report, hasFaction: (id: string) => boolean,
     });
   };
   const checkNode = (p: string, n: Rec): void => {
-    checkText(p, n, ["名称", "link"]);
+    checkText(p, n, ["名称", "link", "result"]);
+    if (isObj(n.tacmap)) checkText(`${p}.tacmap`, n.tacmap, ["name"]);
+    if (isObj(n.字段)) for (const [k, v] of Object.entries(n.字段)) if (noText(v)) W(`${p}.字段.${k}`, `属性「${k}」写成了对象，打开时将被丢弃`);
     if (timeOver(n.year)) W(`${p}.year`, `时刻${HUGE_T}，打开时将被丢弃`);
     if (!isNum(n.lon) || !isNum(n.lat)) W(p, `地点${label(n)}经纬度无效，将不可见`);
     else checkPos(p, n);
@@ -144,6 +152,7 @@ function objectChecks(F: Report, W: Report, hasFaction: (id: string) => boolean,
       if (n[k] != null && !Array.isArray(n[k])) W(`${p}.${k}`, `${{ owners: "归属沿革", ops: "作战线", ranges: "防御圈" }[k]}不是数组，打开时将被丢弃`);
     if (Array.isArray(n.ranges)) n.ranges.forEach((rg, j) => {
       if (!isObj(rg)) { W(`${p}.ranges[${j}]`, "防御圈成员不是对象，打开时将被剔除"); return; }
+      checkText(`${p}.ranges[${j}]`, rg, ["名称"]);
       if (!(+(rg.km as number) > 0)) W(`${p}.ranges[${j}].km`, "防御圈需要正数半径 km，该圈不会绘制");
     });
     if (Array.isArray(n.owners)) n.owners.forEach((ow, j) => {
@@ -159,10 +168,12 @@ function objectChecks(F: Report, W: Report, hasFaction: (id: string) => boolean,
     if (Array.isArray(e.pts) && (e.pts as unknown[]).length > 100000) F(`${p}.pts`, "折线点数过多（疑损坏或恶意档）");   // 逐帧遍历的嵌套数组同吃量级闸
     else if (free) checkPts(`${p}.pts`, e.pts as unknown[]);
     if (!free) for (const end of ["from", "to"]) if (!hasNode(String(e[end]))) W(`${p}.${end}`, `连线引用了不存在的地点「${String(e[end])}」`);
+    if (overMag(e.widthM, RIVER_W_MAX)) W(`${p}.widthM`, `水面宽${WIDE}`);
     if (e.ws != null) {   // 逐点河宽：normalize 同判（随 pts 一起剔，对不上就删键、按整条河宽画）
       if (Array.isArray(e.ws) && (e.ws as unknown[]).length > 100000) F(`${p}.ws`, "逐点河宽过长（疑损坏或恶意档）");
       else if (!Array.isArray(e.ws) || !Array.isArray(e.pts) || (e.ws as unknown[]).length !== (e.pts as unknown[]).length || !(e.ws as unknown[]).every(v => isNum(v) && v > 0))
         W(`${p}.ws`, "逐点河宽与折线点数不符或有非正数，打开时忽略、按整条河宽画");
+      else if ((e.ws as unknown[]).some(v => overMag(v, RIVER_W_MAX))) W(`${p}.ws`, `逐点河宽有几处${WIDE}`);
     }
     if (e.mz != null) {   // 逐点曲流强度：normalize 同判（随 pts 一起剔，对不上就删键、不画弯；值钳成 0..MZ_MAX 的整数）
       const z = e.mz as unknown[];
@@ -218,7 +229,7 @@ function objectChecks(F: Report, W: Report, hasFaction: (id: string) => boolean,
     }
     checkTimed(p, u);
   };
-  return { checkTimed, checkPos, refFaction, checkOp, checkFaction, checkNode, checkEdge, checkUnit };
+  return { checkText, checkTimed, checkPos, refFaction, checkOp, checkFaction, checkNode, checkEdge, checkUnit };
 }
 
 /** 界面逐个提交的几类对象 */
@@ -334,10 +345,10 @@ export function validateWorld(w: unknown): ValidateResult {
   if (o.terrainSnap != null && !snapOk(o.terrainSnap))
     W("terrainSnap", "母图快照的数据对不上（按没有处理：地形初稿是「母图快照」的图会变成整幅平原）");
   else if (o.terrainSnap != null && !snapRivOk(o.terrainSnap, gridGeom(meta as Meta)))
-    W("terrainSnap.riv", "母图快照里的河道数据不合理（顶点隔得太远，或格边太小），这些河道不刻进地形");
+    W("terrainSnap.riv", "母图快照里的河道数据不合理（顶点隔得太远、格边太小或谷坡太平），这些河道不刻进地形");
 
   const factionIds = new Set<string>(), nodeIds = new Set<string>();
-  const { checkTimed, checkPos, refFaction, checkOp, checkFaction, checkNode, checkEdge, checkUnit } = objectChecks(F, W, id => factionIds.has(id), id => nodeIds.has(id), bbox, String);
+  const { checkText, checkTimed, checkPos, refFaction, checkOp, checkFaction, checkNode, checkEdge, checkUnit } = objectChecks(F, W, id => factionIds.has(id), id => nodeIds.has(id), bbox, String);
 
   /* —— 派系 —— */
   const terrRefs: [string, string[]][] = [];
@@ -365,7 +376,7 @@ export function validateWorld(w: unknown): ValidateResult {
   /* —— 布景 / 地形涂改 —— */
   const assetIds = new Set((Array.isArray(o.assets) ? o.assets as { id?: unknown }[] : []).map(a => String(a && a.id)));
   (Array.isArray(o.assets) ? (o.assets as Record<string, unknown>[]) : []).forEach((a, i) => {
-    if (typeof a.src === "string" && a.src && !/^(data|blob):/.test(a.src))   // 渲染端同判（render/decor.assetImg）：外链不请求不绘制
+    if (typeof a.src === "string" && a.src && !embeddedSrc(a.src))   // 渲染端与印章列表同判（util.embeddedSrc）：外链不请求不绘制
       W(`assets[${i}].src`, "印章资产不是内嵌数据（data:/blob:），将不显示");
   });
   const decorIds = new Set<string>();
@@ -447,7 +458,10 @@ export function validateWorld(w: unknown): ValidateResult {
 
   /* —— 旧版事件表（打开时迁成事件点）：箭头成员不是对象的，迁移时丢弃 —— */
   (Array.isArray(o.events) ? (o.events as Record<string, unknown>[]) : []).forEach((ev, i) => {
-    if (Array.isArray(ev.arrows)) ev.arrows.forEach((a, j) => { if (!isObj(a)) W(`events[${i}].arrows[${j}]`, "箭头成员不是对象，迁移时将被丢弃"); });
+    checkText(`events[${i}]`, ev, ["名称", "result"]);
+    if (Array.isArray(ev.arrows)) ev.arrows.forEach((a, j) => {
+      if (isObj(a)) checkText(`events[${i}].arrows[${j}]`, a, ["label"]); else W(`events[${i}].arrows[${j}]`, "箭头成员不是对象，迁移时将被丢弃");
+    });
   });
 
   /* —— 部队（战术图） —— */

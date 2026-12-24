@@ -1,18 +1,19 @@
 /* 图库 IO（shell/library）的入口口径：外来数据进图之前那道闸在每条入口上说什么、按什么次序说、拦不拦。
    库用 fake-indexeddb，文件夹句柄、DOM 与弹框用替身；只看用户收到的话与图开没开，不看画面。 */
 import "fake-indexeddb/auto";
-import { beforeEach, describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createLibraryIO, type LibraryIO } from "../src/shell/library.ts";
 import { parseHash } from "../src/shell/deeplink.ts";
 import type { FolderHandle, ShellCtx } from "../src/shell/ctx.ts";
 import type { Host } from "../src/shell/host.ts";
-import { canUndoSig, detectSig, editSubSig, geoImportSig, gridVerSig, libActionsSig, libViewSig, loadStageSig, modeSig, railToolOf, readOnlySig, selSig, settingsSig, setWorldState, toastSig, undoWorld, visFailSig, visMaskSig, worldSig, yearSig } from "../src/app/state.ts";
+import { canUndoSig, detectSig, editSubSig, geoImportSig, gridVerSig, libActionsSig, libViewSig, loadStageSig, modeSig, railToolOf, readOnlySig, selSig, settingsSig, setWorldState, toastDone, toastSig, undoWorld, visFailSig, visMaskSig, worldSig, yearSig } from "../src/app/state.ts";
 import { GEO_NEW, guessMapping, type GeoNewMap } from "../src/core/geojson.ts";
 import { errText } from "../src/core/util.ts";
 import { distKm } from "../src/core/geo.ts";
 import { calOf, fmtYear } from "../src/core/calendar.ts";
 import { normalizeWorld } from "../src/core/world.ts";
+import { tacCarried } from "../src/core/tactical.ts";
 import type { World } from "../src/core/types.ts";
 
 /** 用户这一路上听见的话，按次序：弹框 / 控制台警告 / 轻提示 */
@@ -57,6 +58,11 @@ const odd = (名称: string, n = 1) => ({ meta: { 名称 }, nodes: Array.from({ 
 const ODD = "nodes[0].type：未知地点类型「怪」";
 const BROKEN = { meta: { 名称: "坏" }, nodes: [null] };
 const FATAL = "nodes[0]：成员不是对象";
+/** 一条数据提示、一个对象在图幅外 */
+const far = (名称: string) => ({ meta: { 名称, bbox: { lonMin: 100, lonMax: 110, latMin: 30, latMax: 40 } }, nodes: [{ id: "a", type: "怪", lon: 130, lat: 35 }] });
+const OUT = "提示 1 个对象在图幅外，被图廓外的纸盖住、也点不到";
+/** 让排在后面的回执有机会说出来 */
+const soon = () => new Promise(r => setTimeout(r, 30));
 
 beforeEach(() => {
   said.length = 0; sharedText = ""; served = {};
@@ -134,6 +140,82 @@ describe("外来数据进图前的闸：五条入口各说什么", () => {
     toastSig.peek()!.action!.run();
     assert.deepStrictEqual(said, ["弹框 「乙.json」\n" + ODD]);
   });
+  it("既有数据提示、又有对象在图幅外：两条回执排先后，两个动作钮都点得到；换了图就不再说上一张的", async () => {
+    const { io } = mk(), gone = async () => { await soon(); toastDone(toastSig.peek()!); };
+    await io.boot();
+    await act().importFiles([file("甲.json", far("远甲"))]);
+    assert.deepStrictEqual([said[1], toastSig.peek()!.action!.label], ["提示 「甲.json」有 1 条数据提示", "查看"], "图开好了，头一条还在屏上");
+    await gone();
+    assert.deepStrictEqual([said.at(-1), toastSig.peek()!.action!.label], [OUT, "移到图廓边上"]);
+    toastSig.peek()!.action!.run();
+    assert.strictEqual(worldSig.peek()!.nodes[0].lon, 110);
+    await gone();
+    assert.strictEqual(said.filter(t => t === OUT).length, 1, "说过就完");
+    said.length = 0; toastSig.value = null;
+    await act().importFiles([file("乙.json", far("远乙")), file("丙.json", far("远丙"))]);
+    assert.deepStrictEqual([toastSig.peek()!.action!.label, said.at(-1)], ["查看", "提示 已导入 2 张地图，打开的是「远丙」　⚠ 2 条数据提示"]);
+    await gone();
+    assert.strictEqual(said.at(-1), OUT);
+    said.length = 0; toastSig.value = null;
+    await act().importFiles([file("丁.json", far("远丁"))]);
+    await act().importFiles([file("戊.json", odd("戊"))]);
+    await gone();
+    assert.strictEqual(said.includes(OUT), false);
+  });
+  describe("首次开图要算很久", () => {
+    /** 轻提示逐条，后面标上说的时候加载页还盖没盖着 */
+    const told: string[] = [];
+    let ready = (): void => {}, off = (): void => {};
+    const settled = hostStub.settled;
+    beforeEach(() => {
+      told.length = 0;
+      hostStub.settled = () => new Promise(r => { ready = r; });
+      off = toastSig.subscribe(t => { if (t) told.push("提示 " + t.text + (loadStageSig.peek() ? "（盖着加载页）" : "")); });
+    });
+    afterEach(() => { off(); hostStub.settled = settled; });
+    const landed = (名称: string) => until(() => worldSig.peek()?.meta.名称 === 名称 && !!loadStageSig.peek()?.back, "图载入、在等地形");
+    const gone = async () => { await soon(); toastDone(toastSig.peek()!); };
+    const BOTH = "提示 已导入 2 张地图，打开的是「慢乙」　⚠ 2 条数据提示";
+    it("一次两张、单张、从图库点开：回执都等加载页撤掉才说，图幅外那条排在后面", async () => {
+      const { ctx, io } = mk();
+      await io.boot();
+      const two = act().importFiles([file("甲.json", far("慢甲")), file("乙.json", far("慢乙"))]);
+      await landed("慢乙"); await soon();
+      assert.deepStrictEqual(told, []);
+      ready(); await two;
+      assert.deepStrictEqual(told, [BOTH]);
+      await gone();
+      assert.deepStrictEqual(told, [BOTH, OUT]);
+      await gone(); told.length = 0;
+      const one = act().importFiles([file("丙.json", far("慢丙"))]);
+      await landed("慢丙"); await soon();
+      assert.deepStrictEqual(told, []);
+      ready(); await one; await gone();
+      assert.deepStrictEqual(told, ["提示 「丙.json」有 1 条数据提示", OUT]);
+      await gone(); told.length = 0;
+      act().open((await ctx.lib!.list()).find(e => e.name === "慢甲")!.id);
+      await landed("慢甲"); await soon();
+      assert.deepStrictEqual(told, []);
+      ready(); await until(() => told.length > 0, "回执");
+      assert.deepStrictEqual(told, [OUT]);
+    });
+    it("等的时候点了返回图库：汇总照说，图幅外那条等回到图上再说；没回去就换了图的不再说", async () => {
+      const { ctx, io } = mk();
+      await io.boot();
+      const leave = async (名称: string): Promise<void> => { const p = act().importFiles([file("甲.json", far("慢甲")), file("乙.json", far(名称))]); await landed(名称); loadStageSig.peek()!.back!(); await p; };
+      await leave("慢乙"); await gone(); await soon();
+      assert.deepStrictEqual([told, ctx.libOpen], [[BOTH], true]);
+      act().toggle(); await landed("慢乙"); await soon();
+      assert.deepStrictEqual(told, [BOTH], "又盖上了加载页");
+      ready(); await until(() => told.length > 1, "回执");
+      assert.deepStrictEqual(told, [BOTH, OUT]);
+      await gone();
+      await leave("慢丁"); await gone(); told.length = 0;
+      const p = act().importFiles([file("净.json", { meta: { 名称: "净" }, nodes: [] })]);
+      await landed("净"); ready(); await p; await soon();
+      assert.deepStrictEqual(told, []);
+    });
+  });
   it("一次导入多张：都入库，只开最后一张，回执报张数", async () => {
     const { ctx, io } = mk();
     await io.boot();
@@ -155,6 +237,17 @@ describe("外来数据进图前的闸：五条入口各说什么", () => {
     ctx.lib!.getWorldAt = async () => { throw new Error("读坏了"); };
     await act().importFiles([file("好.json", { meta: { 名称: "好" }, nodes: [] })]);
     assert.deepStrictEqual(said, ["弹框 「好.json」已经存进图库，但打开失败：读坏了\n可以在图库页再打开它。"]);
+  });
+  it("存入我的图库：回执在副本开好之后说，数据提示并在这一条里", async () => {
+    const { ctx, io } = mk();
+    await io.boot();
+    g.location = new URL("https://x.example/a.html"); g.history = { replaceState() {} };
+    try {
+      setWorldState(normalizeWorld(odd("分享"))); ctx.meta = worldSig.peek()!.meta; readOnlySig.value = true;
+      await act().adoptShared();
+    } finally { delete g.location; delete g.history; }
+    assert.deepStrictEqual(said, ["控制台 导入「分享」有 1 条提示：\n" + ODD, "提示 已存入图库「分享」　现在可以编辑了　⚠ 1 条数据提示"]);
+    assert.deepStrictEqual([toastSig.peek()!.action!.label, readOnlySig.peek(), !!ctx.mapId], ["查看", false, true]);
   });
   it("替换当前图：有提示只进控制台、不另出轻提示；致命就弹框、一字不改；没开着图先说这一句", async () => {
     mk();
@@ -247,6 +340,20 @@ it("文件夹图库失效：图库页带着读不到的原因，不当成空文�
   assert.strictEqual(libViewSig.peek().error, null);
 });
 
+describe("新建", () => {
+  it("建图时图幅被收过：图开好之后的回执带上那句说明；没收过就不另出回执", async () => {
+    const { io } = mk();
+    await io.boot();
+    act().createWorld(normalizeWorld({ meta: { 名称: "新甲" }, nodes: [] }), "经度只收 -180 ~ 180；经度改成 100 ~ 180");
+    await until(() => said.length > 0, "回执");
+    assert.deepStrictEqual([worldSig.peek()!.meta.名称, said], ["新甲", ["提示 已创建「新甲」　⚠ 经度只收 -180 ~ 180；经度改成 100 ~ 180"]]);
+    said.length = 0;
+    act().createWorld(normalizeWorld({ meta: { 名称: "新乙" }, nodes: [] }), "");
+    await until(() => worldSig.peek()!.meta.名称 === "新乙" && !loadStageSig.peek(), "开图");
+    assert.deepStrictEqual(said, []);
+  });
+});
+
 describe("换图", () => {
   it("上一张图的保存时刻与保存失败不带到新图上", async () => {
     const { ctx, io } = mk();
@@ -311,6 +418,12 @@ describe("没算完的图与重复建图", () => {
 });
 
 describe("生成战术图之后", () => {
+  it("带过来几样就说几样，数得出来的给数，没有的不提", () => {
+    const w = (o: object): World => ({ meta: {}, nodes: [], edges: [], factions: [], decor: [], units: [], ...o }) as unknown as World;
+    assert.strictEqual(tacCarried(w({})), "当年的地形");
+    assert.strictEqual(tacCarried(w({ nodes: [{ type: "city" }, { type: "label" }, { type: "fort" }], edges: [{}], factions: [{}, {}], decor: [{}, {}, {}] })),
+      "当年的地形、2 个地点、1 条标注、1 条连线、2 个派系、3 处布景");
+  });
   it("回执说清带了什么、下一步去哪", async () => {
     const { ctx, io } = mk();
     (ctx as unknown as { grid: unknown }).grid = null;
@@ -320,7 +433,7 @@ describe("生成战术图之后", () => {
     said.length = 0;
     assert.strictEqual(await io.genTactical(worldSig.peek()!.nodes[0], 60, "none"), true);
     assert.strictEqual(worldSig.peek()!.meta.mapKind, "tactical");
-    assert.match(toastSig.peek()!.text, /某役.*地形、地点、连线、派系与布景.*部队/);
+    assert.match(toastSig.peek()!.text, /^已生成「.*某役.*」，带过来：当年的地形。部队要自己摆$/, "战场里一个地点、一条连线都没有");
     toastSig.peek()!.action!.run();
     assert.strictEqual(railToolOf(modeSig.peek(), editSubSig.peek()), "units");
   });

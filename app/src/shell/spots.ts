@@ -3,7 +3,7 @@
    并发形制同视域：单飞行闸 + seq 令牌，换图与撤销重做（换 meta 对象）作废在飞的单。 */
 import { effect } from "@preact/signals-core";
 import { layerOn } from "../render/overlay.ts";
-import { worldSig, layersSig, ruleFieldSig, spotTableSig } from "../app/state.ts";
+import { worldSig, layersSig, ruleFieldSig, spotPendSig, spotTableSig } from "../app/state.ts";
 import { singleFlight } from "./singleflight.ts";
 import { viewFieldOf } from "./viewshed.ts";
 import type { RuleField } from "../core/elev.ts";
@@ -14,23 +14,26 @@ import type { ShellCtx } from "./ctx.ts";
 export function wireSpots(ctx: ShellCtx): () => void {
   let seq = 0, lineage: Meta | undefined;
   const flight = singleFlight((meta: Meta, f: RuleField, grid: Grid, wsurf: Float32Array) => {
-    const my = ++seq;
+    const my = ++seq, end = (): void => { if (ruleFieldSig.peek() === f) spotPendSig.value = false; };   // 场又换了的，闸落地后补发的那单接着算
     ctx.routeClient.setViewField(viewFieldOf(meta, f, grid, wsurf));
     return ctx.routeClient.peaks().then(t => {
       if (seq !== my) return;
-      if (t) spotTableSig.value = { f, t };
+      if (t) { spotTableSig.value = { f, t }; end(); }
       else flight.fire(meta, f, grid, wsurf);   // 车道在飞时崩了：闸落地后补发一次，下一单走同步回退
-    }, e => console.warn("标高点峰表计算失败（保持上一份）：", e));
+    }, e => { console.warn("标高点峰表计算失败（保持上一份）：", e); if (seq === my) end(); });
   }, () => fire());
+  /** 落定的那份场还欠着峰表就发单，spotPendSig 亮到那份场算完或算不出为止 */
   function fire(): void {
     const w = worldSig.peek(), f = ruleFieldSig.peek(), meta = w ? w.meta || {} : null;
-    if (!meta || !f || !ctx.grid || !ctx.wsurf || !layerOn(layersSig.peek(), meta, "spots")) return;
-    if (spotTableSig.peek()?.f !== f) flight.fire(meta, f, ctx.grid, ctx.wsurf);
+    if (!meta || !f || !ctx.grid || !ctx.wsurf || !layerOn(layersSig.peek(), meta, "spots") || spotTableSig.peek()?.f === f) { spotPendSig.value = false; return; }
+    spotPendSig.value = true;
+    flight.fire(meta, f, ctx.grid, ctx.wsurf);
   }
   const dispose = effect(() => {
-    const w = worldSig.value, f = ruleFieldSig.value, L = layersSig.value;
+    const w = worldSig.value;
+    void ruleFieldSig.value; void layersSig.value;
     if (w && w.meta !== lineage) { lineage = w.meta; seq++; flight.clearDirty(); }
-    if (w && f && layerOn(L, w.meta || {}, "spots")) fire();
+    fire();
   });
   return () => { seq++; dispose(); };
 }

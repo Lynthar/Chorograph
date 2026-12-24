@@ -46,7 +46,7 @@ function solve<R>(msg: RouteRequest & { t: "meso" | "uplift" }): R {
 }
 
 type Lane = "e" | "u" | "t" | "m";
-interface Rig { ctx: ShellCtx; host: Host; jobs: { lane: Lane; go(ok: boolean): void }[]; shown: { field?: ElevField; rule?: ElevField; layer: TileLayer | null; ups: number } }
+interface Rig { ctx: ShellCtx; host: Host; jobs: { lane: Lane; go(ok: boolean): void }[]; shown: { field?: ElevField; rule?: ElevField; ws?: Float32Array; layer: TileLayer | null; ups: number } }
 /** 外壳夹具：各车道的单挂在 jobs 里等放行（auto＝当场放行）；shown＝渲染器手里那份 */
 function rig(auto: boolean, tileLanes: number): Rig {
   const jobs: Rig["jobs"] = [], shown: Rig["shown"] = { layer: null, ups: 0 };
@@ -66,7 +66,7 @@ function rig(auto: boolean, tileLanes: number): Rig {
       uplift: (meta: Meta, geom: FieldGeom, cells: UpliftCells) => ask("m", () => solve<UpliftReply>({ t: "uplift", id: 1, meta, geom, cells, sg: null })),
       cancelMeso: () => kill("m"), mesoHolds: () => true
     },
-    R: { uploadGrid: (_g: Grid, _w: Float32Array, f: ElevField, r: ElevField) => { shown.field = f; shown.rule = r; shown.ups++; }, uploadTiles: (L: TileLayer | null) => { shown.layer = L; } },
+    R: { uploadGrid: (_g: Grid, w: Float32Array, f: ElevField, r: ElevField) => { shown.field = f; shown.rule = r; shown.ws = w; shown.ups++; }, uploadTiles: (L: TileLayer | null) => { shown.layer = L; } },
     builtFor: null, repaint: null, onReframe: null, lib: null, mapId: null, source: "browser", folderDir: null, fcache: {}, bootNote: "", savedAt: null, saveErr: null, libOpen: false
   } as unknown as ShellCtx;
   const h = createHost(ctx), sync = (): void => { ctx.meta = worldSig.peek()!.meta; };   // 生产里编排先把 ctx.meta 换成现在的再重建
@@ -140,6 +140,7 @@ describe("屏上那份地形与从头打开是同一份（随机走查）", () =
     if (erodePhaseSig.peek() !== "idle" || erodeProgSig.peek()) bad.push(`胶囊停在 ${erodePhaseSig.peek()} ${JSON.stringify(erodeProgSig.peek())}`);
     if (ruleFieldSig.peek() !== c.ruleField) bad.push("规则场没落定");
     if (R.shown.field !== c.elevField || R.shown.rule !== c.ruleField || R.shown.layer !== c.tileLayer) bad.push("渲染器手里不是屏上那份");
+    if (c.shown?.rule !== R.shown.rule || c.shown?.wsurf !== R.shown.ws) bad.push("图上数字读的不是渲染器手里那份");
     const F = rig(true, tileLanes);
     open(F, normalizeWorld(structuredClone(worldSig.peek()!)), "z" + seed, yearSig.peek());
     await settle(F);

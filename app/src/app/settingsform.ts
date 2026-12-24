@@ -4,8 +4,7 @@ import { blankWorld, clampWorldBBox, genRiverKey, genTerrKey, WORLD_KM_PER_DEG, 
 import { blankTacticalWorld, TAC_DIA_KM, type BlankTacSpec } from "../core/tactical.ts";
 import { TPL_NAME, tplOf } from "../core/battlefield.ts";
 import type { Gen2Style } from "../core/gen2.ts";
-import { calOf, parseYearForm } from "../core/calendar.ts";
-import { whenOver } from "../core/time.ts";
+import { calOf, fmtYearForm, yearFormWhole } from "../core/calendar.ts";
 import { CLIMATE, MARK_PX, MARK_SHAPES } from "../core/constants.ts";
 import { erodeMode } from "../core/erode.ts";
 import { kmPerDeg, kmPerDegXY, lonRefOf } from "../core/geo.ts";
@@ -16,7 +15,7 @@ import { scaleProfile } from "../core/scale.ts";
 import { tget } from "../core/util.ts";
 import { exagSetOf } from "../render/material.ts";
 import { calendarOf, pickCalendarCfg, type CalTemplate } from "../data/calstore.ts";
-import { mutateWorld, selSig, showToast } from "./state.ts";
+import { mutateWorld, readWhen, selSig, showToast } from "./state.ts";
 import { regenRivers, setErodeMode, setLonRef } from "./editops.ts";
 import { DEFAULT_BBOX, type BBox, type CalendarCfg, type Climate, type GenStyle, type MarkShape, type Meta, type TerrainMode, type TplKind, type World, type WorldModel } from "../core/types.ts";
 
@@ -73,7 +72,8 @@ export function createForm(from: Meta | null, tac: boolean, seed0: number, vault
     lonMin: String(bb.lonMin), lonMax: String(bb.lonMax), latMin: String(bb.latMin), latMax: String(bb.latMax),
     clon: String(war ? +((war.lonMin + war.lonMax) / 2).toFixed(3) : 114), clat: String(war ? +((war.latMin + war.latMax) / 2).toFixed(3) : 38),
     dia: String(war ? Math.max(TAC_DIA_KM[0], Math.min(TAC_DIA_KM[1], Math.round((war.latMax - war.latMin) * kmPerDeg(m)))) : 20),
-    byear: "", tpl: tplOf(m) || "valley", tplSeed: String(tplOf(m) && +(m.tplSeed as number) > 0 ? +(m.tplSeed as number) : seed0) };
+    byear: m.mapKind === "tactical" && m.battleYear ? fmtYearForm(calOf(m.calendar), m.battleYear) : "",   // 0＝没填
+    tpl: tplOf(m) || "valley", tplSeed: String(tplOf(m) && +(m.tplSeed as number) > 0 ? +(m.tplSeed as number) : seed0) };
 }
 
 /** 框里的数；空的、不是数的按 dflt */
@@ -147,11 +147,16 @@ export function writeForm(w: World, v: Form, was: Form): { note: string; redrawn
 /** 图上有几条河 */
 export const riverCount = (w: World): number => w.edges.filter(e => e.type === "river").length;
 
-/** 「应用到当前世界」：一步撤销；地形没变的不重建 */
+/** 「应用到当前世界」：一步撤销；地形没变的不重建。一个字没改＝不留撤销步、不触发保存 */
 export function applyForm(v: Form, was: Form): void {
   let done = null as { note: string; redrawn: boolean } | null;   // 写在 mutateWorld 的回调里：as 免得被收窄成 null
-  mutateWorld(w => { done = writeForm(w, v, was); }, { grid: "ifChanged" });
+  const wrote = mutateWorld(w => {
+    const meta = JSON.stringify(w.meta);
+    done = writeForm(w, v, was);
+    return JSON.stringify(w.meta) !== meta;   // 每一项都落在 meta 上；底稿、河与侵蚀底图只随其中某一项动
+  }, { grid: "ifChanged" });
   if (!done) return;   // 只读：闸里已经说过
+  if (!wrote) { showToast("没有要应用的改动"); return; }
   if (done.redrawn && selSig.peek()?.kind === "edge") selSig.value = null;   // 连线按下标选中，换河之后下标指向别的线
   showToast("已应用到当前世界" + done.note, { undo: true });
 }
@@ -178,7 +183,7 @@ export function snapBox(v: Form, shown: Form): { box: BBox; note: string } {
   const at = (k: "lonMin" | "lonMax" | "latMin" | "latMax"): number => num(v[k], num(shown[k], 0));
   const raw = { lonMin: at("lonMin"), lonMax: at("lonMax"), latMin: at("latMin"), latMax: at("latMax") }, box = clampWorldBBox(sphere ? "sphere" : "flat", raw);
   if ((["lonMin", "lonMax", "latMin", "latMax"] as const).some(k => v[k] != null && !isFinite(parseFloat(v[k]!)))) why.push("经纬范围只收数字，空着的回到打开面板时的值");
-  if (sphere && (raw.lonMin < -180 || raw.lonMax > 180)) why.push("经度只收 -180 ~ 180，跨 180° 经线的图幅不支持（东经 190° 写成 -170，整颗星球填 -180 ~ 180）");
+  if (sphere && (raw.lonMin < -180 || raw.lonMax > 180)) why.push("经度只收 -180 ~ 180，跨 180° 经线的图幅不支持（东经 190° 写成 -170）");
   else if (raw.lonMax <= raw.lonMin) why.push("经度的「止」要大于「起」" + (sphere ? "，跨 180° 经线的图幅不支持" : ""));
   if (raw.latMax <= raw.latMin) why.push("纬度的「止」要大于「起」");
   if (sphere && (raw.latMin < -90 || raw.latMax > 90)) why.push("纬度只收 -90 ~ 90");
@@ -212,11 +217,20 @@ function strategicSpec(v: Form, c: CreateCtx): BlankWorldSpec {
     climate: tget(CLIMATE, v.climate) ? v.climate as Climate : undefined, calendar: calendarPicked(v, c) };
 }
 
+/** 「战役年份」那一格能写的样子：存得下的只到月。当占位用，那一格只有九十来像素宽，别再加字 */
+export const yearEg = (earth: boolean): string => earth ? "1815 / 前204-8" : "3107 / 3107-3";
+/** 「战役年份」读不出来的原因（没填、读得出＝空串）：有它就不建图 */
+export function yearIssue(v: Form, c: CreateCtx): string {
+  if (!c.tac) return "";
+  const cal = calOf(calendarPicked(v, c)), s = (v.byear ?? "").trim(), bad = readWhen(cal, false, s).bad || (yearFormWhole(cal, s) ? "" : `日期无法识别：${s}`);
+  return bad && `${bad}　这一格写年或年-月，如 ${yearEg(cal.kind === "earth")}`;
+}
+
 /** 战场恒平面：每度里程不在面板上，照带来的那张图，没有就用 blankTacticalWorld 自己的缺省 */
 function tacticalSpec(v: Form, c: CreateCtx): BlankTacSpec {
-  const calendar = calendarPicked(v, c), cal = calOf(calendar), year = parseYearForm(cal, v.byear) ?? 0, tpl = v.terrain === "tpl" && tget(TPL_NAME, v.tpl) ? v.tpl as TplKind : undefined;
+  const calendar = calendarPicked(v, c), cal = calOf(calendar), tpl = v.terrain === "tpl" && tget(TPL_NAME, v.tpl) ? v.tpl as TplKind : undefined;
   return { 名称: (v.名称 ?? "").trim() || "未命名世界", kmPerDeg: c.from?.kmPerDeg != null ? Math.max(1, +c.from.kmPerDeg || 111) : null,
-    lon: at(v, c, "clon"), lat: at(v, c, "clat"), diaKm: at(v, c, "dia"), battleYear: whenOver(cal, false, year) ? 0 : year, calendar,
+    lon: at(v, c, "clon"), lat: at(v, c, "clat"), diaKm: at(v, c, "dia"), battleYear: readWhen(cal, false, (v.byear ?? "").trim()).t ?? 0, calendar,
     /* 战场模板不是一种 TerrainMode：换成模板键交给 blankTacticalWorld（它把地形初稿记成 snapshot） */
     terrain: v.terrain === "tpl" ? "plain" : (v.terrain || "auto") as TerrainMode, tpl, tplSeed: tpl ? seedAt(v, c, "tplSeed") : undefined,
     genSeed: seedAt(v, c, "genSeed"), genStyle: v1Style(v.genStyle), relief: num(v.relief, 0), contourM: positive(v.contourM), vault: (v.vault ?? "").trim() || undefined,

@@ -72,6 +72,10 @@ function statsWindow(f: ElevField, v: BBox, wrap: boolean): FieldRect | undefine
   return c1 <= c0 || r1 <= r0 || (c0 === 0 && r0 === 0 && c1 === f.cols && r1 === f.rows) ? undefined : { c0, r0, c1, r1 };
 }
 
+/** 最近一次交给渲染器的那份：屏上的等高线与水面出自它。演算中它可以是过渡合成，也可以还是上一份（算完才换的那种） */
+export interface ShownTerrain { grid: Grid; wsurf: Float32Array; rule: RuleField;
+  /** 与 rule 只差落笔叠上去的涂改的那一族场（含它自己）：按其中一份算的峰表照画，别的一律是另一份地形的 */
+  kin: WeakSet<RuleField> }
 export interface TerrainRenderer {
   canvas: HTMLCanvasElement;
   kind: "webgl2" | "cpu";

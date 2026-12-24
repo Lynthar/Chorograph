@@ -20,9 +20,9 @@ import { claimOutside, createLabelField } from "./labels.ts";
 import { drawSpotHeights } from "./spots.ts";
 import { drawContourLabels } from "./contourlab.ts";
 import type { Grid } from "../core/grid.ts";
-import type { RuleField } from "../core/elev.ts";
 import type { SpotTable } from "../core/spots.ts";
 import type { TerrainRivers } from "./rivers.ts";
+import type { ShownTerrain } from "./renderer.ts";
 import type { Leg } from "../core/units.ts";
 import type { VisMasks } from "../core/viewshed.ts";
 import type { SightRes } from "../worker/routeProto.ts";
@@ -50,7 +50,6 @@ export interface OverlayOpts {
   selId?: string | null;              // 选中地点 id（金圈高亮；战役任意年显示作战线）
   opSel?: { evId: string | null; i: number } | null;   // 选中的作战线（泥金光晕；evId＝null 是独立的线）
   grid?: Grid;                        // 布景印章尺度源（应恒传；缺则印章尺度回退 1°）
-  wsurf?: Float32Array;               // 屏上粗格场所出的水面（与 grid 成对；标高点的水面与等高线注记的陆地门读它）
   multiIds?: string[] | null;         // 框选的地点 id（金圈高亮全部）
   unitSelId?: string | null;          // 选中部队 id（泥金光晕框；战术图）
   multiUnitIds?: string[] | null;     // 框选的部队 id（同款光晕；战术图）
@@ -59,8 +58,8 @@ export interface OverlayOpts {
   unitLegs?: Map<string, Leg[]>;      // 部队可达性预算（外壳缓存；选中部队的全程路线据此标超速）
   visMasks?: VisMasks;                // 视线掩膜（外壳编排；有掩膜的圈只填视线可达的格）
   detect?: Map<string, SightRes[]>;   // 飞行部队被他派看见（外壳编排；看见的画探测圈）
-  ruleField?: RuleField | null;       // 落定的规则场（等高线注记读；数字与光标读数同源，演算中沿用上一份）
-  spotTable?: SpotTable | null;       // 标高点峰表（外壳编排；null＝未算出，只标水面）
+  shown?: ShownTerrain | null;        // 屏上画着的那份地形（外壳上传时记）：等高线注记与水面标高读它，数字才与线、与水面是同一份
+  spotTable?: SpotTable | null;       // 标高点峰表（外壳编排；null＝未算出或演算中，只标水面）
   contourStep?: number;               // 等距（抽象单位，renderer.contourStepOf 取的那一档，与地形渲染器同一档；注记按它标）
   smooth?: number;                    // 涂域边界平滑档（Chaikin 轮数 0–3；缺省 2，笔刷框调）
   edgeSelIdx?: number | null;         // 选中连线下标（红晕高亮，对齐旧 isSelEdge）
@@ -82,10 +81,12 @@ function nodeFocus(opts: OverlayOpts, byId: Map<string, WorldNode>): ReadonlySet
   return s.size ? s : undefined;
 }
 
+/** 返回画完才知道的事：peaks＝屏上标出了山顶 */
 export function drawOverlay(
   ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta | undefined,
   world: World, yearNow: number, dpr: number, opts: OverlayOpts = {}
-): void {
+): { peaks: boolean } {
+  let peaks = false;
   const L = opts.layers || {};
   const on = (id: string) => layerOn(L, meta, id);   // 开关 × tacOnly 门（判据见 layerOn）
   ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
@@ -124,9 +125,9 @@ export function drawOverlay(
           handleUnit: opts.editing ? (opts.unitSelId || null) : null });   // 朝向箭头尖的拖动手柄（同圈手柄之规：编辑态选中对象才出）
       if (opts.fire && opts.fire.size && on("arrows")) drawShots(ctx, c2, world, opts.fire);
       if (opts.strike && opts.strike.size && on("nodes") && on("notes")) drawRaids(ctx, c2, opts.strike);
-      if (on("spots") && opts.grid && opts.wsurf) drawSpotHeights(ctx, c2, meta, opts.spotTable || null, opts.grid, opts.wsurf, field, opts.contourStep || 0, on("terrain") && on("contour"));   // 标高点占位：让地名与部队
-      if (on("terrain") && on("contour") && opts.ruleField && opts.grid && opts.wsurf)   // 等高线注记**最后**占位：让地名、部队与标高点（线由地形渲染器画，故并 terrain 门）
-        drawContourLabels(ctx, c2, meta, opts.ruleField, opts.grid, opts.wsurf, field, opts.contourStep || 0);
+      if (on("spots") && opts.shown && drawSpotHeights(ctx, c2, meta, opts.spotTable || null, opts.shown.grid, opts.shown.wsurf, field, opts.contourStep || 0, on("terrain") && on("contour"))) peaks = true;   // 标高点占位：让地名与部队
+      if (on("terrain") && on("contour") && opts.shown)   // 等高线注记**最后**占位：让地名、部队与标高点（线由地形渲染器画，故并 terrain 门）
+        drawContourLabels(ctx, c2, meta, opts.shown.rule, opts.shown.grid, opts.shown.wsurf, field, opts.contourStep || 0);
     }
     /* 图页：网线先画、图廓外那段随后被纸盖住；纸与图廓线之后才是刻度字与屏幕 chrome（字在图里，不在纸上） */
     const rects = frameRectsPx(cam, meta);
@@ -144,6 +145,7 @@ export function drawOverlay(
     ctx.restore();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
   }
+  return { peaks };
 }
 
 /** 网格的刻度：竖线的屏幕 x 与横线的屏幕 y，各带刻度字 */

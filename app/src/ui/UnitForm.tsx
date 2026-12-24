@@ -103,7 +103,7 @@ export function UnitForm({ u, children }: { u: Unit; children?: ComponentChildre
             </select>
             <input class="fld" id="uf_color" type="color" aria-label="记号颜色" defaultValue={col || facCol} style={{ flex: "0 0 3em", padding: "1px" }}
               title="这支部队自己的颜色：记号、箭头与标签都用它；不设＝所属派系色" />
-            <button type="button" class="bt ghost" disabled={!col} title="回到所属派系的颜色" onClick={() => commit({ color: "" })}>用派系色</button>
+            <button type="button" class="bt ghost" style={{ flex: "none", padding: "0 6px" }} disabled={!col} title="回到所属派系的颜色" onClick={() => commit({ color: "" })}>用派系色</button>
           </div></div>
       </Fold>
       <Fold name="出场时">
@@ -121,7 +121,7 @@ export function UnitForm({ u, children }: { u: Unit; children?: ComponentChildre
           <div class="fx2">
             <input class="fld" id="uf_str" aria-label="兵力" type="number" min={0} step="any" defaultValue={inUnit(u.strength)} placeholder="如 45"
               title="只收数值：图上标签与列表按人数自动折算显示（≥1 万记作「45万」）。这是出场时的，动向里逐航点可改" />
-            <input class="fld" id="uf_full" aria-label="满编" type="number" min={0} step="any" defaultValue={inUnit(u.full)} placeholder="满编 自动"
+            <input class="fld" id="uf_full" aria-label="满编" type="number" min={0} step="any" defaultValue={inUnit(u.full)} placeholder="自动"
               title="满编：图上的记号按「当前兵力 ÷ 满编」自下往上填色，打掉多少留白多少；留空＝取左边的兵力" />
             <select class="fld" id="uf_strunit" aria-label="兵力 · 输入单位" title="输入单位：仅为免数零，存档一律折成人数。换单位＝左边的数按新单位算"
               onChange={e => setMul(+(e.currentTarget as HTMLSelectElement).value)}>
@@ -144,15 +144,15 @@ export function UnitForm({ u, children }: { u: Unit; children?: ComponentChildre
             : <div class="frow"><label>火力投射半径 km（留空＝不画）· {air ? "飞行部队恒直射" : <>直射 / 曲射{direct ? "" : " · 射角°"}</>}</label>{nowRow("range")}
                 <div class="fx2">
                   <input class="fld" id="uf_range" aria-label="火力投射半径 km" type="number" min={0} step={0.1} defaultValue={numText(unitFireKm(u))}
-                    placeholder="弓弩/火炮投射 · 按视线或弹道裁"
+                    placeholder="不画"
                     title="弓弩/火炮等投射半径：图上只填打得到的格，圈线是名义半径；「军」工具下选中部队可直接拖动圈右侧手柄调节（与视野同机制）" />
                   {!air && <select class="fld" id="uf_fire" aria-label="直射 / 曲射"
                     title="直射＝按视线裁（眼位＝所在处高程＋观察高度）；曲射＝按固定射角的弹道裁，弹道最高点＝射程×tan(射角)/4，挡在弹道之上的山打不过去">
-                    <option value="arc" selected={!direct}>曲射（弹道）</option>
-                    <option value="direct" selected={direct}>直射（视线）</option>
+                    <option value="arc" selected={!direct}>曲射</option>
+                    <option value="direct" selected={direct}>直射</option>
                   </select>}
                   {!air && !direct && <input class="fld" id="uf_arc" aria-label="射角°" type="number" min={5} max={85} step={1}
-                    defaultValue={(u.arcDeg as number) < 90 ? numText(u.arcDeg) : ""} placeholder={`射角 自动 ${ARC_DEG}°`}
+                    defaultValue={(u.arcDeg as number) < 90 ? numText(u.arcDeg) : ""} placeholder={`自动 ${ARC_DEG}°`}
                     title={`曲射射角（度）：${ARC_DEG}° 是最大射程射角；迫击炮 45～85、榴弹炮高角 45、投石机约 45。留空＝${ARC_DEG}°`} />}
                 </div></div>}
           {air && <div class="frow"><label for="uf_alt">飞行高度 m（海拔；留空＝三种圈都不判视线）</label>{nowRow("altM")}
@@ -161,28 +161,28 @@ export function UnitForm({ u, children }: { u: Unit; children?: ComponentChildre
           <div class="frow"><label>视野/侦察半径 km（留空＝不画）{air ? " · 眼位＝飞行高度" : " · 观察高度 m"}</label>{nowRow("vision")}
             <div class="fx2">
               <input class="fld" id="uf_vision" aria-label="视野/侦察半径 km" type="number" min={0} step={0.1} defaultValue={numText(u.vision)}
-                placeholder="斥候瞭望/侦骑警戒 · 按视线裁"
+                placeholder="不画"
                 title="斥候瞭望/侦骑警戒半径：圈内只填视线可达的格（地形遮挡与地平线都计入），圈线是名义半径；「军」工具下选中部队可直接拖动圈左侧手柄调节" />
               {!air && <input class="fld" id="uf_eye" aria-label="观察高度 m" type="number" min={0} step="any" defaultValue={numText(u.eyeM, true)}
-                placeholder={`观察高度 自动 ${unitEyeM({ ...u, eyeM: undefined })} m`}
+                placeholder={`自动 ${unitEyeM({ ...u, eyeM: undefined })}`}
                 title="眼位离地面的高度（米）：瞭望塔/桅顶/高地上的哨位填高些；留空＝兵种缺省（陆行 2 m、舰船 15 m）。视野圈与直射火力圈共用" />}
             </div></div>
           {modern && <div class="frow"><label>雷达 探测半径 km（留空＝无）{air ? "" : " · 天线高度 m"} · 目标高度 m</label>{nowRow("radar")}
             <div class="fx2">
-              <input class="fld" id="uf_radar" aria-label="雷达 探测半径 km" type="number" min={0} step={1} defaultValue={numText(u.radar)} placeholder="探测半径 如 40"
+              <input class="fld" id="uf_radar" aria-label="雷达 探测半径 km" type="number" min={0} step={1} defaultValue={numText(u.radar)} placeholder="如 40"
                 title="雷达探测半径：图上只填雷达视线可达的格（折射按 4/3 地球半径），圈线点划。飞行部队的天线在飞行高度上" />
               {!air && <input class="fld" id="uf_radarm" aria-label="天线高度 m" type="number" min={0} step="any" defaultValue={numText(u.radarM, true)}
-                placeholder={`天线 自动 ${RADAR_M} m`} title={`天线离地面的高度（米）；留空＝${RADAR_M} m`} />}
+                placeholder={`自动 ${RADAR_M}`} title={`天线离地面的高度（米）；留空＝${RADAR_M} m`} />}
               <input class="fld" id="uf_radartgt" aria-label="目标高度 m" type="number" min={0} step="any" defaultValue={numText(u.radarTgtM, true)}
-                placeholder={`目标 自动 ${RADAR_TGT_M} m`}
+                placeholder={`自动 ${RADAR_TGT_M}`}
                 title={`假定目标离地面的高度（米）：低空 ${RADAR_TGT_M}、中空数千；目标越高，地平线越远。留空＝${RADAR_TGT_M} m`} />
             </div></div>}
           <div class="frow"><label>{fw}正面 · 纵深 km（留空＝只有记号；纵深留空＝正面÷{DEPTH_RATIO}）</label>{nowRow("frontKm", "depthKm")}
             <div class="fx2">
-              <input class="fld" id="uf_front" aria-label={`${fw}正面 km`} type="number" min={0} step={0.1} defaultValue={numText(u.frontKm)} placeholder="正面 如 2"
+              <input class="fld" id="uf_front" aria-label={`${fw}正面 km`} type="number" min={0} step={0.1} defaultValue={numText(u.frontKm)} placeholder="如 2"
                 title={`${fw}正面宽 km：放大到正面够宽时另画按比例的${modern ? "防区轮廓" : "前沿线"}，记号贴在线后（朝向取航点的朝向，留空＝行进方向）；视线眼位可在其长边一半内挑最高处`} />
               <input class="fld" id="uf_depth" aria-label={`${fw}纵深 km`} type="number" min={0} step={0.1} defaultValue={numText(u.depthKm)}
-                placeholder={foot ? `纵深 自动 ${+(foot.front / DEPTH_RATIO).toFixed(2)}` : "纵深 自动"}
+                placeholder={foot ? `自动 ${+(foot.front / DEPTH_RATIO).toFixed(2)}` : "自动"}
                 title={`${fw}纵深 km：留空按正面派生${modern ? "" : "（战列常见观感）"}`} />
             </div></div>
         </>}

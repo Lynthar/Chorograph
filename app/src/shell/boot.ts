@@ -5,7 +5,7 @@ import { effect, untracked } from "@preact/signals-core";
 import { roadCellSet } from "../core/grid.ts";
 import { clampToFrame, mapFrame } from "../core/frame.ts";
 import { addEventNear } from "../app/editops.ts";
-import { mountUI } from "../ui/mount.tsx";
+import { fieldDraft, mountUI } from "../ui/mount.tsx";
 import { worldSig, yearSig, selSig, layersSig, applyPreset, layersOpenSig, initCalTemplates,
   modeSig, routePtsSig, setMode,
   editSubSig, editVerSig, isTacSig, linkTypeSig, tacReqSig, eventReqSig, mutateWorld,
@@ -231,7 +231,7 @@ export async function startApp(ctx: ShellCtx, dl: DeepLink, host: Host, libio: L
   }
 
   /* 指针/键盘/滚轮交互接线；frame 经 ptr 读画线笔迹/框选/光标位 */
-  const ptr = wireInteractions(ctx, host, libio, { resetView });
+  const ptr = wireInteractions(ctx, host, libio, { resetView, fieldDraft });
   addEventListener("resize", resize);
 
   /* 画布物理尺寸跟随（B2：分隔条退役——抽屉/检查器为定宽可收，收展动画与窗口变化经

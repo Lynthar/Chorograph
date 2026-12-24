@@ -2,64 +2,73 @@
    屏上的列得全；出图的只列派系、部队读法、战场记号与可靠性。图样一律调画图的那几支函数，别照着再画一遍。
    坐标系＝CSS 像素；纸底墨色恒定、不随界面主题变。 */
 import { CERTAINTY, CERTAINTY_ORDER, EDGE_STYLE, hasTacMap, MARK_SHAPES, NODE_STYLE, NODE_TYPES, NOTE_MARKS, OP_KIND, UNIT_STATUS } from "../core/constants.ts";
-import { activeAt, opVisibleAt } from "../core/time.ts";
+import { activeAt, opVisibleAt, ownerAt } from "../core/time.ts";
 import { tget } from "../core/util.ts";
-import { isModern, nodeVisionKm, radarKmOf, unitFacingAt, unitFireKmAt, unitFootKmAt, unitPos, unitRadarKmAt, unitShape, unitStateAt, unitVisionKmAt } from "../core/units.ts";
+import { isModern, nodeVisionKm, radarKmOf, unitFacingAt, unitFactionAt, unitFireKmAt, unitFootKmAt, unitPos, unitRadarKmAt, unitShape, unitStateAt, unitVisionKmAt } from "../core/units.ts";
 import { detectedBy } from "../core/viewshed.ts";
 import type { Camera } from "../core/projection.ts";
-import { drawEdges, drawOp } from "./edges.ts";
-import { rangeNodes } from "./factions.ts";
+import { drawEdges, drawOp, edgeFaction } from "./edges.ts";
+import { realmAt } from "./factions.ts";
 import { CONTOUR } from "./material.ts";
-import { drawNodeMark, drawTacBadge } from "./nodes.ts";
+import { drawNodeMark, drawTacBadge, NODE_RANGE_DASH, nodeVisibleAt, pinnedAt, tacBadgeBox } from "./nodes.ts";
 import { drawPeakMark } from "./spots.ts";
 import { drawBarBody, drawMark, drawStateIcon, RING_DASH, type RingKind } from "./units.ts";
 import { drawNoteMark, noteMarkOf } from "./notemarks.ts";
 import { layerOn } from "./overlay.ts";
 import type { SightRes } from "../worker/routeProto.ts";
-import type { Edge, MarkShape, Meta, NoteMark, Op, World } from "../core/types.ts";
+import type { Edge, MarkShape, Meta, NoteMark, Op, Unit, World, WorldNode } from "../core/types.ts";
 
 /** 一行的高、图样那一格的宽（px）：图样画在以格子左端中点为原点的 SW × ROW 里 */
 export const ROW = 17, SW = 24;
+/** 屏上图例一格的宽高与图样的落点（px）：四周留边，都城那样大的记号才不被切；y 在像素正中，落在像素缝上＝一倍屏上官道的双线糊成一条 */
+export const CELL = { w: SW + 2, h: ROW + 5, x: 3, y: (ROW + 6) / 2 };
 const PADX = 9, PADY = 8, MARGIN = 12;
 const UNIT_GREY = "#6b6b6b", EVENT_RED = "#b0202a", INK = "#4a4238";
 
-/** 光看世界数据看不出来的两样：哪些飞机被看见了、有没有会标出来的山顶 */
+/** 光看世界数据看不出来的两样：哪些飞机被看见了、屏上这一帧标没标出山顶 */
 export interface LegendSeen { detect?: ReadonlyMap<string, SightRes[]>; peaks?: boolean }
 
-/** 图例条目（纯函数）：这一刻真出现的——当刻在场 × 该层画得出来（层门一律走 layerOn，含只在战术图上有的那几层）。不看缩放：放大才出的地点照列。
-    派系＝涂域、地点、部队记号三层任一开着就还看得见；shapes＝约定了含义的形状，plain＝没约定的；可靠性：地点的虚描要地点层，连线的要该线型自己的层 */
+/** 图例条目（纯函数）：这一刻真出现的——当刻在场 × 该层画得出来（层门一律走 layerOn，含只在战术图上有的那几层）。不看缩放：放大才出的地点照列（山顶除外）。
+    派系＝画出来的东西里有归它的或取了它颜色的，画不画、取谁的颜色都问画它的那几支函数；shapes＝约定了含义的形状，plain＝没约定的；可靠性：地点的虚描要地点层，连线的要该线型自己的层 */
 export function legendItems(world: World, T: number, layers?: Record<string, boolean>, meta?: Meta, seen: LegendSeen = {}) {
-  const on = (id: string) => layerOn(layers, meta, id), nodesOn = on("nodes");
-  const facs = on("politics") || nodesOn || on("units") ? (world.factions || []).filter(f => activeAt(f, T)) : [];
+  const on = (id: string) => layerOn(layers, meta, id);
   const nodes = (world.nodes || []).filter(n => activeAt(n, T)), edges = (world.edges || []).filter(e => activeAt(e, T) && on(e.type));
   const here = (world.units || []).filter(u => unitPos(u, T)), live = on("units") ? here : [];   // 未入场/已离场的部队不进图例
   const names = (meta || world.meta || {}).markNames || {};
   const used = (Object.keys(MARK_SHAPES) as MarkShape[]).filter(k => live.some(u => unitShape(u) === k));
   const stats = [...new Set(live.map(u => unitStateAt(u, T) || ""))].filter(s => { const d = tget(UNIT_STATUS, s); return d && !d.old; });
-  const noted = new Set(nodesOn && on("notes") ? nodes.map(noteMarkOf) : []);
-  const types = new Set(nodesOn ? nodes.filter(n => n.type !== "event" || on("events")).map(n => tget(NODE_STYLE, n.type) ? n.type : "city") : []);
+  const marked = nodes.filter(n => !(n.type === "label" && n.pin) && nodeVisibleAt(n, MINI, meta, T, { layers, editing: true }));   // editing＝不看缩放；屏幕角标注另画
+  const noted = new Set(marked.map(noteMarkOf)), types = new Set(marked.map(n => tget(NODE_STYLE, n.type) ? n.type : "city"));
   const opsNow: Op[] = on("arrows") ? [...(world.ops || []).filter(o => activeAt(o, T)), ...(world.nodes || []).flatMap(n => n.type === "event" ? (n.ops || []).filter(o => opVisibleAt(n, o, T)) : [])] : [];
-  const drawn = on("politics") ? facs.filter(f => !(f.paint && f.paint.length) && rangeNodes(world, f, T).length) : [];
-  const ring: Record<RingKind, boolean> = {
-    fire: on("ranges") && (here.some(u => unitFireKmAt(u, T) > 0) || nodes.some(n => (n.ranges || []).some(r => +r.km > 0))),
-    vision: on("vision") && (here.some(u => unitVisionKmAt(u, T) > 0) || nodes.some(n => nodeVisionKm(n) > 0)),
-    radar: on("radar") && isModern(meta) && (here.some(u => unitRadarKmAt(u, T) > 0) || nodes.some(n => radarKmOf(n) > 0))
+  const realms = on("politics") ? (world.factions || []).flatMap(f => { const r = realmAt(world, f, T); return r ? [{ f, r }] : []; }) : [];
+  const ranged = on("range") ? nodes.filter(n => (n.radiusKm as number) > 0) : [];
+  const ringed = (open: boolean, u: (u: Unit) => boolean, n: (n: WorldNode) => boolean) => open ? { units: here.filter(u), nodes: nodes.filter(n) } : { units: [], nodes: [] };
+  const ring: Record<RingKind, { units: Unit[]; nodes: WorldNode[] }> = {
+    fire: ringed(on("ranges"), u => unitFireKmAt(u, T) > 0, n => (n.ranges || []).some(r => +r.km > 0)),
+    vision: ringed(on("vision"), u => unitVisionKmAt(u, T) > 0, n => nodeVisionKm(n) > 0),
+    radar: ringed(on("radar") && isModern(meta), u => unitRadarKmAt(u, T) > 0, n => radarKmOf(n) > 0)
   };
+  const rings = Object.values(ring), pinned = on("notes") ? nodes.filter(n => pinnedAt(n, T)) : [];
+  const whose = new Set<string | null | undefined>([
+    ...realms.map(x => x.f.id), ...edges.map(edgeFaction), ...opsNow.map(o => o.side),
+    ...[...marked, ...pinned, ...ranged, ...rings.flatMap(r => r.nodes)].map(n => ownerAt(n, T)),
+    ...[...live, ...rings.flatMap(r => r.units)].map(u => unitFactionAt(u, T))
+  ]);
   return {
-    facs, units: live.length > 0, stats,
+    facs: (world.factions || []).filter(f => whose.has(f.id)), units: live.length > 0, stats,
     shapes: used.filter(k => names[k]).map(k => ({ shape: k, name: names[k]! })), plain: used.filter(k => !names[k]),
     marks: (Object.keys(NOTE_MARKS) as NoteMark[]).filter(k => noted.has(k)),
-    certs: CERTAINTY_ORDER.filter(k => (nodesOn && nodes.some(n => n.certainty === k)) || edges.some(e => e.certainty === k)),
-    guess: (["hull", "reach"] as const).filter(k => drawn.some(f => !!f.territory === (k === "reach"))),
+    certs: CERTAINTY_ORDER.filter(k => marked.some(n => n.certainty === k) || edges.some(e => e.certainty === k)),
+    guess: (["hull", "reach"] as const).filter(k => realms.some(({ f, r }) => r.nodes && !!f.territory === (k === "reach"))),
     nodeTypes: NODE_TYPES.filter(t => t !== "label" && types.has(t)),
     tacEv: types.has("event") && nodes.some(hasTacMap),
     edges: Object.keys(EDGE_STYLE).filter(t => edges.some(e => e.type === t)),
     ops: (Object.keys(OP_KIND) as Op["kind"][]).filter(k => opsNow.some(o => o.kind === k)),
     foot: live.some(u => unitFootKmAt(u, T)) ? isModern(meta) ? "zone" as const : "line" as const : null,
     arrow: live.some(u => unitFacingAt(meta, u, T) != null),
-    rings: (Object.keys(ring) as RingKind[]).filter(k => ring[k]),
+    rings: (Object.keys(ring) as RingKind[]).filter(k => ring[k].units.length + ring[k].nodes.length),
     detect: live.some(u => detectedBy(seen.detect?.get(u.id)).length > 0),
-    nodeRange: on("range") && nodes.some(n => (n.radiusKm as number) > 0),
+    nodeRange: ranged.length > 0,
     contour: on("terrain") && on("contour"),
     peaks: on("spots") && !!seen.peaks
   };
@@ -88,7 +97,7 @@ export function legendRows(it: ReturnType<typeof legendItems>, full: boolean): L
     });
     for (const t of it.nodeTypes) add("n:" + t, NODE_STYLE[t].名 + (t === "event" ? "（红圈＝正在发生）" : t === "port" ? "（名字前带 ⚓）" : ""),
       (g, x, y) => drawNodeMark(g, t, x + 10, y, t === "event" ? EVENT_RED : UNIT_GREY));
-    if (it.tacEv) add("tacEv", "角上的小图纸：已有战术图", (g, x, y) => { drawNodeMark(g, "event", x + 10, y, EVENT_RED); drawTacBadge(g, x + 10, y, EVENT_RED); });
+    if (it.tacEv) add("tacEv", "事件点右下的小图纸：已有战术图", (g, x, y) => { const b = tacBadgeBox(0, 0); drawTacBadge(g, x + 10 - (b.x0 + b.x1) / 2, y - (b.y0 + b.y1) / 2, EVENT_RED); });
     for (const t of it.edges) add("e:" + t, EDGE_STYLE[t].名, (g, x, y) => mini(g, x, y, () =>
       drawEdges(g, MINI, {}, inMini({ edges: [{ type: t, pts: [[-10, 0], [9, 0]] } as Edge] }), 0, new Map(), {}, null, undefined)));
     for (const k of it.ops) add("o:" + k, OP_KIND[k].名 + (k === "defense" ? "（带齿的一侧是正面）" : k === "supply" ? "（小箭头＝补给流向）" : ""),
@@ -112,13 +121,23 @@ export function legendRows(it: ReturnType<typeof legendItems>, full: boolean): L
   }
   for (const k of it.marks) add("m:" + k, NOTE_MARKS[k].名, (g, x, y) => drawNoteMark(g, k, x + 8, y, UNIT_GREY, 6.5));
   if (full) {
-    const ring = (dash: number[]): LegendRow["draw"] => (g, x, y) => {
-      g.beginPath(); g.arc(x + 10, y, 7, 0, 7); g.fillStyle = "rgba(107,107,107,.12)"; g.fill();
+    const dashed = (g: CanvasRenderingContext2D, cx: number, y: number, dash: number[], fill = false): void => {
+      g.beginPath(); g.arc(cx, y, 8, 0, 7); if (fill) { g.fillStyle = "rgba(107,107,107,.12)"; g.fill(); }
       g.strokeStyle = UNIT_GREY; g.lineWidth = 1.2; g.setLineDash(dash); g.stroke(); g.setLineDash([]);
     };
-    for (const k of it.rings) add("r:" + k, { fire: "火力圈", vision: "视野圈", radar: "雷达圈" }[k], ring(RING_DASH[k]));
-    if (it.detect) add("detect", "探测圈：飞机被他派看见", ring(RING_DASH.vision));
-    if (it.nodeRange) add("range", "地点范围", ring([4, 4]));
+    /* 三种圈：虚线是半径，里头实线围着够得着的地方（被地形挡住的缺一角）；选中的火力圈在那里画斜纹 */
+    const reach = (k: RingKind): LegendRow["draw"] => (g, x, y) => {
+      const cx = x + 10;
+      dashed(g, cx, y, RING_DASH[k]);
+      g.save();
+      g.beginPath(); g.moveTo(cx + 1, y); g.arc(cx, y, 5.2, .5, 5.3); g.closePath();
+      g.fillStyle = "rgba(107,107,107,.2)"; g.fill(); g.lineWidth = 1; g.stroke();
+      if (k === "fire") { g.clip(); g.beginPath(); for (let d = -9; d <= 9; d += 4.5) { g.moveTo(cx + d - 6, y - 6); g.lineTo(cx + d + 6, y + 6); } g.stroke(); }
+      g.restore();
+    };
+    for (const k of it.rings) add("r:" + k, { fire: "火力圈（选中的画斜纹）", vision: "视野圈", radar: "雷达圈" }[k], reach(k));
+    if (it.detect) add("detect", "探测圈：飞机被他派看见", (g, x, y) => { mark(g, x + 10, y, "tri", 1, 1, 3.6); dashed(g, x + 10, y, RING_DASH.vision); });
+    if (it.nodeRange) add("range", "地点范围", (g, x, y) => dashed(g, x + 10, y, NODE_RANGE_DASH, true));
   }
   /** 可靠性的一行：线上的虚实与问号。确证＝实线，只在图上有别的档时才值得说 */
   const cert = (k: string, name: string, c: { alpha: number; edgeDash: number[]; query: boolean }): void => add("c:" + k, name, (g, x, y) => {

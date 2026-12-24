@@ -7,7 +7,7 @@ import { buildGridCells, gridGeom, type Grid } from "../src/core/grid.ts";
 import { buildSurface, elevUnitM, snapChan, snapDh, waterMask } from "../src/core/elev.ts";
 import { erodeField, erodeGate, erodeInput, erodeKey, upscaleOf } from "../src/core/erode.ts";
 import { routeRivers } from "../src/core/rivroute.ts";
-import { chanCells, packRiv, packSnap, snapBase, snapField, snapOk, snapRivOk } from "../src/core/snap.ts";
+import { carveChannel, chanCells, packRiv, packSnap, snapBase, snapField, snapOk, snapRivOk } from "../src/core/snap.ts";
 import { validateWorld } from "../src/core/validate.ts";
 import type { HeightOverride, Meta, TerrainOverride, TerrainSnap } from "../src/core/types.ts";
 
@@ -27,7 +27,7 @@ describe("快照里的河道：存档形态与展开", () => {
   it("带河道的快照过得了检查；顶点数、字节数、格边对不上的整份当没有", () => {
     assert.ok(snapOk(snap) && snapOk(bare));
     const r = snap.riv!;
-    for (const bad of [{ ...r, n: [1] }, { ...r, d: r.d.slice(4) }, { ...r, n: [r.n[0] + 1] }, { ...r, cellM: 0 }, { ...r, slope: NaN }, { n: r.n, d: r.d }])
+    for (const bad of [{ ...r, n: [1] }, { ...r, d: r.d.slice(4) }, { ...r, n: [r.n[0] + 1] }, { ...r, cellM: 0 }, { ...r, slope: NaN }, { ...r, slope: 9e-4 }, { n: r.n, d: r.d }])
       assert.strictEqual(snapField({ ...snap, riv: bad as TerrainSnap["riv"] }, G), null);
   });
   it("顶点隔得老远、格边写得极小的河道：整份不刻，立刻展开完，校验说一声；平常的一声不出", () => {
@@ -43,6 +43,27 @@ describe("快照里的河道：存档形态与展开", () => {
       assert.deepStrictEqual([v.ok, v.warnings.map(w => w.path)], [true, ["terrainSnap.riv"]]);
     }
     assert.deepStrictEqual(validateWorld({ meta: M, nodes: [], terrainSnap: snap }).warnings, []);
+  });
+  it("谷底写在样点最高处、谷坡近乎平：样点的过冲与岸边的抬高让陆格高过样点，照样估得出刻不动，整份不刻", () => {
+    const K = 600, bb = { lonMin: 0, lonMax: 0.6, latMin: 0, latMax: 0.6 }, g = { bb, step: 0.001, cols: K, rows: K }, riv = new Float32Array(120);
+    for (let i = 0; i < 30; i++) riv.set([i % 2 ? K - 1 : 0, i * 7, 100, 1], i * 4);
+    const spiky = Float32Array.from({ length: 150 * 150 }, (_, i) => ((i % 150 >> 1) + (i / 150 >> 1)) % 2 ? 100 : -4000), level = new Float32Array(150 * 150).fill(100);
+    const lakes = Uint16Array.from({ length: K * K }, (_, i) => (i / K | 0) % 12 < 2 ? 1 : 0);
+    for (const v of [undefined, 3, 4] as const) for (const [hm, cls] of [[spiky, new Uint16Array(K * K)], [level, lakes]] as const) {
+      const s: TerrainSnap = { ...packSnap(bb, 0.001, K, K, ["plain", "water"], -1, cls, 0.004, 150, 150, hm), v, riv: packRiv([riv], 12, 1e-3) }, t = performance.now(), x = snapField(s, g)!;
+      assert.ok(snapOk(s) && performance.now() - t < 3000, `${Math.round(performance.now() - t)} ms`);
+      assert.deepStrictEqual([x.chan, snapRivOk(s, g)], [null, false]);
+    }
+  });
+  it("刻谷按实际碰的格数记账：几条河道共用一份余额，用完就停、答不成", () => {
+    const run = (left: number): [boolean, number] => {
+      const quota = { left }, n = N * N;
+      return [carveChannel(Float32Array.from(f0.m), N, N, 1000, 0.15, V, new Uint8Array(n), null, new Float32Array(n).fill(Infinity), new Float32Array(n).fill(Infinity), 2100, quota), left - quota.left];
+    };
+    const [ok, used] = run(1e9);
+    assert.ok(ok && used > 3 * chan.length && used < 100 * chan.length, String(used));
+    assert.deepStrictEqual([run(used)[0], run(used - 1)[0], run(5)[0]], [true, false, false]);
+    assert.ok(run(5)[1] < 60, "余额用完当场停");
   });
   it("格边不成形（0、负数、非数、无穷，或小到不足一米）：认形状时就不收，单问刻不刻得动也答不能", () => {
     for (const cellM of [0, -5, NaN, Infinity, 1e-320, 0.5]) {

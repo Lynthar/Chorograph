@@ -35,15 +35,18 @@ export interface LiveForm<O> {
   commit(over?: O): void;
   /** 每次重绘之后：没在敲的框对齐存着的值 */
   sync(): void;
+  /** 这一格里有没有还没存的字；不归这张表单管、或它的值不落进世界＝undefined */
+  draft(el: Element): boolean | undefined;
 }
 
 const badInput = (el: Field): boolean => !!el.validity?.badInput;
 /** 框里的字与显示时的不同（下拉没有 defaultValue：发了 change 就是换过） */
 const edited = (el: Field): boolean => badInput(el) || el.value !== (el as Text).defaultValue;
 
-/** write 读表单写世界，返回 false＝什么都没改、不会重绘（commitEdit 的返回值）：没存下的字当场还原 */
-export function liveForm<O>(root: () => Root | null, write: (r: FormRead, over?: O) => boolean): LiveForm<O> {
-  const pending = new Set<Field>();   // 敲了还没提交的框
+/** write 读表单写世界，返回 false＝什么都没改、不会重绘（commitEdit 的返回值）：没存下的字当场还原。
+    inWorld=false＝值只记在本机：不参与世界的撤销——归了世界，撤掉的是别处的改动，这一格却不动 */
+export function liveForm<O>(root: () => Root | null, write: (r: FormRead, over?: O) => boolean, inWorld = true): LiveForm<O> {
+  const pending = new Set<Element>();   // 敲着还没存的框：敲回原样就不算
   const field = (id: string): Field | null => root()?.querySelector<Field>("#" + id) ?? null;
   const own = (el: Element): boolean => { const o = el.closest("[data-own]"), r = root(); return !!o && o !== r && !!r?.contains(o); };
   const sync = (): void => {
@@ -51,9 +54,10 @@ export function liveForm<O>(root: () => Root | null, write: (r: FormRead, over?:
       if (!own(el) && !pending.has(el) && el.value !== el.defaultValue) el.value = el.defaultValue;
   };
   const commit = (over?: O, by?: Field): void => {
-    const els = [...new Set([...pending, ...(by ? [by] : [])])].filter(edited), hit = new Set(els.map(el => el.id));
+    const els = [...new Set([...pending as Set<Field>, ...(by ? [by] : [])])].filter(edited), hit = new Set(els.map(el => el.id));
     pending.clear();
     if (!els.length && over === undefined) return;   // 敲了又改回原样
+    if (press) press.stored = true;
     const val = (id: string): string | undefined => hit.has(id) ? field(id)?.value : undefined;
     const done = write({
       ids: [...hit], val,
@@ -72,20 +76,55 @@ export function liveForm<O>(root: () => Root | null, write: (r: FormRead, over?:
   };
   return {
     sync, commit,
-    onInput(e) { const el = e.target as Field; if (!own(el)) pending.add(el); },
+    draft: el => !inWorld || !root()?.contains(el) || own(el) ? undefined : pending.has(el),
+    onInput(e) { const el = e.target as Field; if (own(el)) return; if (edited(el)) pending.add(el); else pending.delete(el); },
     onChange(e) { const el = e.target as Field; if (!own(el)) commit(undefined, el); },
     /* 空的数字框里敲坏字，浏览器不发 change：离焦时补上 */
     onFocusOut(e) { const el = e.target as Field; if (!own(el) && (pending.has(el) || badInput(el))) commit(undefined, el); }
   };
 }
 
+const forms = new Set<LiveForm<never>["draft"]>();   // 挂着的表单
+/** 登记一张表单，返回注销 */
+export function enroll(f: Pick<LiveForm<never>, "draft">): () => void {
+  forms.add(f.draft);
+  return () => { forms.delete(f.draft); };
+}
+/** 焦点格里有没有还没存的字；不是落进世界的表单里的格＝undefined。Ctrl+Z / Ctrl+Y 归谁由它定：true 与 undefined 归浏览器，false 归世界 */
+export function fieldDraft(el: Element): boolean | undefined {
+  for (const draft of forms) { const d = draft(el); if (d !== undefined) return d; }
+  return undefined;
+}
+
+/* 按下鼠标＝敲着的格离焦、当场提交，表单随之重排：被按的钮挪开了，松手时浏览器不给它点击。
+   松手还落在它按下时占的那块地方，就替它点一次；拖出去再松手的、重排之后已经不在的不点 */
+let press: { at: HTMLElement; box: DOMRect; stored: boolean } | null = null;
+export const keepClick = {
+  down(e: Pick<MouseEvent, "button" | "target">): void {
+    const at = e.button === 0 ? (e.target as Element | null)?.closest?.<HTMLElement>("button, summary, label, a, input") : null;
+    press = at ? { at, box: at.getBoundingClientRect(), stored: false } : null;
+  },
+  up(e: Pick<MouseEvent, "target" | "clientX" | "clientY">): void {
+    const p = press, { clientX: x, clientY: y } = e;
+    press = null;
+    if (!p?.stored || !p.at.isConnected || p.at.contains(e.target as Node)) return;   // 松在它身上＝浏览器自己会给
+    if (x >= p.box.left && x <= p.box.right && y >= p.box.top && y <= p.box.bottom) p.at.click();
+  }
+};
+/** 挂到窗口上（捕获阶段：先于表单自己的事件） */
+export function wireForms(): void {
+  addEventListener("mousedown", keepClick.down, true);
+  addEventListener("mouseup", keepClick.up, true);
+}
+
 /** 组件里用：form 铺在表单容器上，commit 给按钮类的格 */
-export function useLiveForm<O>(write: (r: FormRead, over?: O) => boolean): {
+export function useLiveForm<O>(write: (r: FormRead, over?: O) => boolean, inWorld = true): {
   form: { ref: RefObject<HTMLDivElement> } & Pick<LiveForm<O>, "onInput" | "onChange" | "onFocusOut">; commit: LiveForm<O>["commit"] } {
   const ref = useRef<HTMLDivElement>(null), last = useRef(write), live = useRef<LiveForm<O> | null>(null);
   last.current = write;
-  const f = live.current ??= liveForm<O>(() => ref.current, (r, over) => last.current(r, over));
+  const f = live.current ??= liveForm<O>(() => ref.current, (r, over) => last.current(r, over), inWorld);
   useLayoutEffect(f.sync);
+  useLayoutEffect(() => enroll(f), []);
   return { form: { ref, onInput: f.onInput, onChange: f.onChange, onFocusOut: f.onFocusOut }, commit: f.commit };
 }
 

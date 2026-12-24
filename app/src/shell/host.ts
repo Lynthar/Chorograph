@@ -1,5 +1,6 @@
 /* 画布宿主：画布尺寸、相机取景、地形网格/高程场重建。
    全部经 ctx 共享态工作；rebuild 同步把寻路上下文送进 Worker（官道格按当年连线重算）。 */
+import { effect } from "@preact/signals-core";
 import { buildGridCells, gridGeom, roadCellSet, type Grid } from "../core/grid.ts";
 import { isGen2, mesoKey, riverParams, type Gen2MesoField, type GenRiver, type UpliftCells } from "../core/gen2.ts";
 import { snapField } from "../core/snap.ts";
@@ -14,7 +15,7 @@ import { tileCacheGet, tileCachePut } from "../data/tilecache.ts";
 import { mesoCacheGet, mesoCachePut } from "../data/mesocache.ts";
 import { createFace, type Face, type Origin } from "./onscreen.ts";
 import { createTileManager } from "./tiles.ts";
-import { worldSig, yearSig, gridVerSig, edgeSeaSig, erodePhaseSig, erodeProgSig, rendererSig, ruleFieldSig, tilesDownSig, erodeDownSig, cellsVerSig, inStroke, loadStageSig, mutateWorldLive, readOnlySig, reindexEdge, selDecor, selNode, selSig, selUnit } from "../app/state.ts";
+import { worldSig, yearSig, gridVerSig, edgeSeaSig, erodePhaseSig, erodeProgSig, rendererSig, ruleFieldSig, tilesDownSig, erodeDownSig, cellsVerSig, drawerOpenSig, inspOpenSig, inStroke, loadStageSig, mutateWorldLive, readOnlySig, reindexEdge, selDecor, selNode, selSig, selUnit, subDaySig } from "../app/state.ts";
 import { syncGenRivers } from "../app/editops.ts";
 import { terrMetaKey } from "../app/history.ts";
 import { $ } from "./dom.ts";
@@ -43,7 +44,8 @@ export interface Host {
   /** 当前帧相机（投影/拾取共用参数包） */
   cam(): Camera;
   /** 写相机的唯一入口：clampView（坏值与球面折回）→ 图页取景（core/frame.frameView）。
-      带 degPerPx＝设缩放，放大那头钳到 dppRange().min；缺＝只挪位置、不改缩放（可见区变了重新取景就走这一支）。hold 见 frameView */
+      带 degPerPx＝设缩放，放大那头钳到 dppRange().min；缺＝只挪位置、不改缩放（可见区变了重新取景就走这一支）。
+      hold＝不按图幅取景，要哪里就停哪里（面板开合、出图后还原）：图廓可以暂时被可见区裁掉一截，下一次平移或缩放照常归位 */
   setView(v: { lon0: number; lat0: number; degPerPx?: number }, hold?: boolean): void;
   /** 缩放两头（度/像素）：min＝放大到底（core/projection.minDppFor），max＝缩小到底（全图整屏留一成余量，且不低于本图的开图缩放） */
   dppRange(): { min: number; max: number };
@@ -71,6 +73,12 @@ export function createHost(ctx: ShellCtx): Host {
   /** 选中的对象被开着的面板盖住时，挪到离可见区边沿这么远（CSS px） */
   const COVER_PAD_PX = 48;
   let seen = { l: 0, t: 0, w: 0, h: 0, win: "" };   // 上次 resize 见到的可见区（页面坐标与 CSS 尺寸）与窗口尺寸
+  /** 图面看不见：帧循环还没起（深链正在选对象、展开时轨），或加载页、图库页盖着 */
+  const hidden = (): boolean => !ctx.repaint || !!loadStageSig.peek() || ctx.libOpen;
+  /* 检查器、抽屉、时轨最近一次开合时图面看不见＝版面是开图过程自己铺开的。记在开合那一刻，不能等到可见区变了才判：
+     面板要滑 0.2 s，量到新尺寸时图面多半已经露出来，按那时判会把深链给的位置挤到一边 */
+  let settling = true;
+  effect(() => { inspOpenSig.value; drawerOpenSig.value; subDaySig.value; settling = hidden(); });
   /* 画布后备存储只增不减，CSS 盒随存储（style 宽高＝存储÷DPR），可见区（canvasWrap，overflow:hidden）裁掉多出的部分：
      改画布宽高＝同步重分配 GPU 缓冲，核显上每次 15～45 ms，检查器滑开/滑拢的 0.22 s 过渡逐帧触发十来次就是一串卡顿；
      可见区缩小只换视口与取景（渲染器按 pxSize 只画左上一块），不碰缓冲。DPR 变了才整个重分配。 */
@@ -80,8 +88,8 @@ export function createHost(ctx: ShellCtx): Host {
     if (dpr === ctx.DPR && cw === seen.w && ch === seen.h) return;
     const box = wrap.getBoundingClientRect(), was = seen;
     seen = { l: box.left, t: box.top, w: cw, h: ch, win: innerWidth + "x" + innerHeight };
-    /* 窗口没变、可见区变了＝面板开合。加载页与图库页盖着时图面看不见，照旧保持视中心：开新图时上一张图的检查器正在收起 */
-    const panel = was.w > 0 && was.win === seen.win && !loadStageSig.peek() && !ctx.libOpen;
+    /* 窗口没变、可见区变了＝面板开合。图面看不见时照旧保持视中心：开新图时上一张图的检查器正在收起 */
+    const panel = was.w > 0 && was.win === seen.win && !settling && !hidden();
     const w = Math.round(cw * dpr), h = Math.round(ch * dpr);
     if (dpr !== ctx.DPR || w > canvas.width || h > canvas.height) {
       const W = dpr !== ctx.DPR ? w : Math.max(w, canvas.width), H = dpr !== ctx.DPR ? h : Math.max(h, canvas.height);
@@ -368,8 +376,13 @@ export function createHost(ctx: ShellCtx): Host {
     erodeTimer = setTimeout(fireErode, 60);
   }
   /* 上传口收一处：画面场与规则场一起送（推演底图画规则场），水面取与屏上粗格场同一次算出的那份（ctx.wsurf）。
-     漏传水面内陆湖会静默沉回海平面，故不留第二条上传路径。 */
-  const upload = (): void => ctx.R?.uploadGrid(ctx.grid!, ctx.wsurf!, ctx.elevField!, ctx.ruleField!);
+     漏传水面内陆湖会静默沉回海平面，故不留第二条上传路径。
+     pen＝图、时刻、设置与侵蚀的解都没换，只有涂改在变，而且这一份当场就是终态 */
+  const upload = (pen = false): void => {
+    const rule = ctx.ruleField!, was = ctx.shown;
+    ctx.shown = { grid: ctx.grid!, wsurf: ctx.wsurf!, rule, kin: (was && (pen || was.rule === rule) ? was.kin : new WeakSet<RuleField>()).add(rule) };
+    ctx.R?.uploadGrid(ctx.grid!, ctx.wsurf!, ctx.elevField!, ctx.ruleField!);
+  };
   /* 先问缓存（data/fieldcache 按 erodeKey 内容寻址；侵蚀是确定性纯函数＝命中即逐位同重算结果）：开图、撤销、拨回看过的年份免重算。
      工作档与精修各问各的键；到手的都只攒着，齐了才换上（stage / commit）。 */
   /** 这一轮的侵蚀单，用到时才组装、只组装一次：一份要 13 字节/格，连笔每个 move 都组装就是一场垃圾回收风暴 */
@@ -529,7 +542,8 @@ export function createHost(ctx: ShellCtx): Host {
        地貌笔改涂改必换数组（paintTerrainPath 只 filter/concat），撤销换世界＝换引用，故引用比较够用。 */
     const ov = w ? w.terrainOverrides : null, geom = gridGeom(meta);
     const mk = isGen2(meta) ? mesoKey(meta, geom) : "", sgF = meso && meso.key === mk ? meso.f : undefined;
-    if (gk !== gridKey) { grids = []; gridKey = gk; }
+    const sameKey = gk === gridKey;
+    if (!sameKey) { grids = []; gridKey = gk; }
     /** 这份地貌涂改配这份中尺度场的类型网格：留着的直接取（同一实例＝按实例记忆的派生量全免算），没有才建 */
     const snf = w ? snapField(w.terrainSnap, geom) : null;   // 母图快照的展开（按快照对象与几何记忆）：没有或坏的＝null
     const gridOf = (o: TerrainOverride[] | null, f: Gen2MesoField | undefined): Grid => {
@@ -599,13 +613,14 @@ export function createHost(ctx: ShellCtx): Host {
       if (workHere) settleRule();
       /* 点了「应用」、解还没回来：侵蚀输入暂时没变所以走到这里，胶囊照样亮；解到了若仍走这一支（侵蚀不看这份抬升），由这里收掉 */
       if (upWant) { upWait = true; setPhase("work"); } else if (upWait) { upWait = false; if (!r.live) dropPhase(); }
-      if (!holding || workHere) { endHold(); upload(); }   // 屏上先不动的那一轮：等的单还在路上就不传
+      if (!holding || workHere) { endHold(); upload(workHere); }   // 屏上先不动的那一轮：等的单还在路上就不传
       settleBuild(t0, w);
       return;
     }
     upWait = false;   // 全路径：相位归侵蚀单管
     const { key, gate } = r;
     if (!gate || key !== lastBuiltKey || ctx.builtFor === null || !tilesOn()) tiles.reset();   // 开图、换几何、门关或换成战术图＝旧块作废（停摆的车道也重新试）；同几何的编辑留着旧块叠增量
+    const bare = !gate && !work;   // 换之前、换之后屏上都没有侵蚀的解
     if (!gate || work?.key !== key) work = null;
     tiles.refresh();
     setSettled(!(gate || mesoHold));
@@ -626,7 +641,7 @@ export function createHost(ctx: ShellCtx): Host {
     /* 等待窗显示：屏上那份解在手＝叠粗格增量（远处纹丝不动、笔下即时起落）；否则粗格场（开图、门关的旧契约路径、换图 / 改图幅）。 */
     compose();
     ruleFieldSig.value = gate ? null : ctx.ruleField;   // 门开＝换上之前是过渡合成，规则消费者沿用上一份；门关＝粗格即终态
-    if (!holding) upload();
+    if (!holding) upload(bare && sameKey);
     if (back) return;
     settleBuild(t0, w);
     /* 几何刚换（开图 / 改图幅）＝这一单不欠防抖债，立即发；60 ms 防抖只为连笔与连续拨年归并（同几何的后续重建走它）。 */
@@ -654,7 +669,7 @@ export function createHost(ctx: ShellCtx): Host {
   function setView(v: { lon0: number; lat0: number; degPerPx?: number }, hold?: boolean): void {
     const [w, h] = cssSize();
     const degPerPx = v.degPerPx == null ? ctx.view.degPerPx : Math.max(v.degPerPx, dppRange().min);
-    const c = frameView({ ...clampView(v, ctx.meta), degPerPx }, ctx.meta, w, h, hold);
+    const p = clampView(v, ctx.meta), c = hold ? p : frameView({ ...p, degPerPx }, ctx.meta, w, h);
     ctx.view.lon0 = c.lon0; ctx.view.lat0 = c.lat0; ctx.view.degPerPx = degPerPx;
   }
   function syncTiles(): void { tiles.setView(viewBB(), ctx.view.degPerPx); }

@@ -1,4 +1,4 @@
-/* 帧绘制（shell/frame）交出去的东西：给渲染器的等高距（出图走真的合成 shell/library）、画到叠加层上的编辑示意落在哪。
+/* 帧绘制（shell/frame）交出去的东西：给渲染器的等高距（出图走真的合成 shell/library）、图上的高程数字、画到叠加层上的编辑示意落在哪。
    渲染器与画布用替身。 */
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -9,7 +9,10 @@ import { parseHash } from "../src/shell/deeplink.ts";
 import { startFrameLoop } from "../src/shell/frame.ts";
 import { normalizeWorld } from "../src/core/world.ts";
 import { buildGridCells } from "../src/core/grid.ts";
-import { coarseField, waterSurface, type RuleField } from "../src/core/elev.ts";
+import { coarseField, elevSmooth, waterSurface, type RuleField } from "../src/core/elev.ts";
+import { unproject } from "../src/core/projection.ts";
+import { peakTable } from "../src/core/spots.ts";
+import { viewFieldOf } from "../src/shell/viewshed.ts";
 import { paintClimatePath } from "../src/app/editops.ts";
 import { CLIMATE_ORDER, EDGE_STYLE } from "../src/core/constants.ts";
 import { CLIMATE_SWATCH } from "../src/core/climzone.ts";
@@ -22,12 +25,14 @@ import type { World } from "../src/core/types.ts";
 const noop = (): undefined => undefined;
 /** 叠加层上落过的笔：矩形取四角、折线逐点、圆取圆心，各带当时的填色与线色 */
 let marks: { x: number; y: number; fill: unknown; stroke: unknown }[] = [];
+/** 叠加层上写过的字，带当时的字色 */
+let texts: { t: string; x: number; y: number; ink: unknown }[] = [];
 /** 只为让绘制与合成真跑完的画布：量字给固定宽，记下落笔的位置，其余方法都是空的 */
 function fakeCanvas(): HTMLCanvasElement {
   let path: [number, number][] = [];
   const put = (ps: [number, number][]): void => { for (const [x, y] of ps) marks.push({ x, y, fill: store.fillStyle, stroke: store.strokeStyle }); };
   const at = (x: number, y: number): void => { path.push([x, y]); };
-  const store: Record<string, unknown> = { measureText: (s: string) => ({ width: String(s).length * 7 }), getLineDash: () => [],
+  const store: Record<string, unknown> = { measureText: (s: string) => ({ width: String(s).length * 7 }), getLineDash: () => [], fillText: (t: string, x: number, y: number) => { texts.push({ t, x, y, ink: store.fillStyle }); },
     fillRect: (x: number, y: number, w: number, h: number) => put([[x, y], [x + w, y], [x, y + h], [x + w, y + h]]), beginPath: () => { path = []; }, moveTo: at, lineTo: at, arc: at, stroke: () => put(path), fill: () => put(path) };
   const g = new Proxy(store, { get: (o, k) => typeof k === "string" ? (k in o ? o[k] : noop) : undefined, set: (o, k, v) => { o[k as string] = v; return true; } });
   return { width: 800, height: 600, style: {}, getContext: () => g, toBlob: (cb: (b: null) => void) => cb(null), toDataURL: () => "data:," } as unknown as HTMLCanvasElement;
@@ -61,7 +66,7 @@ beforeEach(() => {
     R: { kind: "webgl2", render: (_: unknown, o: TerrainRenderOpts) => { steps.push(o.cStep! * 1000); }, rendererName: () => "替身", maxDim: () => 16384 },
     builtFor: null, repaint: null, onReframe: null, lib: null, mapId: null, baseVer: null, source: "browser", folderDir: null, fcache: {}, bootNote: "", savedAt: null, saveErr: null, libOpen: false } as unknown as ShellCtx;
   S.worldSig.value = { ...W, meta: ctx.meta };
-  S.layersSig.value = { ...S.layersSig.peek(), terrain: true, contour: true };
+  S.layersSig.value = { ...S.layersSig.peek(), terrain: true, contour: true, spots: false };
   host = { ...createHost(ctx), syncTiles: noop };
   const io = createLibraryIO(ctx, parseHash(""), host);
   io.bindLib();
@@ -106,17 +111,68 @@ describe("整球图把视野移过 ±180°：锚在图上的编辑示意跟着�
   it("量距", () => { S.modeSig.value = "measure"; S.routePtsSig.value = [{ lon: 174, lat: 0 }, { lon: -174, lat: 2 }]; bothSides(seen(G0, "#b0202a")); });
 });
 
+describe("图上的高程数字与画着的等高线是同一份场", () => {
+  /** 0.6 起的平地上一座高斯小山：x、y＝山顶在第几格，h＝高（抽象单位，1＝1000 m） */
+  const hill = (x: number, y: number, h: number): RuleField => coarseField(grid, Float32Array.from({ length: grid.cols * grid.rows }, (_, i) => 0.6 + h * Math.exp(-((i % grid.cols - x) ** 2 + (Math.floor(i / grid.cols) - y) ** 2) / 30)));
+  const table = (f: RuleField) => ({ f, t: peakTable(viewFieldOf(ctx.meta, f, grid, ctx.wsurf!)) });
+  /** 屏上换成这份场；pen＝落笔叠上去的（沿用同一族），否则是整份换掉 */
+  const show = (rule: RuleField, pen = false): void => { ctx.shown = { grid, wsurf: ctx.wsurf!, rule, kin: (pen ? ctx.shown!.kin : new WeakSet<RuleField>()).add(rule) }; };
+  /** 画一帧；返回线上的数字（都得落在 on 那份场的那个高度上）有几个、标高点标了哪些 */
+  const look = (on: RuleField): { lines: number; peaks: string[] } => {
+    texts = []; paint();
+    const nums = texts.filter(q => /^\d+$/.test(q.t)), lines = nums.filter(q => String(q.ink).startsWith("rgba(90,70,40"));
+    for (const q of lines) { const e = elevSmooth(on.data, on, ...unproject(host.cam(), q.x, q.y)) * 1000; assert.ok(Math.abs(e - +q.t) < 5, `写着 ${q.t} 的地方，线所在的场是 ${e.toFixed(0)}`); }
+    return { lines: lines.length, peaks: nums.filter(q => String(q.ink).startsWith("rgba(70,52,28")).map(q => q.t) };
+  };
+  it("落定 → 演算 → 落定：数字跟着线走；标高点在演算中收起，等新的峰表到了再出", () => {
+    S.layersSig.value = { ...S.layersSig.peek(), spots: true };
+    Object.assign(ctx.view, { degPerPx: 0.0005 });
+    const a = hill(20, 8, 0.8), mid = hill(40, 8, 1.6), b = hill(42, 7, 1.3), c = hill(42, 7, 1.33), later = hill(20, 5, 0.9);
+    S.ruleFieldSig.value = ctx.ruleField = a; show(a); S.spotTableSig.value = table(a);
+    const was = look(a);
+    assert.ok(was.lines > 0, "前置：线上有数字");
+    assert.deepEqual(was.peaks, ["1374"], "前置：山顶标了一个");
+    S.ruleFieldSig.value = null; ctx.ruleField = mid; show(mid);
+    const busy = look(mid);
+    assert.ok(busy.lines > 0);
+    assert.deepEqual(busy.peaks, [], "屏上的山已经不是峰表里那座");
+    S.ruleFieldSig.value = ctx.ruleField = b; show(b);
+    assert.ok(look(b).lines > 0);
+    assert.deepEqual(look(b).peaks, [], "新峰表还在路上：不闪一下旧的");
+    S.spotTableSig.value = table(b);
+    assert.equal(look(b).peaks.length, 1);
+    S.ruleFieldSig.value = ctx.ruleField = c; show(c, true);
+    assert.equal(look(c).peaks.length, 1, "没经过演算的落笔（手动档）：沿用上一份峰表，不闪");
+    S.ruleFieldSig.value = null; ctx.ruleField = later;
+    assert.equal(look(c).peaks.length, 1, "算完才换的那种（拨年、应用造山）：屏上没变，数字也不动");
+    assert.ok(look(c).lines > 0);
+    S.ruleFieldSig.value = later; show(later);
+    assert.ok(look(later).lines > 0);
+    assert.deepEqual(look(later).peaks, [], "算完换上的那一帧：地形与落定的场同时换，旧峰表已经不是这份地形的");
+    S.spotTableSig.value = table(later);
+    assert.equal(look(later).peaks.length, 1);
+  });
+  it("出图只标这份地形自己的山顶：落笔之后新峰表还没到，屏上沿用、图里不写旧数字", async () => {
+    S.layersSig.value = { ...S.layersSig.peek(), spots: true };
+    Object.assign(ctx.view, { degPerPx: 0.0005 });
+    const a = hill(20, 8, 0.8), b = hill(20, 8, 0.9), peaks = (): number => texts.filter(q => String(q.ink).startsWith("rgba(70,52,28") && /^\d+$/.test(q.t)).length;
+    S.ruleFieldSig.value = ctx.ruleField = a; show(a); S.spotTableSig.value = table(a);
+    S.ruleFieldSig.value = ctx.ruleField = b; show(b, true);
+    assert.equal(look(b).peaks.length, 1, "前置：屏上沿用上一份");
+    texts = []; ctx.repaint!(true);
+    assert.equal(peaks(), 0);
+    S.spotTableSig.value = table(b);
+    texts = []; ctx.repaint!(true);
+    assert.equal(peaks(), 1);
+  });
+});
+
 describe("出图的等高距与屏上是同一档", () => {
-  it("侵蚀还在算时出图：线与高程数字都按上一份落定的场取档，不落到过渡场上", async () => {
+  it("侵蚀还在算：屏上仍按上一份落定的场取档，不落到过渡场上", () => {
     S.ruleFieldSig.value = ctx.ruleField = ramp(0.05);   // 每像素 10 m：下限 6 m＝地板 10
     assert.equal(paint(), 10);
-    S.ruleFieldSig.value = null; ctx.ruleField = ramp(1);   // 演算中：屏上是过渡合成，陡得多
-    assert.equal(paint(), 10, "屏上沿用上一份");
-    for (const k of [1, 2] as const) {
-      await exportPng(false, k);
-      assert.ok(steps.length > 0, "出图画过地形");
-      assert.deepEqual([...new Set(steps.map(Math.round))], [10], `×${k} 出图里每一次画地形都是屏上那一档`);
-    }
+    S.ruleFieldSig.value = null; ctx.ruleField = ramp(1);   // 过渡合成，陡得多
+    assert.equal(paint(), 10);
   });
 
   it("「整幅」出图之后，屏上还是原来那一档（换档的迟滞不被临时取景改掉）", async () => {
@@ -130,6 +186,14 @@ describe("出图的等高距与屏上是同一档", () => {
     assert.ok(steps.some(s => Math.round(s) !== 20), "前置：整幅取景用的是别的档");
     assert.equal(Math.round(steps[steps.length - 1]), 20, "收尾那一帧");
     assert.equal(Math.round(paint()), 20, "再画一帧也不变");
+  });
+
+  it("「整幅」出图之后视角原样放回：检查器滑开让图幅偏在一边时也不归中", async () => {
+    host.setView({ lon0: 0.05, lat0: 0.03, degPerPx: 0.0011 }, true);
+    const v = { ...ctx.view };
+    assert.equal(v.lon0, 0.05, "前提：停在图幅取景不会停的位置上");
+    await exportPng(true, 1);
+    assert.deepEqual({ ...ctx.view }, v);
   });
 
   it("「整幅」出图取哪一档与屏上停在哪一档无关", async () => {

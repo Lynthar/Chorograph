@@ -1,6 +1,6 @@
 /* 检查器表单共用的几块：「起 / 止」两格、派系下拉的选项、表单末尾的动作行 */
 import type { ComponentChildren } from "preact";
-import { calOf, eraPh, eraTy, fmtWhenForm, untilPh } from "../core/calendar.ts";
+import { calOf, eraPh, eraTy, fmtWhenForm, UNTIL_PH } from "../core/calendar.ts";
 import { NEW_FACTION } from "../app/editops.ts";
 import { inspEditSig, isTacSig, modeSig, worldSig } from "../app/state.ts";
 import type { Timed } from "../core/types.ts";
@@ -18,17 +18,17 @@ export function SpanInputs({ id, name, span, setNow }: SpanProps) {
     <>
       <input class="fld" id={id + "since"} aria-label={name + " · 起"} type={eraTy(cal, tac)} placeholder={`起（${eraPh(cal, tac)}）`} defaultValue={show(span.since)} />
       {setNow && <button type="button" class="ghostbt tr" style={{ alignSelf: "center", flex: "none" }} title="起填成时间轴现在的时刻" onClick={setNow}>此刻</button>}
-      <input class="fld" id={id + "until"} aria-label={name + " · 止"} type={eraTy(cal, tac)} placeholder={untilPh(cal, tac)} defaultValue={show(span.until)} />
+      <input class="fld" id={id + "until"} aria-label={name + " · 止"} type={eraTy(cal, tac)} placeholder={UNTIL_PH} defaultValue={show(span.until)} />
     </>
   );
 }
 
-/** 单独成一块、自己提交的「起 / 止」：onSet 收 putSpan 那种数字串，返回改没改 */
-export function SpanOwn({ onSet, ...p }: SpanProps & { onSet(v: { since?: string; until?: string }): boolean }) {
+/** 单独成一块、自己提交的「起 / 止」：onSet 收 putSpan 那种数字串，返回改没改。inWorld=false＝值不落进世界（见 liveForm） */
+export function SpanOwn({ onSet, inWorld, ...p }: SpanProps & { onSet(v: { since?: string; until?: string }): boolean; inWorld?: boolean }) {
   const { form } = useLiveForm(r => {
     const tac = isTacSig.peek(), cal = calOf(worldSig.peek()?.meta?.calendar);
     return onSet({ since: r.when(cal, tac, p.id + "since"), until: r.when(cal, tac, p.id + "until") });
-  });
+  }, inWorld);
   return <div {...form} class="span2" data-own=""><SpanInputs {...p} /></div>;
 }
 

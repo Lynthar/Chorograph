@@ -2490,11 +2490,11 @@ describe("出图图例条目 legendItems", () => {
   const W = {
     meta: { mapKind: "tactical" as const },
     factions: [{ id: "f1", 名称: "秦", color: "#000" }, { id: "f2", 名称: "赵", color: "#fff", since: 200 }],
-    nodes: [{ id: "n1", type: "city", lon: 1, lat: 1, certainty: "inferred" },
-            { id: "n2", type: "city", lon: 2, lat: 2, certainty: "legend", since: 200 }],
+    nodes: [{ id: "n1", type: "city", faction: "f1", lon: 1, lat: 1, certainty: "inferred" },
+            { id: "n2", type: "city", faction: "f2", lon: 2, lat: 2, certainty: "legend", since: 200 }],
     edges: [{ from: "n1", to: "n2", type: "road", certainty: "legend" },
             { from: "n1", to: "n2", type: "wall", certainty: "inferred" }],
-    units: [{ id: "u1", kind: "linf", shape: "ci", track: [{ t: 0, lon: 1, lat: 1, st: "battle" }] },
+    units: [{ id: "u1", kind: "linf", shape: "ci", faction: "f1", track: [{ t: 0, lon: 1, lat: 1, st: "battle" }] },
             { id: "u2", kind: "lcav", shape: "tri", track: [{ t: 300, lon: 2, lat: 2 }] },
             { id: "u3", kind: "lcav", track: [{ t: 400, lon: 2, lat: 2, st: "standoff" }] }],
     decor: [], terrainOverrides: []
@@ -2503,7 +2503,7 @@ describe("出图图例条目 legendItems", () => {
 
   it("当刻不在场的不列（派系时段、未入场的部队、当刻无该状态）", () => {
     const at0 = legendItems(named, 0);
-    assert.deepStrictEqual(at0.facs.map(f => f.id), ["f1"], "f2 的时段还没开始");
+    assert.deepStrictEqual(at0.facs.map(f => f.id), ["f1"], "f2 唯一的城还没出现");
     assert.deepStrictEqual(at0.shapes, [{ shape: "ci", name: "步兵" }], "u2 在 t=300 才入场；没有在场的方块，辎重不列");
     assert.deepStrictEqual(at0.stats, ["battle"]);
     assert.strictEqual(at0.units, true);
@@ -2525,7 +2525,7 @@ describe("出图图例条目 legendItems", () => {
     assert.deepStrictEqual(off.facs.map(f => f.id), ["f1"], "派系还由地点/涂域撑着，不该跟着消失");
   });
 
-  it("派系行三层任一开着就列，全关才收（涂域/地点/部队都看不见时才谈不上「出现」）", () => {
+  it("派系行：涂域、地点、部队里还看得见它的就列，全关才收", () => {
     assert.deepStrictEqual(legendItems(W, 0, { politics: false, nodes: false }).facs.map(f => f.id), ["f1"]);
     assert.deepStrictEqual(legendItems(W, 0, { politics: false, nodes: false, units: false }).facs, []);
   });

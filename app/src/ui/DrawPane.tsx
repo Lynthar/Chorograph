@@ -3,6 +3,7 @@
    各子工具上下文（涂域派系/时段层、地形生态/高程、布景印章、连线类型、⏳新对象时段）
    语义自旧编辑面板原样转写；笔刷数值与画布上方 fprops 浮条同信号联动。 */
 import { CLIMATE_SWATCH } from "../core/climzone.ts";
+import { embeddedSrc } from "../core/util.ts";
 import { isGen2 } from "../core/gen2.ts";
 import { CLIMATE, CLIMATE_ORDER, DECOR, ECO, ECO_ORDER, EDGE_STYLE, LANDFORM, LANDFORM_ORDER, NODE_CATS, NODE_CAT_ORDER, NODE_STYLE, nodeCatOf, noteMarkChoices, parseComposite } from "../core/constants.ts";
 import { calOf, fmtWhenForm } from "../core/calendar.ts";
@@ -119,7 +120,7 @@ function TerrainCtx() {
     <>
       <div class="seg2">
         <button aria-pressed={axis === "lf"} title="只改地貌（平原/丘陵/山地…），生态保留；涂到之处的手雕高程一并复位" onClick={() => { terrainAxisSig.value = "lf"; }}>地貌</button>
-        <button aria-pressed={axis === "eco"} title="只改生态：地面色调/寻路代价 + 随笔落下真实布景印章（可单独选中调整）" onClick={() => { terrainAxisSig.value = "eco"; }}>生态</button>
+        <button aria-pressed={axis === "eco"} title="只改生态：地面色调与行军代价，边涂边落布景印章（可以单独选中调整）" onClick={() => { terrainAxisSig.value = "eco"; }}>生态</button>
         <button aria-pressed={axis === "height"} title={up ? "雕刻＝直接抬升 / 下切地势；造山、造盆地＝涂目标再点应用，山形与盆形由生成器的流程长出来" : "抬升/下切地势：等高线、读数与视域随之变，地貌与寻路不变"} aria-label={worldSig.value?.upliftDraft ? "高程，有没应用的目标" : undefined} onClick={() => { terrainAxisSig.value = "height"; }}>⛰ 高程{worldSig.value?.upliftDraft && <span style={{ color: "var(--q-zhu)" }}> ●</span>}</button>
         {!tac && <button aria-pressed={axis === "clim"} title="把一片涂成某种气候：配色、林线与雪线随之变，地貌、生态与寻路不变" onClick={() => { terrainAxisSig.value = "clim"; }}>气候</button>}
       </div>
@@ -157,7 +158,7 @@ function TerrainCtx() {
               </button>
             ))}
           </div>
-          <div class="hint">地貌留着；随笔落下的印章可以单独点选、删除。选「无」＝清掉生态</div>
+          <div class="hint">地貌留着；边涂边落下的印章可以单独点选、删除。选「无」＝清掉生态</div>
         </>
       ) : up ? (
         <>
@@ -260,12 +261,12 @@ function ErodeCtx() {
     <>
       <div class="sec" style={{ marginTop: "4px" }}>侵蚀<span class="mini">手动 · 笔落即最终</span></div>
       <button type="button" class="bt tr" id="erodeNow" disabled={!pend || busy}
-        title={busy ? "侵蚀计算中…" : pend ? "把现在的涂改收进底图，整图重算一遍侵蚀（可撤销）" : "没有还没收进底图的涂改"}
+        title={busy ? "侵蚀计算中…" : pend ? "把现在的涂改收进底图，整图重算一遍侵蚀（可撤销）" : "没有要收进底图的涂改"}
         onClick={() => {
           mutateWorld(w => { foldIntoErosion(w); }, { grid: true });
           showToast("已把涂改收进底图，整图重算侵蚀（进度见顶栏）", { undo: true });
         }}>⛰ 侵蚀</button>
-      <div class="hint">{pend ? "有涂改还没收进底图：" : "没有未收进底图的涂改。"}{pend && <>点<b>侵蚀</b>给它们刻出沟谷，整图重算一遍</>}</div>
+      <div class="hint">{pend ? "有涂改还没收进底图：" : "没有要收进底图的涂改"}{pend && <>点<b>侵蚀</b>给它们刻出沟谷，整图重算一遍</>}</div>
     </>
   );
 }
@@ -285,7 +286,7 @@ function DecorCtx() {
   const stamp = (a: Asset, tip: string, del: () => void) => (
     <span key={a.id} class={"stamp tr" + (!erase && kind === "img:" + a.id ? " on" : "")}>
       <button type="button" class="main tr" title={a.name || "印章"} aria-label={`印章「${a.name || "未命名"}」`} aria-pressed={!erase && kind === "img:" + a.id} onClick={() => pick("img:" + a.id)}>
-        <img src={a.src} alt="" />
+        <img src={embeddedSrc(a.src)} alt="" />
       </button>
       <button type="button" class="del tr" title={tip} aria-label={`${tip}：「${a.name || "未命名"}」`} onClick={del}>✕</button>
     </span>
@@ -395,7 +396,7 @@ function EraCtx() {
         <span class="mini"><input type="checkbox" checked={era.on}
           onChange={e => { eraNewSig.value = { ...eraNewSig.peek(), on: (e.currentTarget as HTMLInputElement).checked }; noteSpan(); }} /></span>
       </label>
-      {era.on && <SpanOwn id="era_" name="新画对象的时段" span={era} setNow={() => { eraSinceNow(); noteSpan(); }} onSet={v => {
+      {era.on && <SpanOwn id="era_" name="新画对象的时段" span={era} inWorld={false} setNow={() => { eraSinceNow(); noteSpan(); }} onSet={v => {
         const e = { ...eraNewSig.peek() };
         putSpan(e, v);
         eraNewSig.value = { on: e.on, since: e.since ?? null, until: e.until ?? null };
@@ -427,7 +428,7 @@ export function DrawPane() {
         ))}
       </div>
       {(sub === "select" || sub === "label") && <div class="hint">{sub === "select"
-        ? "点选；拖着移动；空白处拖＝框选；方向键微调，Delete 删除"
+        ? "点选，拖着移动；空白处拖＝框选。选中了地点或框选时方向键微调；Delete 删除"
         : isTacSig.value ? "点空白处落一条文字，或选一种记号，记留在地上的事。两军之间的线在「军」里画，跟着部队走的状态在部队的「动向」里"
         : "点空白处落一条文字，内容与字号在检查器里改"}</div>}
       {sub === "add" && <AddCtx />}

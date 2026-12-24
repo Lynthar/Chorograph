@@ -50,6 +50,9 @@ export function hexA(hex: string | undefined, a: number): string {
   return c ? `rgba(${c[0]},${c[1]},${c[2]},${a})` : hex || "#888";
 }
 
+/** 能直接交给图片的地址：只认内嵌的（data: / blob:）。存档里写着外链的一律不取——取了就是打开别人的图时向外发请求 */
+export const embeddedSrc = (s: unknown): string | undefined => typeof s === "string" && /^(data|blob):/.test(s) ? s : undefined;
+
 /** 数据色底上写字用白还是黑：白字对比度够 4.5:1（WCAG AA）就白，否则黑——两者至少有一个够。底色读不出按白 */
 export function inkOn(hex: string | undefined): "#fff" | "#000" {
   const c = hexRGB(hex);
@@ -57,6 +60,12 @@ export function inkOn(hex: string | undefined): "#fff" | "#000" {
   const [r, g, b] = c.map(v => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
   return 1.05 / (0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05) >= 4.5 ? "#fff" : "#000";
 }
+
+/** 写不成字的值：对象，或装着对象、数组的数组（只看一层：嵌得再深也不递归） */
+export const noText = (v: unknown): boolean => {
+  const obj = (x: unknown): boolean => typeof x === "object" && x !== null;
+  return Array.isArray(v) ? v.some(obj) : obj(v);
+};
 
 /** 存档里的数量级离谱：绝对值超过 cap（数字串同判；不是数的不归它管） */
 export const overMag = (v: unknown, cap: number): boolean => Math.abs(+(v as number)) > cap;

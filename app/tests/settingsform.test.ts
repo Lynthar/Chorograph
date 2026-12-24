@@ -2,10 +2,10 @@
    控件的值就是这里的字符串；组件怎么渲染不在这里测。 */
 import { beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { appForm, applyForm, carriedMeta, createForm, newTerrain, newWorld, sizeMeta, sizeReadout, snapBox, switchMarch, type CreateCtx, type Form } from "../src/app/settingsform.ts";
+import { appForm, applyForm, carriedMeta, createForm, newTerrain, newWorld, sizeMeta, sizeReadout, snapBox, switchMarch, type CreateCtx, type Form, yearIssue } from "../src/app/settingsform.ts";
 import { blankWorld, normalizeWorld } from "../src/core/world.ts";
 import { blankTacticalWorld } from "../src/core/tactical.ts";
-import { gridVerSig, readOnlySig, selSig, setWorldState, toastSig, undoWorld, worldSig } from "../src/app/state.ts";
+import { canRedoSig, canUndoSig, editVerSig, gridVerSig, readOnlySig, selSig, setWorldState, toastSig, toastUndoable, redoWorld, undoWorld, worldSig } from "../src/app/state.ts";
 import { MARCH_STAMP } from "../src/core/units.ts";
 import { validateWorld } from "../src/core/validate.ts";
 import type { Meta, TerrainSnap, World } from "../src/core/types.ts";
@@ -43,12 +43,23 @@ describe("打开设置什么都不改就点「应用」", () => {
     ["战场模板图", template],
     ["侵蚀手动档、带没收进底图的涂改", () => strategic({ relief: 0.5, erode: "base" }, { baseOverrides: { height: [], uplift: [] }, heightOverrides: [{ lon: 105, lat: 34, dh: 0.1, step: 0.1 }] })]
   ];
-  for (const [name, mk] of shapes) it(name + "：世界零改动、不重建网格", () => {
+  /** 应用之后：世界、网格、撤销栈与保存都没动，回执说没有改动、不带撤销 */
+  const nothing = (mk: () => World, change: Form = {}): void => {
     open(mk());
-    const before = structuredClone(now()), ver = gridVerSig.peek();
-    apply();
+    const before = structuredClone(now()), ver = gridVerSig.peek(), edits = editVerSig.peek();
+    assert.strictEqual(apply(change), "没有要应用的改动");
     assert.deepStrictEqual(now(), before);
-    assert.strictEqual(gridVerSig.peek(), ver);
+    assert.deepStrictEqual([gridVerSig.peek(), editVerSig.peek(), canUndoSig.peek(), toastUndoable(toastSig.peek()!)], [ver, edits, false, false]);
+  };
+  for (const [name, mk] of shapes) it(name + "：世界零改动、不重建网格、不多一步撤销", () => nothing(mk));
+  it("碰过、落下来还是原样的框也算没改：清空种子、名称前后加空格", () => { nothing(() => v2(), { genSeed: "" }); nothing(() => strategic(), { 名称: " 图 " }); });
+  it("撤过的那一步还重做得回来", () => {
+    open(strategic());
+    apply({ 名称: "乙" }); undoWorld();
+    apply();
+    assert.strictEqual(canRedoSig.peek(), true);
+    redoWorld();
+    assert.strictEqual(now().meta.名称, "乙");
   });
 });
 
@@ -202,7 +213,26 @@ describe("按面板建新图", () => {
     const child = structuredClone(m); delete child.tpl; delete child.tplSeed;
     assert.strictEqual(create(child, true).meta.terrain, "plain");
   });
-  it("战役年份六位数照收，大到折成日数记不下的按没填", () => assert.deepStrictEqual(["-999999", "1e300"].map(byear => create(null, true, { byear }).meta.battleYear), [-999999, 0]));
+  it("战役年份收年与年-月，六位数照收；读不出、带日、大到折成日数记不下的都报原因，没填的不报", () => {
+    const issue = (cal: string, byear: string, tac = true): string => { const c = ctx(null, tac); return yearIssue({ ...c.shown, cal, byear }, c); };
+    for (const [cal, y] of [["earth", "1815"], ["earth", " 前204 "], ["earth", "1815-6"], ["earth", "1815年6月"], ["earth", ""], ["default", "3107"], ["default", "3107-3"], ["default", "3107.5"], ["default", "-999999"], ["default", "  "]]) assert.strictEqual(issue(cal, y), "", y);
+    assert.strictEqual(create(null, true, { byear: "-999999" }).meta.battleYear, -999999);
+    assert.strictEqual(issue("earth", "1815-6-18"), "日期无法识别：1815-6-18　这一格写年或年-月，如 1815 / 前204-8");
+    assert.strictEqual(issue("earth", "abc"), "日期无法识别：abc　这一格写年或年-月，如 1815 / 前204-8");
+    assert.strictEqual(issue("default", "3107-6-18"), "日期无法识别：3107-6-18　这一格写年或年-月，如 3107 / 3107-3", "不只读开头那截数");
+    assert.strictEqual(issue("default", "1e300"), "时刻太大，记不下：1e300　这一格写年或年-月，如 3107 / 3107-3");
+    for (const s of ["1815-13", "1815/0"]) assert.match(issue("earth", s), /^日期无法识别/, s);
+    assert.strictEqual(issue("earth", "abc", false), "", "战略图没有这一格");
+  });
+  it("战役年份跟着重开的面板带回来：公历的公元前后、内置历法的年与年月；没填的还是空的", () => {
+    for (const [cal, byear, shown] of [["earth", "1815", "1815"], ["earth", "-260", "前261"], ["earth", "前204-3", "前204-3"], ["default", "3107", "3107"], ["default", "3107-3", "3107-3"], ["default", "", ""]] as const) {
+      const m = create(null, true, { cal, byear }).meta, again = createForm(m, true, SEED0, "");
+      assert.strictEqual(again.byear, shown);
+      const got = create(m, true, { cal }).meta;
+      assert.deepStrictEqual([got.battleYear, got.tacSpan], [m.battleYear, m.tacSpan], byear);
+    }
+    assert.strictEqual(createForm(strategic().meta, true, SEED0, "").byear, "", "从战略图来的没有这一项");
+  });
   it("战术战场选的气候建出来就有", () => assert.strictEqual(create(null, true, { climate: "polar" }).meta.climate, "polar"));
   it("清空了的框照打开面板时那个数建，读数报的就是建出来的那张", () => {
     const m = blankTacticalWorld({ 名称: "战场", lon: 114, lat: 38, diaKm: 60, battleYear: 5 }, TODAY).meta;
