@@ -1,5 +1,5 @@
 /* 连线与作战线（自 overlay.ts 原样拆出，行为不变）：
-   河流三层描边（选中红晕/白衬底/河蓝；真宽过门槛的段由地形渲染器当水画，见 render/rivers）、官道双线、商路紫点线、工事墨石齿线（2026-07 特化柱B）；
+   河流三层描边（选中红晕/白衬底/河蓝；真宽过门槛的段由地形渲染器当水画，见 render/rivers）、官道双线、轨道黑白相间、商路紫点线、工事墨石齿线（2026-07 特化柱B）；
    作战线 攻势=末端实心箭头 / 防线=行进方向左侧齿线（reverse 翻面）。 */
 import { EDGE_STYLE, RANK_KM_PX, certaintyStyle } from "../core/constants.ts";
 import { tget } from "../core/util.ts";
@@ -245,7 +245,19 @@ function strokeWall(ctx: CanvasRenderingContext2D, pts: [number, number][], sele
   for (const t of wallTeeth(pts, 9, 4.5, rev)) { ctx.beginPath(); ctx.moveTo(t.x, t.y); ctx.lineTo(t.tx, t.ty); ctx.stroke(); }
 }
 
-/** 投影后折线整体在画布外＝跳过（自由画河/工事的视口裁剪；经典边沿用端点裁剪） */
+/** 轨道：深色线里嵌一段段纸色，黑白相间（描当前路径）。可靠性虚线时深色线断开，每一段正中留一小截纸色，仍认得出是轨道 */
+const RAIL_SEG = 7, RAIL_INK = "#fbf7ea";
+function strokeRail(ctx: CanvasRenderingContext2D, st: { color: string; w: number }, selected: boolean, dash: number[] | null): void {
+  if (selected) { ctx.strokeStyle = "rgba(192,57,43,.35)"; ctx.lineWidth = st.w + 5; ctx.stroke(); }
+  const on = RAIL_SEG * 2, off = 6, core = RAIL_SEG - 1;
+  if (dash) ctx.setLineDash([on, off]);
+  ctx.strokeStyle = st.color; ctx.lineWidth = st.w; ctx.stroke();
+  ctx.setLineDash(dash ? [core, on + off - core] : [RAIL_SEG, RAIL_SEG]); ctx.lineDashOffset = dash ? (core - on) / 2 : 0;
+  ctx.strokeStyle = RAIL_INK; ctx.lineWidth = st.w * 0.48; ctx.stroke();
+  ctx.setLineDash([]); ctx.lineDashOffset = 0;
+}
+
+/** 投影后折线整体在画布外＝跳过（自由折线的视口裁剪；经典边沿用端点裁剪） */
 function offscreenPts(pp: [number, number][], cam: Camera): boolean {
   let minx = Infinity, maxx = -Infinity, miny = Infinity, maxy = -Infinity;
   for (const p of pp) { if (p[0] < minx) minx = p[0]; if (p[0] > maxx) maxx = p[0]; if (p[1] < miny) miny = p[1]; if (p[1] > maxy) maxy = p[1]; }
@@ -275,18 +287,31 @@ function strokeEdge(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta | und
     if (!offscreenPts(pp, cam)) strokeWall(ctx, pp, selected, !!e.reverse, dash);
     return;
   }
-  if (!e.from || !e.to) return;      // 经典边必有两端（自由画河/工事已在上分支处理）
-  const a = byId.get(e.from), b = byId.get(e.to); if (!a || !b) return;
-  const [x1, y1] = project(cam, a.lon, a.lat), [x2, y2] = project(cam, b.lon, b.lat);
-  if (Math.max(x1, x2) < 0 || Math.min(x1, x2) > cam.w || Math.max(y1, y2) < 0 || Math.min(y1, y2) > cam.h) return;
-  if (e.type === "river") {          // 经典 from/to 河：确定性曲流（对齐旧 drawRivers：白衬底+河蓝，选中红晕）
-    const wpx = riverWpx(meta, cam, e);
-    if (riverDrawn(wpx)) strokeRiver(ctx, meander(a, b, e.from + e.to).map(p => project(cam, p[0], p[1])), wpx, selected, dash);
-  } else if (e.type === "wall") {    // 锚定工事（两端点直线；UI 只产自由画，此形态供手编数据）
-    strokeWall(ctx, [[x1, y1], [x2, y2]], selected, !!e.reverse, dash);
+  let pp: [number, number][];
+  if (Array.isArray(e.pts) && e.pts.length >= 2) {   // 自由折线的道路 / 轨道 / 商路
+    pp = projectSeq(cam, e.pts);
+    if (offscreenPts(pp, cam)) return;
+    ctx.lineJoin = "round";
+  } else {
+    if (!e.from || !e.to) return;      // 连两个地点的边必有两端
+    const a = byId.get(e.from), b = byId.get(e.to); if (!a || !b) return;
+    const [x1, y1] = project(cam, a.lon, a.lat), [x2, y2] = project(cam, b.lon, b.lat);
+    if (Math.max(x1, x2) < 0 || Math.min(x1, x2) > cam.w || Math.max(y1, y2) < 0 || Math.min(y1, y2) > cam.h) return;
+    if (e.type === "river") {          // 经典 from/to 河：确定性曲流（对齐旧 drawRivers：白衬底+河蓝，选中红晕）
+      const wpx = riverWpx(meta, cam, e);
+      if (riverDrawn(wpx)) strokeRiver(ctx, meander(a, b, e.from + e.to).map(p => project(cam, p[0], p[1])), wpx, selected, dash);
+      return;
+    }
+    pp = [[x1, y1], [x2, y2]];
+  }
+  const path = (): void => { ctx.beginPath(); pp.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); };
+  if (e.type === "wall") {           // 锚定工事（两端点直线；UI 只产自由画，此形态供手编数据）
+    strokeWall(ctx, pp, selected, !!e.reverse, dash);
+  } else if (e.type === "rail") {
+    path(); strokeRail(ctx, st, selected, dash);
   } else if (e.type === "road") {    // 官道双线（可靠性虚线两层同步，否则亮线从缺口透出）
     ctx.globalAlpha *= 0.9;
-    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2);
+    path();
     if (selected) { ctx.strokeStyle = "rgba(192,57,43,.35)"; ctx.lineWidth = st.w + 5; ctx.stroke(); }
     if (dash) ctx.setLineDash(dash);
     ctx.strokeStyle = st.color; ctx.lineWidth = st.w * 0.85; ctx.stroke();
@@ -294,7 +319,7 @@ function strokeEdge(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta | und
     ctx.setLineDash([]);
   } else {                           // 商路：紫点线（可靠性时换长虚，与本型点线可辨）
     ctx.globalAlpha *= 0.9;
-    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2);
+    path();
     if (selected) { ctx.setLineDash([]); ctx.strokeStyle = "rgba(192,57,43,.35)"; ctx.lineWidth = st.w + 5; ctx.stroke(); }
     ctx.strokeStyle = st.color; ctx.lineWidth = st.w * 0.55; ctx.setLineDash(dash || [3, 4]); ctx.stroke(); ctx.setLineDash([]);
   }
@@ -302,7 +327,7 @@ function strokeEdge(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta | und
 
 /** riverHeads 里顶替没画出来的连线的占位（不是河，不占端点） */
 const NO_EDGE: Edge = { type: "road" };
-/** 连线（道路/河流/商路/工事）；选中的一条垫红晕（对齐旧 isSelEdge）。单相机（overlay 拷贝循环内调用）。
+/** 连线（道路/轨道/河流/商路/工事）；选中的一条垫红晕（对齐旧 isSelEdge）。单相机（overlay 拷贝循环内调用）。
     可靠性（柱B）：逐边 save/restore 施 alpha 与虚线——确证＝dash null + alpha 1 ＝旧渲染逐位。
     rv＝地形渲染器本帧当水画的河（renderer.terrainOpts 给的那一份；缺省＝没画，宽河也画成线） */
 export function drawEdges(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta | undefined,

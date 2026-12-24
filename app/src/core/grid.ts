@@ -5,6 +5,7 @@ import { seedTerrain } from "./terrain.ts";
 import { gen2Fine, isGen2 } from "./gen2.ts";
 import { allComposites, canonComposite } from "./constants.ts";
 import { activeAt } from "./time.ts";
+import { segClipRect } from "./geometry.ts";
 import { kmPerDeg } from "./geo.ts";
 import { SCALE_PROFILES, scaleProfile } from "./scale.ts";
 import type { FieldGeom } from "./elev.ts";
@@ -187,7 +188,7 @@ export function overrideDiff(a: TerrainOverride[] | undefined, b: TerrainOverrid
   return out;
 }
 
-/** 官道降低沿途寻路代价：当年生效的道路连线按 40 段插值标记所经格（"r,c"） */
+/** 官道降低沿途寻路代价：当年生效的道路连线（连两个地点的直线，或自由折线逐段）标记所经格（"r,c"） */
 export function roadCellSet(nodes: WorldNode[], edges: Edge[], yearNow: number, grid: Grid): Set<string> {
   /* ⚠ 建索引而非 `nodes.find`：本函数在**每次网格重建、拨年与编辑**后都跑（host 与 boot 两个调用点），
      原先每条 road 边查两次、每次 O(N)——几千地点 + 上千官道即每次拨年千万次字符串比较，拖时间轴直接卡住。
@@ -197,9 +198,7 @@ export function roadCellSet(nodes: WorldNode[], edges: Edge[], yearNow: number, 
   for (const n of nodes) if (!idx.has(n.id)) idx.set(n.id, n);
   const byId = (id: string) => idx.get(id);
   const s = new Set<string>();
-  edges.filter(e => e.type === "road" && activeAt(e, yearNow)).forEach(e => {
-    if (!e.from || !e.to) return;   // 道路必有两端；自由画河（pts、无 from/to）不入官道格
-    const a = byId(e.from), b = byId(e.to); if (!a || !b) return;
+  const mark = (a: { lon: number; lat: number }, b: { lon: number; lat: number }): void => {
     if (grid.step >= 1) {
       /* 1° 及更粗的网格：40 段定数采样（黄金基准逐位不变）。⚠ 判据是**格粗不粗**不是图种
          （2026-08-12 正名）——战略图开了网格密度即走下面的精确走格，那正是对的：40 段在细网格上
@@ -230,6 +229,21 @@ export function roadCellSet(nodes: WorldNode[], edges: Edge[], yearNow: number, 
       s.add(cy + "," + cx);
     }
     s.add(gy + "," + gx);   // 端点恰落格线时浮点可致提前收尾——终点格（乙地所在格）恒补
-  });
+  };
+  const { bb } = grid;
+  for (const e of edges) {
+    if (e.type !== "road" || !activeAt(e, yearNow)) continue;
+    if (Array.isArray(e.pts) && e.pts.length >= 2) {
+      /* 折线先裁进图幅再逐格走：点的坐标来自存档，一段伸到天边的线不裁＝逐格走到停不下来 */
+      for (let i = 1; i < e.pts.length; i++) {
+        const [x0, y0] = e.pts[i - 1], [x1, y1] = e.pts[i], t = segClipRect(x0, y0, x1, y1, bb.lonMin, bb.latMin, bb.lonMax, bb.latMax);
+        if (t) mark({ lon: x0 + (x1 - x0) * t[0], lat: y0 + (y1 - y0) * t[0] }, { lon: x0 + (x1 - x0) * t[1], lat: y0 + (y1 - y0) * t[1] });
+      }
+      continue;
+    }
+    if (!e.from || !e.to) continue;
+    const a = byId(e.from), b = byId(e.to);
+    if (a && b) mark(a, b);
+  }
   return s;
 }

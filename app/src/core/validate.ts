@@ -121,10 +121,9 @@ function objectChecks(F: Report, W: Report, hasFaction: (id: string) => boolean,
     checkTimed(p, n);
   };
   const checkEdge = (p: string, e: Rec): void => {
-    const free = Array.isArray(e.pts) && (e.pts as unknown[]).length >= 2;   // 自由折线（河流/工事）：pts 折线、无端点
+    const free = Array.isArray(e.pts) && (e.pts as unknown[]).length >= 2;   // 自由折线：pts 折线、无端点
     if (Array.isArray(e.pts) && (e.pts as unknown[]).length > 100000) F(`${p}.pts`, "折线点数过多（疑损坏或恶意档）");   // 逐帧遍历的嵌套数组同吃量级闸
-    if (free) { if (e.type !== "river" && e.type !== "wall") W(`${p}.pts`, "只有河流与工事可用自由折线 pts"); }
-    else for (const end of ["from", "to"]) if (!hasNode(String(e[end]))) W(`${p}.${end}`, `连线引用了不存在的地点「${String(e[end])}」`);
+    if (!free) for (const end of ["from", "to"]) if (!hasNode(String(e[end]))) W(`${p}.${end}`, `连线引用了不存在的地点「${String(e[end])}」`);
     if (e.ws != null) {   // 逐点河宽：normalize 同判（随 pts 一起剔，对不上就删键、按整条河宽画）
       if (Array.isArray(e.ws) && (e.ws as unknown[]).length > 100000) F(`${p}.ws`, "逐点河宽过长（疑损坏或恶意档）");
       else if (!Array.isArray(e.ws) || !Array.isArray(e.pts) || (e.ws as unknown[]).length !== (e.pts as unknown[]).length || !(e.ws as unknown[]).every(v => isNum(v) && v > 0))

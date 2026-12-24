@@ -31,7 +31,7 @@ import { tget } from "../core/util.ts";
 
 /** 新壳已实现的图层子集（未实现的不出现在面板上）。ranges/vision/radar 为战术图专属（tacOnly）；
     units 两种图都画（2026-07-31 起战略图可摆基础部队） */
-export const IMPL_LAYERS = ["terrain", "contour", "spots", "decor", "graticule", "politics", "range", "road", "river", "trade", "wall", "nodes", "labels", "notes", "events", "arrows", "units", "ranges", "vision", "radar"];
+export const IMPL_LAYERS = ["terrain", "contour", "spots", "decor", "graticule", "politics", "range", "road", "rail", "river", "trade", "wall", "nodes", "labels", "notes", "events", "arrows", "units", "ranges", "vision", "radar"];
 
 export const worldSig = signal<World | null>(null);
 export const yearSig = signal(3107);
@@ -565,7 +565,7 @@ export function pickEditSub(s: EditSub): void {
 
 /** 子工具 → 产出所落图层：切入时若对应图层隐藏则自动打开——否则放置成「看不见的幽灵编辑」
     （拾取/擦除已按层门控，此处补放置侧）。label 要过 nodes 总门+notes 子门，两层都保；
-    连线按当前线型落 road/river/trade（线型 id 与图层 id 同名）。 */
+    连线按当前线型落（线型 id 与图层 id 同名）。 */
 const SUB_LAYERS: Partial<Record<EditSub, string[]>> = {
   add: ["nodes"], paint: ["politics"], terrain: ["terrain", "decor"], decor: ["decor"],   // 地形含生态轴：落下的真实印章在 decor 层，须亮出
   label: ["nodes", "notes"], unit: ["units"],
@@ -579,8 +579,12 @@ export function revealLayersFor(s: EditSub): void {
 
 /** 连线线型切换：换型即把该型图层亮出来（与切子工具同一契约） */
 export function pickLinkType(tp: Edge["type"]): void {
-  batch(() => { linkTypeSig.value = tp; revealLayersFor("link"); });
+  batch(() => { linkTypeSig.value = tp; if (linkFreeNow()) linkFromSig.value = null; revealLayersFor("link"); });
 }
+/** 道路 / 轨道 / 商路的画法：连两地（直线）或手画（折线） */
+export function setLinkFree(on: boolean): void { batch(() => { linkFreeSig.value = on; linkFromSig.value = null; }); }
+/** 当前线型是不是按住拖一笔画出来的：河流与工事恒是，其余看 linkFreeSig */
+export function linkFreeNow(): boolean { const t = linkTypeSig.value; return t === "river" || t === "wall" || linkFreeSig.value; }
 
 /* —— 界面偏好：主题（亮·素笺默认/暗·漆）×密度（浏览·松/兵棋·紧）两轴 + 出图图例开关
    + 出图清晰度（像素密度倍数 1–4，取景不变）+ 山影深浅（晕渲夸张倍率 RELIEF_STEPS，乘在
@@ -679,6 +683,7 @@ effect(() => {
 });
 export const linkTypeSig = signal<Edge["type"]>("road");
 export const linkFromSig = signal<string | null>(null);   // 连线工具：已选起点地点 id
+export const linkFreeSig = signal(false);                 // 连线工具：道路 / 轨道 / 商路手画折线（缺省连两地）；读它走 linkFreeNow
 export const armSig = signal<Arm>("land");
 /* —— 派系涂域画笔 —— */
 export const paintFactionSig = signal<string | null>(null);   // 涂给谁

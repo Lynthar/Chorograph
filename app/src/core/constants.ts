@@ -62,6 +62,8 @@ export const LAYERS: LayerDef[] = [
   { id: "politics", 名: "政治·派系范围", on: true },
   { id: "range", 名: "地点范围", on: true },
   { id: "road", 名: "道路", on: true },
+  /* 轨道（2026-12-23，平价白名单）：铁路一类的线；只是标注，寻路不吃 */
+  { id: "rail", 名: "轨道", on: true },
   { id: "river", 名: "河流", on: true },
   { id: "trade", 名: "商路·经济", on: true },
   /* 工事（2026-07 特化柱B，平价白名单）：壁垒/长城/堑壕/岸线线型——不设 tacOnly（长城属战略语汇） */
@@ -81,12 +83,12 @@ export const LAYERS: LayerDef[] = [
   { id: "radar", 名: "军事·雷达覆盖", on: true, tacOnly: true }
 ];
 export const PRESETS: Record<string, Record<string, 1>> = {
-  "政治": { terrain: 1, politics: 1, range: 1, road: 1, nodes: 1, labels: 1, notes: 1 },
-  "军事": { terrain: 1, politics: 1, range: 1, road: 1, river: 1, wall: 1, nodes: 1, labels: 1, notes: 1, events: 1, arrows: 1, units: 1, ranges: 1, vision: 1, radar: 1 },
-  "经济": { terrain: 1, road: 1, river: 1, trade: 1, range: 1, nodes: 1, labels: 1, notes: 1 },
+  "政治": { terrain: 1, politics: 1, range: 1, road: 1, rail: 1, nodes: 1, labels: 1, notes: 1 },
+  "军事": { terrain: 1, politics: 1, range: 1, road: 1, rail: 1, river: 1, wall: 1, nodes: 1, labels: 1, notes: 1, events: 1, arrows: 1, units: 1, ranges: 1, vision: 1, radar: 1 },
+  "经济": { terrain: 1, road: 1, rail: 1, river: 1, trade: 1, range: 1, nodes: 1, labels: 1, notes: 1 },
   "地理": { terrain: 1, contour: 1, spots: 1, decor: 1, graticule: 1, river: 1, range: 1, nodes: 1, labels: 1, notes: 1 },
-  "战术": { terrain: 1, contour: 1, spots: 1, decor: 1, road: 1, river: 1, wall: 1, range: 1, nodes: 1, labels: 1, notes: 1, events: 1, arrows: 1, units: 1, ranges: 1, vision: 1, radar: 1 },   // contour: 战场地文=棱线/凹路,等高线即战术图的骨架（2026-07 特化 P0 白名单）；wall=柱B 同批白名单
-  "全部": { terrain: 1, contour: 1, spots: 1, decor: 1, graticule: 1, politics: 1, range: 1, road: 1, river: 1, trade: 1, wall: 1, nodes: 1, labels: 1, notes: 1, events: 1, arrows: 1, units: 1, ranges: 1, vision: 1 }
+  "战术": { terrain: 1, contour: 1, spots: 1, decor: 1, road: 1, rail: 1, river: 1, wall: 1, range: 1, nodes: 1, labels: 1, notes: 1, events: 1, arrows: 1, units: 1, ranges: 1, vision: 1, radar: 1 },   // contour: 战场地文=棱线/凹路,等高线即战术图的骨架（2026-07 特化 P0 白名单）；wall=柱B 同批白名单
+  "全部": { terrain: 1, contour: 1, spots: 1, decor: 1, graticule: 1, politics: 1, range: 1, road: 1, rail: 1, river: 1, trade: 1, wall: 1, nodes: 1, labels: 1, notes: 1, events: 1, arrows: 1, units: 1, ranges: 1, vision: 1 }
 };
 
 /* 地点类型（11 类）→ 记号。rank 控制随缩放显隐：0=永远可见…4=贴近才见 */
@@ -186,10 +188,11 @@ export const EVENT_TMPL: Record<string, string> = {
    判据 km/px ＝ degPerPx × 每度公里，与画面左下比例尺读数同一口径（投影里两处 cos 正好抵消）。 */
 export const RANK_KM_PX = [Infinity, 22, 13, 7.2, 5];
 
-/* 连线样式：道路=双线、河流=蓝曲流、商路=紫点线；工事=墨石齿线（2026-07 特化柱B，additive——
-   壁垒/长城/堑壕/岸线同一线型，渲染先行**寻路不吃**，画法见 render/edges.strokeWall） */
+/* 连线样式：道路=双线、轨道=黑白相间、河流=蓝曲流、商路=紫点线；工事=墨石齿线（2026-07 特化柱B，additive——
+   壁垒/长城/堑壕/岸线同一线型）。只有道路给寻路提速（core/grid.roadCellSet），别的都不进寻路 */
 export const EDGE_STYLE: Record<string, { color: string; w: number; 名: string }> = {
   road: { color: "#6f5228", w: 3.6, 名: "道路" },
+  rail: { color: "#3a3a40", w: 3.6, 名: "轨道" },
   river: { color: "#3f7fc4", w: 2.6, 名: "河流" },
   trade: { color: "#a03aa0", w: 2.4, 名: "商路" },
   wall: { color: "#55504a", w: 2.8, 名: "工事" }

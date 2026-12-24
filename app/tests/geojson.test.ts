@@ -10,7 +10,11 @@ import {
 import { eachPaintCenter } from "../src/core/territory.ts";
 import { mapFrame } from "../src/core/frame.ts";
 import { validateWorld } from "../src/core/validate.ts";
-import type { BBox } from "../src/core/types.ts";
+import { EDGE_STYLE } from "../src/core/constants.ts";
+import { project, type Camera } from "../src/core/projection.ts";
+import { drawEdges } from "../src/render/edges.ts";
+import { pickEdge } from "../src/render/pick.ts";
+import type { BBox, Meta, World } from "../src/core/types.ts";
 
 const BB4: BBox = { lonMin: 0, lonMax: 4, latMin: 0, latMax: 4 };
 const feat = (geometry: unknown, properties: Record<string, unknown> = {}) => ({ type: "Feature", geometry, properties });
@@ -316,9 +320,19 @@ describe("转换（convertGeoJSON）", () => {
     assert.deepEqual([v.fatal, v.warnings], [[], ["factions[0].paint[0]", "nodes[0]", "edges[0]", "edges[1]"].map(path => ({ path, msg: never }))]);
   });
 
-  it("线只落自由折线画得出来的类型——道路/商路要挂两端地点，导进来的线没有地点可挂", () => {
-    // render/edges 里只有 river 与 wall 这两支认无端点的 pts；落成别的＝存得下也导得进，就是不显示
-    assert.deepEqual(GEO_LINE_TYPES, ["river", "wall"]);
+  it("线落成哪一型都是自由折线，且那一型真画得出来、点得中——否则存得下也导得进，就是不显示", () => {
+    assert.deepEqual([...GEO_LINE_TYPES].sort(), Object.keys(EDGE_STYLE).sort());
+    const cam: Camera = { lon0: 0.5, lat0: 0.5, degPerPx: 0.01, w: 400, h: 300, flat: true }, flat = { worldModel: "flat", kmPerDeg: 111 } as Meta;
+    for (const lineType of GEO_LINE_TYPES) {
+      const one = convertGeoJSON(scanGeoJSON(fc(feat({ type: "LineString", coordinates: [[0, 0], [0.5, 1], [1, 0]] })), GEO_CAPS), mapping({ lineType }), opts());
+      const w = { meta: flat, factions: [], nodes: [], edges: one.edges, decor: [], units: [] } as unknown as World;
+      let strokes = 0;
+      const ctx = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, { get: (t, k) => k in t ? t[k as string] : k === "stroke" || k === "fill" ? () => { strokes++; } : () => {}, set: (t, k, v) => { t[k as string] = v; return true; } });
+      drawEdges(ctx as unknown as CanvasRenderingContext2D, cam, flat, w, 0, new Map(), {}, null, undefined);
+      assert.ok(strokes > 0, `${lineType} 没画`);
+      const [x, y] = project(cam, 0.25, 0.5);   // 头一段的正中：河的柔化只动折角，这一点恒在线上；两端直连的线不经过它
+      assert.equal(pickEdge(cam, flat, w, 0, x, y)?.idx, 0, `${lineType} 点不中`);
+    }
     const m = guessMapping(scanGeoJSON(fc(feat({ type: "LineString", coordinates: [[0, 0], [1, 1]] })), GEO_CAPS));
     assert.ok(GEO_LINE_TYPES.includes(m.lineType), m.lineType);
     assert.ok(GEO_LINE_TYPES.includes(m.outlineType), m.outlineType);

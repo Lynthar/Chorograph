@@ -156,9 +156,9 @@ export interface WorldNode extends Timed {
 export interface NodeRange { 名称?: string; km: number; fire?: "direct" | "arc"; arcDeg?: number }
 
 export interface Edge extends Timed {
-  from?: string; to?: string;  // 经典边（道路/商路/锚端点河）必填；自由画河/工事用 pts、两端皆无
-  pts?: [number, number][];    // 自由折线（[lon,lat]…）：河流经 Chaikin 柔化、工事原样折线（防线有棱角）；旧 from/to 边走原路径
-  type: "road" | "river" | "trade" | "wall";   // wall=工事（2026-07 特化柱B，additive）：壁垒/长城/堑壕/岸线，寻路不吃
+  from?: string; to?: string;  // 连两个地点的边必填；自由折线用 pts、两端皆无
+  pts?: [number, number][];    // 自由折线（[lon,lat]…，各线型都能用，有它就不看 from/to）：河流经 Chaikin 柔化，其余原样折线
+  type: "road" | "rail" | "river" | "trade" | "wall";   // rail=轨道（铁路一类）、wall=工事（壁垒/长城/堑壕/岸线）；只有 road 进寻路
   名称?: string;
   widthM?: number;            // 河流真实水面宽（米）：按地理尺度渲染线宽（缺省=样式底宽 2.6px）
   ws?: number[];              // 逐点水面宽（米，与 pts 等长）：生成的河沿程变宽；表单改了 widthM 就删（改成整条一个宽）

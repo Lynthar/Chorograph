@@ -90,7 +90,6 @@ const CASES: Record<string, { w: unknown; fatal?: string[]; warnings?: string[] 
       "edges[0].type|未知连线类型「路」",
       "edges[0].certainty|未知可靠性档「x」（将按确证渲染）",
       "edges[0]|起讫倒置（起 5 ≥ 讫 5），该项在任何时刻都不会出现",
-      "edges[1].pts|只有河流与工事可用自由折线 pts",
       "edges[2].ws|逐点河宽与折线点数不符或有非正数，打开时忽略、按整条河宽画",
       "edges[2].mz|逐点曲流强度与折线点数不符或有非数，打开时忽略、不画弯",
       "edges[3].ws|逐点河宽与折线点数不符或有非正数，打开时忽略、按整条河宽画",

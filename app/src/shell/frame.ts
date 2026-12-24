@@ -98,7 +98,7 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
           octx.restore();
         }
       }
-      if (m === "edit" && ptr.opStroke && ptr.opStroke.free && ptr.opStroke.pts.length) {   // 自由画河/工事预览：型色线 + 橡皮筋到光标
+      if (m === "edit" && ptr.opStroke && ptr.opStroke.free && ptr.opStroke.pts.length) {   // 自由画线预览：型色线 + 橡皮筋到光标
         const pts = ptr.opStroke.pts.slice();
         if (ptr.mxy) { const ll = unproject(cam(), ptr.mxy[0], ptr.mxy[1]); pts.push([dataLon(ctx.meta, ll[0]), ll[1]]); }
         if (pts.length >= 2) {

@@ -164,11 +164,10 @@ export function scanGeoJSON(raw: unknown, caps: GeoCaps): GeoScan {
 
 /* —— 字段映射 —— */
 
-/* 无端点的自由折线只有河流与工事画得出来（render/edges 里就这两支认 pts）——道路与商路
-   必须挂 from/to 两个地点，而导进来的线没有地点可挂。故写死在类型上，免得又生一个
-   「存得下、导得进、就是不显示」的静默档。 */
-export type GeoLineType = Extract<Edge["type"], "river" | "wall">;
-export const GEO_LINE_TYPES: GeoLineType[] = ["river", "wall"];
+/* 导进来的线没有地点可挂，一律落成自由折线（pts）：render/edges 与 render/pick 对各线型都认 pts，
+   哪天有一型不认了就得从这里拿掉——否则「存得下、导得进、就是不显示」。 */
+export type GeoLineType = Edge["type"];
+export const GEO_LINE_TYPES: GeoLineType[] = ["river", "road", "rail", "trade", "wall"];
 
 export interface GeoMapping {
   name: string;        // 名称键（""＝不取名）

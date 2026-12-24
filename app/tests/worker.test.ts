@@ -114,6 +114,24 @@ describe("寻路（战术尺度）", () => {
       assert.ok(roads.has(row + "," + c), `沿线格 ${row},${c} 应为官道格（定数 40 段漏约 2/3）`);
     }
   });
+  it("roadCellSet：折线道路逐段标格，与同样走法的地点连线逐格相同；轨道与别的线型不标", () => {
+    const meta: Meta = { mapKind: "tactical", terrain: "plain", gridN: 140, bbox: { lonMin: 0, lonMax: 0.28, latMin: 0, latMax: 0.2 } };
+    const grid = buildGridCells(meta, [], 3100), P: [number, number][] = [[0.011, 0.101], [0.13, 0.177], [0.271, 0.033]];
+    const nodes = P.map((p, i) => ({ id: "n" + i, type: "city", lon: p[0], lat: p[1] }));
+    const want = roadCellSet(nodes, [{ from: "n0", to: "n1", type: "road" }, { from: "n1", to: "n2", type: "road" }], 3100, grid);
+    assert.ok(want.size > 150);
+    assert.deepEqual([...roadCellSet([], [{ type: "road", pts: P }], 3100, grid)].sort(), [...want].sort());
+    for (const type of ["rail", "trade", "wall", "river"] as const) assert.equal(roadCellSet([], [{ type, pts: P }], 3100, grid).size, 0, type);
+    assert.equal(roadCellSet([], [{ type: "road", pts: P, since: 4000 }], 3100, grid).size, 0, "不在时段里的不算");
+  });
+  it("roadCellSet：折线伸到图幅外的部分裁掉——伸到天边的一段也立刻算完，图里那截照标", () => {
+    const meta: Meta = { mapKind: "tactical", terrain: "plain", gridN: 140, bbox: { lonMin: 0, lonMax: 0.28, latMin: 0, latMax: 0.2 } };
+    const grid = buildGridCells(meta, [], 3100), row = Math.floor(0.101 / grid.step), t0 = performance.now();
+    const s = roadCellSet([], [{ type: "road", pts: [[-1e9, 0.101], [1e9, 0.101]] }, { type: "road", pts: [[5, 5], [9e9, 9e9]] }, { type: "road", pts: [[NaN, 0], [1, 1]] }], 3100, grid);
+    assert.ok(performance.now() - t0 < 500, "没裁＝逐格走到停不下来");
+    for (let c = 0; c < grid.cols; c++) assert.ok(s.has(row + "," + c), `第 ${c} 列`);
+    assert.ok([...s].every(k => { const [r, c] = k.split(",").map(Number); return r >= 0 && c >= 0 && r <= grid.rows && c <= grid.cols; }), "不标图幅外的格");
+  });
   it("astar：战术网格启发式可采纳,官道绕行取真最优（Dijkstra 神谕比对）", () => {
     /* 手搭 30×30 细网格（step 0.01<1 触发战术分支）,官道走「凵」字绕行:
        直线全平原代价 25、绕行官道 ≈22.5——旧启发式高估剩余代价,判直线先到即返回次优 */

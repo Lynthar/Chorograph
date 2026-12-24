@@ -1357,12 +1357,28 @@ describe("战场表达（柱B）：微地物/工事线/主帅", () => {
     assert.strictEqual(past.length, 4);
     for (const t of past) { close(t.x, 10); close(t.tx, 14.5); }   // 行进向下,左侧=+x
   });
-  it("validate：工事与河流可用自由折线 pts，道路带 pts 仍警告", () => {
-    const ok = validateWorld({ meta: {}, nodes: [], edges: [{ type: "wall", pts: [[1, 1], [2, 2]], reverse: true }] });
-    assert.strictEqual(ok.ok, true);
-    assert.deepStrictEqual(ok.warnings, []);
-    const bad = validateWorld({ meta: {}, nodes: [], edges: [{ type: "road", pts: [[1, 1], [2, 2]] }] });
-    assert.ok(bad.warnings.some(i => i.msg.includes("河流与工事")), "道路带 pts 应警告");
+  it("validate：各线型都可用自由折线 pts；没有 pts 又没有两端的照旧警告", () => {
+    for (const type of Object.keys(EDGE_STYLE)) {
+      const ok = validateWorld({ meta: {}, nodes: [], edges: [{ type, pts: [[1, 1], [2, 2]] }] });
+      assert.deepStrictEqual([ok.ok, ok.warnings], [true, []], type);
+    }
+    assert.strictEqual(validateWorld({ meta: {}, nodes: [], edges: [{ type: "rail" }] }).warnings.length, 2, "两端都悬空");
+  });
+  it("轨道：深色线里嵌纸色短段；推断的深色线断开、每段里仍留一截纸色；道路折线逐点相连", () => {
+    const cam: Camera = { lon0: 0, lat0: 0, degPerPx: 0.01, w: 400, h: 300, flat: true }, meta = { worldModel: "flat", kmPerDeg: 111 } as Meta;
+    const run = (e: Record<string, unknown>) => {
+      const log: { style: unknown; dash: number[]; pts: number }[] = []; let dash: number[] = [], n = 0;
+      const ctx = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, { set: (t, k, v) => { t[k as string] = v; return true; },
+        get: (t, k) => k in t ? t[k as string] : k === "setLineDash" ? (d: number[]) => { dash = d; } : k === "beginPath" ? () => { n = 0; } : k === "lineTo" || k === "moveTo" ? () => { n++; } : k === "stroke" ? () => { log.push({ style: t.strokeStyle, dash, pts: n }); } : () => {} });
+      drawEdges(ctx as unknown as CanvasRenderingContext2D, cam, meta, { meta, factions: [], nodes: [], decor: [], units: [], edges: [e] } as unknown as World, 0, new Map(), {}, null, undefined);
+      return log;
+    };
+    const pts = [[-1, 0], [0, 0.5], [1, 0]], sure = run({ type: "rail", pts }), guess = run({ type: "rail", pts, certainty: "inferred" });
+    assert.deepStrictEqual(sure.map(s => [s.pts, s.dash.length]), [[3, 0], [3, 2]], "一道实线、一道短段");
+    assert.strictEqual(sure[0].style, EDGE_STYLE.rail.color);
+    assert.deepStrictEqual(guess.map(s => s.dash.length), [2, 2]);
+    assert.strictEqual(guess[0].dash[0] + guess[0].dash[1], guess[1].dash[0] + guess[1].dash[1], "两层同一个周期，否则纸色会滑进断口里");
+    assert.deepStrictEqual(run({ type: "road", pts }).map(s => s.pts), [3, 3]);
   });
 });
 

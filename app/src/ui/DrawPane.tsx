@@ -14,8 +14,8 @@ import { useLayoutEffect } from "preact/hooks";
 import { addFaction, applyUplift, discardUplift, foldIntoErosion, putSpan, removePaintLayer } from "../app/editops.ts";
 import { stampPoolSig, poolAdd, poolRemove, fileToAsset } from "../app/stamps.ts";
 import type { Edge, Ecotype, Landform, Meta } from "../core/types.ts";
-import { addTypeSig, brushEraseSig, canRedoSig, canUndoSig, climPaintSig, decorKindSig, editObject, editSubSig, eraNewSig, erodePhaseSig, heightStepMSig, upliftPeakMSig, upliftModeSig, basinFloorMSig, isTacSig, linkFromSig, linkTypeSig,
-  mutateWorld, noteFormWarn, paintFactionSig, paintLayerSig, paintTerrainSig, parseWhenInput, pickEditSub, pickLinkType, redoWorld, selSig, showToast, terrainAxisOf, terrainAxisSig, undoWorld, worldSig,
+import { addTypeSig, brushEraseSig, canRedoSig, canUndoSig, climPaintSig, decorKindSig, editObject, editSubSig, eraNewSig, erodePhaseSig, heightStepMSig, upliftPeakMSig, upliftModeSig, basinFloorMSig, isTacSig, linkFreeSig, linkFromSig, linkTypeSig,
+  mutateWorld, noteFormWarn, paintFactionSig, paintLayerSig, paintTerrainSig, parseWhenInput, pickEditSub, pickLinkType, redoWorld, selSig, setLinkFree, showToast, terrainAxisOf, terrainAxisSig, undoWorld, worldSig,
   type EditSub } from "../app/state.ts";
 
 const SUBS: { s: EditSub; g: string; n: string }[] = [
@@ -328,6 +328,7 @@ function AddCtx() {
   );
 }
 
+const RAIL_NOTE = " · 轨道只是标注，不影响行军";
 /** 连线（线）：类型选择 + 起点状态（对齐旧 link 面板）。战术图不供商路（战场图上是战略语汇噪音;
     残留选中态由 boot 的守卫 effect 回落 road,与军工具非战术回落同规） */
 function LinkCtx() {
@@ -344,13 +345,19 @@ function LinkCtx() {
           </button>
         ))}
       </div>
+      {linkTypeSig.value !== "river" && linkTypeSig.value !== "wall" && <div class="seg" role="group" aria-label="画法">
+        <button type="button" class={"tbtn" + (linkFreeSig.value ? "" : " on")} aria-pressed={!linkFreeSig.value} onClick={() => setLinkFree(false)}>连两地</button>
+        <button type="button" class={"tbtn" + (linkFreeSig.value ? " on" : "")} aria-pressed={linkFreeSig.value} onClick={() => setLinkFree(true)}>手画折线</button>
+      </div>}
       <div class="hint">{linkTypeSig.value === "river"
         ? <>河流＝<b>自由画河</b>：图上按住<b>拖动</b>画出河道（不必锚地点）· 右键/Esc 取消 · 画完在检查器改名/水面宽/时段 · 改道＝删了重画</>
         : linkTypeSig.value === "wall"
         ? <>工事＝<b>自由画线</b>：图上按住<b>拖动</b>画出壁垒/长城/堑壕/岸线（不必锚地点）· 右键/Esc 取消 · 检查器改名/时段/翻转齿面 · 改线＝删了重画</>
+        : linkFreeSig.value
+        ? <>按住<b>拖动</b>画出线路，起讫笔落在地点上会接到它的位置（之后挪动地点，线不跟着走）· 右键/Esc 取消 · 改线＝删了重画{linkTypeSig.value === "rail" && RAIL_NOTE}</>
         : fromNode
         ? <>起点：<b>{fromNode.名称 || fromNode.id}</b>——拖到/点击另一地点成线（右键或点空白取消）</>
-        : <>按住一个地点<b>拖到</b>另一地点，或依次点击两地；已有连线直接点击可查看/编辑属性</>}</div>
+        : <>按住一个地点<b>拖到</b>另一地点，或依次点击两地；已有连线直接点击可查看/编辑属性{linkTypeSig.value === "rail" && RAIL_NOTE}</>}</div>
     </>
   );
 }
@@ -406,7 +413,7 @@ export function DrawPane() {
         {sub === "label" && <>点空白＝落自由文本标注（钟点/风向/兵力/争议注记…），检查器改 多行文本/字号/派系色/屏幕角固定，可配 ⏳时段分相位显示</>}
         {sub === "unit" && <>兵棋部队：军面板<b>「＋ 新增部队」</b>先入列表（未入场），按住列表项<b>拖入地图放置</b>；按住图上部队<b>拖动＝记录当日位置</b>（先把时间轴拖到目标日）；同日重拖＝改写航点；<b>Shift+拖</b>＝框选；<kbd>Delete</kbd>＝删部队</>}
         {sub === "terrain" && <>各页分开涂：🗺地貌／🌿生态（随笔落布景印章）／⛰高程＝抬升·下切（<kbd>E</kbd> 换向）{isTacSig.value ? null : <>／气候（只改配色、林线与雪线）</>}</>}
-        {sub === "link" && <>选类型：河流/工事＝自由画线（拖动，不必锚地点）· 道路/商路＝地点连地点</>}
+        {sub === "link" && <>选类型：河流/工事＝自由画线（拖动，不必锚地点）· 道路/轨道/商路＝地点连地点，或手画折线</>}
         {sub === "paint" && <>笔刷直涂派系疆域（优先于据点凸包）· 橡皮＝反涂 · 开涂自动建层</>}
         {sub === "decor" && <>9 印章 · 点放或按住播撒 · 右键删单个 · <kbd>Alt</kbd>+点取样</>}
       </div>

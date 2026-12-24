@@ -19,7 +19,7 @@ function segDist(px: number, py: number, ax: number, ay: number, bx: number, by:
   return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
 }
 
-/** 连线拾取：道路/商路距线段 < 6px；河流走廊随渲染河宽（半宽+4px，下限 6——宽河点在河面即可选中，
+/** 连线拾取：道路/轨道/商路/工事距线段 < 6px；河流走廊随渲染河宽（半宽+4px，下限 6——宽河点在河面即可选中，
     与 riverWpx 绘制同源，同 pickOp 容差随线宽之例）。多条命中取距中轴最近者。
     按拷贝重投影；河流曲流按端点弦近似。返回下标供选中模型引用 */
 export function pickEdge(
@@ -40,7 +40,7 @@ export function pickEdge(
       if (layers && layers[e.type] === false) return;   // 图层关了不拾取
       if (!activeAt(e, yearNow)) return;
       const wpx = e.type === "river" ? riverWpx(meta, cam, e) : 0, tol = e.type === "river" ? Math.max(6, wpx / 2 + 4) : 6;
-      if ((e.type === "river" || e.type === "wall") && Array.isArray(e.pts) && e.pts.length >= 2) {   // 自由折线（河/工事）：逐段到自身折线拾取（同 pickOp）；河按渲染柔化后折线与逐点画宽、工事原样——与绘制同源
+      if (Array.isArray(e.pts) && e.pts.length >= 2) {   // 自由折线：逐段到自身折线拾取（同 pickOp）；河按渲染柔化后折线与逐点画宽、其余原样——与绘制同源
         /* 河：光标离原始折线的外框比「曲流最远横移 + 最宽处的拾取走廊」还远，就一段也点不中——不为它算形状（河多的图每次悬停都要过一遍全部的河） */
         if (e.type === "river" && !riverNear(meta, c2, e, Math.max(6, Math.max(2.6, riverWidest(e) / 1000 / kmPerDeg(meta) / c2.degPerPx) / 2 + 4), x, y, x, y)) return;
         const sh = e.type === "river" ? riverShape(meta, c2, e) : null, pp = projectSeq(c2, sh ? sh.pts : e.pts);

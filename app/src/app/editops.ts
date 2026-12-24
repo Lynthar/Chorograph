@@ -167,8 +167,8 @@ export function syncGenRivers(w: World, add: Edge[]): boolean {
   return true;
 }
 
-/** 新增一条自由画线（pts 折线、无端点）：河流或工事（柱B），返回新边（改线＝删了重画，同作战线） */
-export function addFreeEdge(w: World, pts: [number, number][], type: "river" | "wall"): Edge {
+/** 新增一条自由画线（pts 折线、无端点），返回新边（改线＝删了重画，同作战线） */
+export function addFreeEdge(w: World, pts: [number, number][], type: Edge["type"]): Edge {
   const e: Edge = { type, pts };
   w.edges.push(e);
   return e;

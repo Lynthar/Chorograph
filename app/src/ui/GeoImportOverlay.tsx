@@ -113,7 +113,7 @@ function GeoImportCard({ req }: { req: GeoImportReq }) {
           <select id="gj_line" value={map.lineType} onChange={e => set({ lineType: (e.currentTarget as HTMLSelectElement).value as GeoLineType })}>
             {GEO_LINE_TYPES.map(k => <option value={k} selected={map.lineType === k}>{EDGE_STYLE[k].名}</option>)}
           </select>
-          <span class="sub">{c.line ? `${c.line} 条线要素` : "本文件没有线要素"}　道路与商路要挂两端地点，导进来的线只能落这两种</span>
+          <span class="sub">{c.line ? `${c.line} 条线要素` : "本文件没有线要素"}　落成自由折线，不挂地点；只有道路会让行军沿途变快</span>
         </div>
         <div class="setrow">
           <label id="gj_poly_lab">面</label>
