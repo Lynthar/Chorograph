@@ -1,7 +1,8 @@
 /* 增量合成只重算变了的那片（core/elev 的 deltaOf 带 aux → applyDelta）：一串编辑里每一步都拿「不带 aux 的整窗合成」当神谕逐位比 */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { applyDelta, deltaOf, fieldPlusDelta, type ElevField, type FieldGeom, type Surface } from "../src/core/elev.ts";
+import { applyDelta, deltaOf, type ElevField, type FieldGeom, type Surface } from "../src/core/elev.ts";
+import { plusDelta } from "./fixtures/plusdelta.ts";
 
 const COLS = 24, ROWS = 18, N = COLS * ROWS;
 const GEOM: FieldGeom = { bb: { lonMin: 100, lonMax: 100 + COLS, latMin: 30, latMax: 30 + ROWS }, step: 1, cols: COLS, rows: ROWS };
@@ -55,7 +56,7 @@ describe("增量合成只重算变了的那片（core/elev.deltaOf 带 aux）", 
     let s = start(base);
     for (let n = 0; n < 160; n++) {
       s = step(s, base, ri(10));
-      const got = fieldPlusDelta(fine, base, s.now, GEOM, s.cells, free, s.drop, s.sf);
+      const got = plusDelta(fine, base, s.now, GEOM, s.cells, free, s.drop, s.sf);
       assert.ok(bits(got.data).equals(bits(oracle(fine, base, s, free))), `第 ${n} 步对不上`);
     }
     assert.ok(bits(fine.data).equals(bits(keep)), "细场本身不许被改");
@@ -86,16 +87,16 @@ describe("增量合成只重算变了的那片（core/elev.deltaOf 带 aux）", 
       const j = ri(2), g = geoms[n % 3 ? 0 : 1];
       st[j] = n % 4 === 1 ? { ...st[1 - j] } : step(st[j], bases[j], ri(10));   // 隔几步两个 base 用同一批输入数组：增量不同，上一份不能通用
       const s = st[j], d0 = deltaOf(bases[j], s.now, g, s.drop), want = d0 ? applyDelta(fine, d0, s.now, g, s.cells, null, s.sf).data : fine.data;
-      assert.ok(bits(fieldPlusDelta(fine, bases[j], s.now, g, s.cells, null, s.drop, s.sf).data).equals(bits(want)), `第 ${n} 步对不上`);
+      assert.ok(bits(plusDelta(fine, bases[j], s.now, g, s.cells, null, s.drop, s.sf).data).equals(bits(want)), `第 ${n} 步对不上`);
     }
   });
 
   it("输入一格没变：交出的就是上一回那个数组（渲染端按引用认，不重传）", () => {
     const base = new Float32Array(N), fine = fineOf(2), s = step(start(base), base, 0);
-    const a = fieldPlusDelta(fine, base, s.now, GEOM, s.cells, null, s.drop, s.sf);
+    const a = plusDelta(fine, base, s.now, GEOM, s.cells, null, s.drop, s.sf);
     assert.notStrictEqual(a.data, fine.data);
-    assert.strictEqual(fieldPlusDelta(fine, base, s.now, GEOM, s.cells, null, s.drop, s.sf).data, a.data, "同一批数组");
-    assert.strictEqual(fieldPlusDelta(fine, base, s.now.slice(), GEOM, s.cells.map(r => r.slice()), null, s.drop, s.sf).data, a.data, "内容相同的另一批数组");
+    assert.strictEqual(plusDelta(fine, base, s.now, GEOM, s.cells, null, s.drop, s.sf).data, a.data, "同一批数组");
+    assert.strictEqual(plusDelta(fine, base, s.now.slice(), GEOM, s.cells.map(r => r.slice()), null, s.drop, s.sf).data, a.data, "内容相同的另一批数组");
   });
 
   it("合成时传的格类型与 deltaOf 记下的不是同一份：不走增量，结果照样对", () => {

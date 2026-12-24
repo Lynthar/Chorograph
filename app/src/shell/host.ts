@@ -1,19 +1,20 @@
 /* 画布宿主：画布尺寸、相机取景、地形网格/高程场重建。
    全部经 ctx 共享态工作；rebuild 同步把寻路上下文送进 Worker（官道格按当年连线重算）。 */
-import { buildGridCells, gridGeom, overrideDiff, roadCellSet, type Grid } from "../core/grid.ts";
+import { buildGridCells, gridGeom, roadCellSet, type Grid } from "../core/grid.ts";
 import { isGen2, mesoKey, riverParams, type Gen2MesoField, type GenRiver, type UpliftCells } from "../core/gen2.ts";
 import { snapField } from "../core/snap.ts";
 import { snapInput, type SnapSource } from "../core/tactical.ts";
 import { genRiverEdgesOf } from "../core/world.ts";
-import { buildElevField, buildSurface, coarseField, edgeSeaCells, fieldPlusDelta, dropWeights, upliftCells, type ElevField, type RuleField, type Surface } from "../core/elev.ts";
+import { buildSurface, coarseField, edgeSeaCells, upliftCells, type ElevField, type RuleField, type Surface } from "../core/elev.ts";
 import { erodeBasis, erodeGate, erodeInput, erodeKey, hovSig, ultraInput, upscaleOf, workNest, type ErodeInput, erodeMode } from "../core/erode.ts";
 import { tilePlan, type TilePlan } from "../core/tiles.ts";
 import type { NestBase, NestSrc } from "../core/nested.ts";
 import { fieldCacheGet, fieldCachePut } from "../data/fieldcache.ts";
 import { tileCacheGet, tileCachePut } from "../data/tilecache.ts";
 import { mesoCacheGet, mesoCachePut } from "../data/mesocache.ts";
+import { createFace, type Face, type Origin } from "./onscreen.ts";
 import { createTileManager } from "./tiles.ts";
-import { worldSig, yearSig, gridVerSig, edgeSeaSig, erodePhaseSig, erodeProgSig, rendererSig, ruleFieldSig, tilesDownSig, mesoDownSig, cellsVerSig, inStroke, loadStageSig, mutateWorldLive, readOnlySig, selDecor, selNode, selSig, selUnit } from "../app/state.ts";
+import { worldSig, yearSig, gridVerSig, edgeSeaSig, erodePhaseSig, erodeProgSig, rendererSig, ruleFieldSig, tilesDownSig, erodeDownSig, cellsVerSig, inStroke, loadStageSig, mutateWorldLive, readOnlySig, selDecor, selNode, selSig, selUnit } from "../app/state.ts";
 import { syncGenRivers } from "../app/editops.ts";
 import { terrMetaKey } from "../app/history.ts";
 import { $ } from "./dom.ts";
@@ -130,44 +131,37 @@ export function createHost(ctx: ShellCtx): Host {
      拖拽平移与方向键微调（pointer 两处经此函数）同病。球面分支逐位不变。 */
   const cosk = (): number => viewCosK({ flat: ctx.meta.worldModel === "flat", lat0: ctx.view.lat0 });
 
-  /* 侵蚀细化的并发闸：150ms 防抖（同拍的 legs/route 先进同一 Worker 队列、连续拨年/连笔只算
-     最后一帧）+ 同一时刻至多一单在 Worker 里；飞行中再来重建只记「还有活」，回来后按最新网格
-     补一单。⚠ 过期判据是**每次重建自增的 buildN**，不能用 builtFor 串——实时地形笔刷走
-     pointer 的直调 rebuild() 而不 bump gridVerSig，连笔之间 builtFor 一字不变，开图/上一笔时
-     发出的侵蚀单（算的是旧世界）落地时会顶掉刚画的内容＝「一松开就回到最初」（河洛实证）。
-     ⚠ 等待窗显示不换回粗格场（河洛实证第二回「笔刷一按全图变、松开又变回」）：细分场在屏时
-     的重建走 fieldPlusDelta＝旧工作档+粗格增量补丁，远处纹丝不动、笔下即时起落；工作档与它的
-     增量基准（workBase＝该场所出世界的粗格场）+ 几何键三件同担、随侵蚀落地一起换，门关或几何
-     变（换图/改图幅）即弃场回粗格。**门的判定在 rebuild 同拍（pendGate＝erodeGate,轻）**、
-     数组组装延迟到 fireErode 结算时（2026-08-13 规模引擎批：erodeInput 每次组装分配 ~13B/格,
-     196 万格图上每笔 move 白扔 26MB＝GC 风暴;门与显示分支同源之约由 erodeGate 与 erodeInput
-     的同一判据担保,worker.test 锁）。结果按输入内容寻址缓存（fireErode 头注：命中免重算），
-     几何刚换的重建免防抖立即发单。 */
-  let erodeTimer: ReturnType<typeof setTimeout> | undefined, buildN = 0;
-  let pendGate = false, pendHovs: HeightOverride[] | undefined, pendYear = 0;   // 门判定与延迟组装的原料（rebuild 同拍记账）
-  let pendInp: ErodeInput | null = null, pendCoarse: Float32Array | null = null;   // 侵蚀单（fireErode 结算时才组装）与它的粗格基准（手动档＝侵蚀看到的那份涂改的粗格场）
-  let pendGrid: Grid | null = null;   // 侵蚀单取哪个 Grid：手动档下是侵蚀看到的那份地貌涂改与抬升建的（侵蚀不看之后的笔），其余即 ctx.grid
-  let pendEh = "";   // 侵蚀单的高程涂改指纹（core/erode.hovSig；手动档才算）
-  let pendLive = false;   // 这一轮（pendGrid）的单排上了或在飞；等中尺度没发出去、或算不出即置否——手动档的早退支只替还在路上的单等
-  let sfNow: Surface | null = null;   // pendCoarseNow 所出的那份（水面与负涂改合计）：增量合成的陆地地板与上传的水面都读它
-  let pendCoarseNow: Float32Array | null = null;   // 最新的含涂改粗格场：换上屏与等待窗合成时把涂改增量叠回定形后的场（自动档下与 pendCoarse 同一对象）
-  /** 定形后的场叠上「当前粗格 − 定形基准」（手动档＝上次侵蚀之后的涂改）：自动档两份粗格同一对象，原样返回＝旧行为逐位 */
-  const basinOf = (g: Grid): Uint8Array | null => g.meso ? g.meso.basin : null;   // 画的盆地：增量合成不钳陆地地板
-  /** from＝f 与 baseC 出自的那个侵蚀 Grid：手动档下它的地貌与屏上的不同处，f 的侵蚀细节作废（dropOf） */
-  const withDelta = <F extends ElevField>(f: F, baseC: Float32Array, from: Grid | null): F =>
-    pendCoarseNow && pendCoarseNow !== baseC && ctx.grid ? fieldPlusDelta(f, baseC, pendCoarseNow, ctx.grid, ctx.grid.cells, basinOf(ctx.grid), dropOf(from), sfNow) : f;
-  let pendUInp: ErodeInput | null = null;   // 同一单的精修档形态（数组共享引用，仅换预算三键）；走嵌套解的单与有块计划的单没有
-  let pendPlan: TilePlan | null = null;     // 同一单的块计划（战略图；null＝不分块）
-  /* 屏上的那份解：工作档＝规则场（ctx.ruleField）兼等待窗合成的基座，跨同几何的重建存活；精修档与它同一份输入、同进同出，只进画面。 */
-  let work: RuleField | null = null, workBase: Float32Array | null = null, workKey = "";   // 已换上的工作档 + 增量基准 + 几何键
-  let workEg: Grid | null = null, workEh = "";   // 工作档是哪个侵蚀 Grid、哪份高程涂改的解：与本轮的对不上＝画面上是旧解叠增量的合成，不许落定
-  let ultra: ElevField | null = null;   // 与 work 同一份输入的精修场（战术图）
+  /* 侵蚀单的并发闸：60 ms 防抖（连笔与连续拨年只算最后一份）+ 同一时刻至多一单在 Worker 里，飞行中再来重建只记「还有活」，回来后补一单。
+     过期判据是这一轮的对象身份（round）：每次全路径重建换一个新的，旧单落地对不上就作废——地貌笔连笔之间图 id、年份、地形版本一字不变，按它们判会让旧单盖掉刚画的内容。 */
+  let erodeTimer: ReturnType<typeof setTimeout> | undefined;
+  /** 组装好的侵蚀单：工作档、它的内容键、精修档（同一份输入只换预算三键）或块计划（两样至多有一样）、嵌套解的外层 */
+  interface Job { inp: ErodeInput; ck: string; uinp: ErodeInput | null; plan: TilePlan | null; ns: NestSrc | null }
+  /** 一轮重算：全路径重建同拍记下的原料。早退支不换它——侵蚀看到的没变 */
+  interface Round {
+    o: Origin; sf: Surface;                     // 侵蚀看到的输入 · 它的粗格面（o.base 就是 sf.field）
+    hovs: HeightOverride[] | undefined; year: number;
+    key: string; gate: boolean;                 // 几何键 · 侵蚀门（与组装同判，core/erode.erodeGate）
+    live: boolean;                              // 单排上了或在飞；等中尺度没发出去、或算不出即置否——手动档的早退支只替还在路上的单等
+    job?: Job | null;                           // 用到时才组装（jobOf）；null＝组装不出
+    mf: Gen2MesoField | undefined;              // 换上屏时屏上该带的中尺度场（换之前可以还带着上一份）
+  }
+  let round: Round | null = null;
+  /* 屏上那份＝一份解 + 粗格面。解：工作档（规则场兼等待窗合成的基座，跨同几何的重建存活）、与它同进同出的精修（战术图，只进画面）、出自的输入、几何键。
+     粗格面每次重建都换；合成只经 face.show（shell/onscreen） */
+  let work: { f: RuleField; u: ElevField | null; o: Origin; key: string } | null = null, face: Face | null = null;
+  /** 屏上两份场照现在的解与粗格面重出一遍：没有解就是粗格场（开图、门关、换图 / 改图幅） */
+  const compose = (): void => {
+    ctx.ruleField = work ? face!.show(work.f, work.o) : coarseField(face!.grid, face!.sf.field);
+    ctx.elevField = work && work.u ? face!.show(work.u, work.o) : ctx.ruleField;
+  };
+  /** 屏上的粗格面换成带这份中尺度场的，地貌与高程涂改取上次重建时的那两份（rebuild 每次给新的） */
+  let dress: (mf: Gen2MesoField | undefined) => void = () => {};
   /* 落地分两拍：工作档到手先攒着，战术图紧跟着要精修、战略图把块交给分块编排，都齐了才在同一帧换上（commit）——一次重算只让画面变一次。
      攒着的那份随任何一次全路径重建作废；期间屏上是上一份解叠涂改增量。 */
-  interface Pend { f: RuleField; baseC: Float32Array; key: string; eg: Grid | null; eh: string; ck: string;
+  interface Pend { r: Round; f: RuleField;
     computed: boolean;                     // 这一份里有真算出来的（全是缓存命中则静默、不闪「已完成」）
     ultra: ElevField | null | undefined;   // undefined＝还在等；null＝本图不精修或没算出
-    plan: boolean; tiles: boolean }        // 本图分块 · 块到齐了（不分块恒真）
+    tiles: boolean }                       // 块到齐了（本图不分块恒真）
   let pend: Pend | null = null;
   /* 「算完了」的闩（Host.settled）：全路径重建起了演算就合上，换上屏或算不出时打开；渲染器没接上之前不兑现 */
   let unsettled = false, waiters: (() => void)[] = [];
@@ -176,22 +170,7 @@ export function createHost(ctx: ShellCtx): Host {
   /* 类型网格按（meta 键+年份+图 id, 地貌涂改数组引用, 中尺度场）留着：在屏的、侵蚀用的（手动档下可以是另一份）、只带 Sg 的。键换了整批作废 */
   let gridKey = "", grids: { ov: TerrainOverride[] | null; g: Grid }[] = [];
   let sentCells: string[][] | null = null;   // 上次随寻路上下文发出的类型格（换了就递增 cellsVerSig）
-  let lastEg: Grid | null = null, lastEh = "";   // 上次重建的侵蚀 Grid 与高程涂改指纹
-  let ehRef: HeightOverride[] | undefined, ehSig = "";   // 指纹按数组引用记：手动档下侵蚀看到的那份不会被原地改（editops.pinBase）
-  /* 手动档下地貌被涂改换掉的格（侵蚀 Grid 对屏上 Grid，core/elev.dropWeights）：增量合成在这些格上丢掉旧的侵蚀细节——不丢，把山涂成平原后山脊的纹理还留在平地上。
-     只算涂改换的：两个 Grid 的中尺度场不同时（画了抬升）先按涂改差圈范围，抬升重判出来的地类变化照旧叠增量。自动档的等待窗不用它（旧行为逐位） */
-  const gridOvs = new WeakMap<Grid, TerrainOverride[] | null>();
-  let dropMemo: { a: Grid; b: Grid; m: Float32Array | null } | null = null;
-  function dropOf(from: Grid | null): Float32Array | null {
-    const g = ctx.grid;
-    if (!from || !g || from === g || erodeMode(ctx.meta) !== "base") return null;
-    if (from.cols !== g.cols || from.rows !== g.rows) return null;   // 换了图或改了图幅：上一份解本来就要整份丢掉；逐格比两张不同几何的格会越界
-    if (dropMemo && dropMemo.a === from && dropMemo.b === g) return dropMemo.m;
-    const oa = gridOvs.get(from), ob = gridOvs.get(g);
-    const m = oa === ob ? null : dropWeights(ctx.meta, from, g, from.meso === g.meso ? null : overrideDiff(oa || undefined, ob || undefined, g, yearSig.value));
-    dropMemo = { a: from, b: g, m };
-    return m;
-  }
+  let ehRef: HeightOverride[] | undefined, ehSig = "";   // 高程涂改的指纹按数组引用记（手动档才算）：涂改的数组只换不改
   let lastBuiltKey = "";   // 上次重建的几何键（换几何＝免防抖立即发单）
   let builtYear = NaN;   // 上次重建的年份（离散换场查最近落地只在年份没变时）
   let builtTag = "";     // 上次重建的「图 id @ 地形版本」：没变而年份变了＝这一次只拨了年
@@ -223,15 +202,18 @@ export function createHost(ctx: ShellCtx): Host {
   /* —— 分块精修（战略图，core/tiles）：工作档到手后按块算 TILE 倍的画面细节，只进画面；全图的块到齐了才与工作档同一帧换上。
      预算按本机内存分档（同 ULTRA_CAP），定的是块倍率，不碰规则场。 —— */
   const TILE_BUDGET = (dm ?? 0) >= 8 ? 48_000_000 : 20_000_000;
-  let commitQuiet = false;   // commit 里放块上屏：重画留给 commit 末尾那一次
+  let hush = false;
+  /** 换块层而不当场重画：重画留给同一拍末尾那一次 */
+  const quiet = (fn: () => void): void => { hush = true; try { fn(); } finally { hush = false; } };
   const tiles = createTileManager({
     client: ctx.routeClient, cacheGet: tileCacheGet, cachePut: (k, a) => { void tileCachePut(k, a); },
-    onLayer: L => { ctx.tileLayer = L; if (holding) { heldTiles = true; return; } ctx.R?.uploadTiles(L); if (!commitQuiet && ctx.repaint) ctx.repaint(); },
-    onProgress: (done, total) => { if (pend && pend.plan && !pend.tiles) setProg("detail", done, total); },
+    face: () => face,
+    onLayer: L => { ctx.tileLayer = L; if (holding) { heldTiles = true; return; } ctx.R?.uploadTiles(L); if (!hush && ctx.repaint) ctx.repaint(); },
+    onProgress: (done, total) => { if (pend && !pend.tiles) setProg("detail", done, total); },
     /* 车道停摆（!ok）也算到头：照现有的块换上，胶囊另报「侵蚀精修不可用」（onDown） */
     onReady: (_ok, computed) => {
       const p = pend;
-      if (!p || !p.plan || p.tiles) return;
+      if (!p || p.tiles) return;
       p.tiles = true;
       if (computed) p.computed = true;
       tryCommit(p);
@@ -240,7 +222,7 @@ export function createHost(ctx: ShellCtx): Host {
   }, TILE_BUDGET * 4 * 1.3);
   const tilesOn = (): boolean => scaleProfile(ctx.meta).tiles && ctx.routeClient.tileLanes > 0;
   /* —— 中尺度（v2 图，core/gen2.gen2Meso）：稳态解只依赖生成参数与几何，独立车道上算、解存进 IDB。到了之前不发侵蚀单（先侵蚀宏观底再换形＝多一次可见换场），
-     到了就换一个带它的新 Grid 重建。没有结果先复位车道再要一次，仍没有＝这张图照旧用宏观底、报不可用（mesoDownSig）；开图或换了键才再试。 —— */
+     到了就换一个带它的新 Grid 重建。没有结果先复位车道再要一次，仍没有＝这张图照旧用宏观底、报不可用（erodeDownSig）；开图或换了键才再试。 —— */
   /** 中尺度场抽出的河与抽它用的滑杆键（riverParams）：滑杆换了要重抽，场不变 */
   interface RivSet { rk: string; rivers: GenRiver[] }
   const rkOf = (m: Meta): string => JSON.stringify(riverParams(m));
@@ -250,6 +232,8 @@ export function createHost(ctx: ShellCtx): Host {
   let mesoWant = "", mesoBad = "";   // 在飞单的键 · 复位后仍没有结果的键（不再要、侵蚀不再等）
   let mesoReset = "", mesoSeen = ""; // 已复位过一次车道的键 · 上次重建的键（开图或换了键，这两条失败记录作废）
   let mesoHold = false;              // 这一轮的侵蚀单要等中尺度（rebuild 同拍定）
+  let solveLost = false, workLost = false;   // 中尺度或抬升的解复位后仍没有 · 这一轮的工作档算不出：有一样就报不可用
+  const sayDown = (): void => { erodeDownSig.value = solveLost || workLost; };
   let upWait = false;                // 胶囊亮着只因为早退支在等抬升的解（没有侵蚀单替它收场）
   function requestMeso(key: string): void {
     if (mesoWant === key) return;
@@ -277,13 +261,14 @@ export function createHost(ctx: ShellCtx): Host {
     }, e => done(null, e));
   }
   /* —— 画抬升（v2 战略图，core/gen2.gen2Uplift）：在 Sg 上解，同一车道、单飞行闸（飞行中只记最新那份，落地后补发）；
-     解按（mesoKey, 逐格目标）内容留最近几份——撤销、重做直接换上。解回来之前屏上沿用上一份、侵蚀不发单（落笔不画草稿）。 —— */
+     解按（mesoKey, 逐格目标）内容留最近几份——撤销、重做直接换上。解回来之前屏上沿用上一份、侵蚀不发单；解到了也先不换，等侵蚀到齐一起（rebuild 的 wait）。 —— */
   const UP_KEEP = 4;
   interface UpSol { key: string; cells: UpliftCells; f: Gen2MesoField; riv: RivSet }
   let upDone: UpSol[] = [];
   let upKeep: UpSol | null = null;   // 侵蚀看到的那份抬升的解：手动档下它可以不是屏上那份，不许随 upDone 轮换掉（掉了＝侵蚀每隔几笔重等一次解）
   let upWant: { key: string; cells: UpliftCells } | null = null;   // 眼下要解的那份（rebuild 同拍记；侵蚀等的那份排在屏上那份之前）
-  let upBad: { key: string; cells: UpliftCells }[] = [];           // 解不出的（至多屏上的与侵蚀看到的两份）：同一份不再等、不再发
+  let upReset: { key: string; cells: UpliftCells } | null = null;  // 头一回没解出、为它复位过车道的那份
+  let upBad: { key: string; cells: UpliftCells }[] = [];           // 复位后仍解不出的（至多屏上的与侵蚀看到的两份）：同一份不再等、不再发，报不可用；开图才再试
   let upFly = "";                                                  // 在飞那单的 mesoKey（换图时撤车道）
   const sameCells = (a: UpliftCells, b: UpliftCells): boolean => {
     if (a === b) return true;
@@ -305,8 +290,16 @@ export function createHost(ctx: ShellCtx): Host {
     upFly = want.key;
     const fail = (e?: unknown): void => {
       if (upFly !== want.key) return;   // 换图撤了车道：不是这张图的事
-      upFly = ""; upBad = [want, ...upBad].slice(0, 2);
-      console.warn("画抬升没有解出（这一笔不显示）：", e ?? "车道不可用");
+      upFly = "";
+      if (!(upReset && upReset.key === want.key && sameCells(upReset.cells, want.cells))) {
+        console.warn("造山 / 造盆地没有解出（复位车道再试一次）：", e ?? "车道不可用");
+        upReset = want;
+        ctx.routeClient.cancelMeso();
+        upFlight.fire();   // 这一单还没收场：闸记下，放闸后补发
+        return;
+      }
+      upBad = [want, ...upBad].slice(0, 2);
+      console.warn("造山 / 造盆地没有解出（屏上沿用上一份地形）：", e ?? "车道不可用");
       if (ctx.grid) rebuild(false, true);
     };
     return (ctx.routeClient.mesoHolds(want.key) ? Promise.resolve(null) : mesoCacheGet(want.key))
@@ -322,9 +315,9 @@ export function createHost(ctx: ShellCtx): Host {
   }, () => upFlight.fire());
   /* —— 生成的河跟着屏上的中尺度场走：场换了、两个河流滑杆或删改记录变了就换带 gen 标记的河（editops.syncGenRivers，逐条相同零写入）。
      不推撤销（河是场的函数：撤销换回旧场，河跟着换回）、只读态不写；笔画中途不写（会让空笔回收误判），收笔后再来。
-     屏上没有中尺度场（还在算或车道不可用）时留着存档里的河：拿宏观河顶替＝存档随车道好坏来回改写。 —— */
+     屏上不是该在的那份场（还在算、等侵蚀到齐、算不出）时留着存档里的河：拿别的场抽的河顶替＝存档随车道快慢好坏来回改写。 —— */
   const NO_CELLS: UpliftCells = { idx: new Int32Array(0), peakM: new Float64Array(0) };
-  let rivLast: unknown[] = [], rivQueued = false;
+  let rivLast: unknown[] = [], rivQueued = false, wantF: Gen2MesoField | undefined;   // wantF＝存档里的抬升对应的那份场（上次重建时定；还没解到、解不出＝undefined）
   const rivEntry = (mf: Gen2MesoField): { cells?: UpliftCells; riv: RivSet } | undefined => meso && meso.f === mf ? meso : upAll().find(e => e.f === mf);
   function syncRiversSoon(): void {
     if (rivQueued) return;
@@ -336,7 +329,7 @@ export function createHost(ctx: ShellCtx): Host {
     if (!w || !g || readOnlySig.peek() || !isGen2(ctx.meta)) return;
     if (inStroke()) { setTimeout(syncRiversSoon, 250); return; }
     const rk = rkOf(ctx.meta), mf = g.meso, e = mf ? rivEntry(mf) : undefined;
-    if (!mf || !e) return;
+    if (!mf || !e || mf !== wantF) return;
     if (e.riv.rk !== rk) { rivFlight.fire(); return; }
     const now = [mf, rk, w.genRiverOff, w.edges];
     if (now.every((v, i) => v === rivLast[i])) return;
@@ -367,7 +360,7 @@ export function createHost(ctx: ShellCtx): Host {
   function requestErode(): void {
     clearTimeout(erodeTimer);
     /* 60ms（2026-08-09 提速批，原 150）：防抖唯一职责是归并连发（笔刷 move/拨年/播放帧间隔
-       8~33ms，60 足以吞并），收笔到重算启动的纯等待随之 -90ms；中途误发的单会被 buildN 令牌
+       8~33ms，60 足以吞并），收笔到重算启动的纯等待随之 -90ms；中途误发的单按这一轮的身份
        作废＝语义不变，只是侵蚀 worker 白算（它已独占一线，不再堵路由/腿账） */
     erodeTimer = setTimeout(fireErode, 60);
   }
@@ -376,61 +369,65 @@ export function createHost(ctx: ShellCtx): Host {
   const upload = (): void => ctx.R?.uploadGrid(ctx.grid!, ctx.wsurf!, ctx.elevField!, ctx.ruleField!);
   /* 先问缓存（data/fieldcache 按 erodeKey 内容寻址；侵蚀是确定性纯函数＝命中即逐位同重算结果）：开图、撤销、拨回看过的年份免重算。
      工作档与精修各问各的键；到手的都只攒着，齐了才换上（stage / commit）。 */
-  /* 工作档单走单飞行闸（飞行中再来只记 dirty，落地后再过一遍 fireErode 的门）。延迟组装放在闸**内**、每 buildN 至多一次：
-     原料是 rebuild 同拍记下的 grid/hovs/year 快照（任何世界/年份变化都先走 rebuild 刷新它们，结算时组装与同拍组装逐位同单）；
-     放到闸外＝飞行期每笔 move 白组装一份 ~26MB 的单。 */
-  /** 按 rebuild 同拍记下的原料组装这一轮的侵蚀单（每 buildN 至多一次） */
-  function assemble(): void {
-    if (pendInp) return;
+  /** 这一轮的侵蚀单，用到时才组装、只组装一次：一份要 13 字节/格，连笔每个 move 都组装就是一场垃圾回收风暴 */
+  function jobOf(r: Round): Job | null {
+    if (r.job !== undefined) return r.job;
     /* 带中尺度的 v2 图（细分 ≥ 2 倍）工作档走嵌套解（core/erode.workNest）：读数与等高线跟块层同一套谷网；不精修（ultraInput 对它返 null） */
-    const inp = erodeInput(ctx.meta, pendHovs, pendGrid!, pendYear), ns = pendGrid!.meso ? nestOf.get(pendGrid!.meso) : undefined;
-    pendInp = inp && ns ? workNest(inp, ns) : inp;
+    const { eg } = r.o, inp0 = erodeInput(ctx.meta, r.hovs, eg, r.year), ns = (eg.meso && nestOf.get(eg.meso)) || null, inp = inp0 && ns ? workNest(inp0, ns) : inp0;
+    if (!inp) return r.job = null;
     /* 块计划按工作档的倍率定：有块的图不精修（放大后的细节归块，中景停在工作档）；没有块的才按精修预算再细一档 */
-    pendPlan = pendInp && tilesOn() ? tilePlan(pendInp, TILE_BUDGET, upscaleOf(pendInp.cols, pendInp.rows, pendInp.cap, pendInp.axisMax)) : null;
-    pendUInp = pendInp && !pendPlan ? ultraInput(pendInp, ULTRA_CAP * scaleProfile(ctx.meta).ultraCapK) : null;
+    const plan = tilesOn() ? tilePlan(inp, TILE_BUDGET, upscaleOf(inp.cols, inp.rows, inp.cap, inp.axisMax)) : null;
+    return r.job = { inp, ck: erodeKey(inp), plan, uinp: plan ? null : ultraInput(inp, ULTRA_CAP * scaleProfile(ctx.meta).ultraCapK), ns };
   }
   /** 工作档车道交出来的场才是规则场：标记只在这一处打（缓存命中与现算两个到货点），精修与块的车道不打 */
   const asWork = (f: ElevField): RuleField => ({ ...f, src: "work" });
+  /* 工作档单走单飞行闸（飞行中再来只记 dirty，落地后再过一遍 fireErode 的门）；组装放在闸内：放到闸外＝飞行期每个 move 白组装一份 */
   const erodeFlight = singleFlight(() => {
-    const grid = ctx.grid!;
-    assemble();
-    if (!pendInp) { giveUp(); return Promise.resolve(); }   // 门与组装理论上同判（erodeGate 锁）；防御留一手
-    const token = buildN, baseC = pendCoarse!, key = geomKey(grid), inp = pendInp, uinp = pendUInp, plan = pendPlan;
-    const ck = erodeKey(inp);
-    return fieldCacheGet(ck).then(hit => {
-      if (buildN !== token || !ctx.grid) return;   // 其间已重建＝这单作废（新单已在防抖/dirty 里）
-      if (hit) { stage(asWork(hit), baseC, key, false, inp, uinp, plan, ck); return; }
+    const r = round!, job = jobOf(r);
+    if (!job) { giveUp(); return Promise.resolve(); }   // 门与组装理论上同判（erodeGate 锁）；防御留一手
+    return fieldCacheGet(job.ck).then(hit => {
+      if (round !== r || !ctx.grid) return;   // 其间已重建＝这单作废（新单已在防抖/dirty 里）
+      if (hit) { stage(r, job, asWork(hit), false); return; }
       setPhase("work"); setProg("work");
-      return ctx.routeClient.erode(inp).then(f => {
-        if (f) void fieldCachePut(ck, f);   // 过期结果也入缓存——内容寻址＝对它的输入恒真，撤销/重做正好吃到
-        if (f && buildN === token && ctx.grid) stage(asWork(f), baseC, key, true, inp, uinp, plan, ck);   // 其间无任何重建才用（有＝结果过期作废，新重建已另发单）
-        else if (buildN === token) giveUp();   // 算不出；过期（含被撤）＝新单接管相位与落定，胶囊不闪
+      return ctx.routeClient.erode(job.inp).then(f => {
+        if (f) void fieldCachePut(job.ck, f);   // 过期结果也入缓存——内容寻址＝对它的输入恒真，撤销/重做正好吃到
+        if (f && round === r && ctx.grid) stage(r, job, asWork(f), true);   // 其间无任何重建才用（有＝结果过期作废，新重建已另发单）
+        else if (round === r) giveUp();   // 算不出；过期（含被撤）＝新单接管相位与落定，胶囊不闪
       }, e => {   // 拒绝也要落定（闸自会放闸并补发）——否则胶囊悬在「侵蚀计算中」、读数无人落定
-        if (buildN === token) giveUp(); else dropPhase();
+        if (round === r) giveUp(); else dropPhase();
         console.warn("侵蚀计算失败（保持粗格）：", e);
       });
     });
   }, () => fireErode());
-  /** 这一轮算不出：停在当下那份（读数也读它），下次重建重发单 */
+  /** 屏上的面换成这一轮该带的中尺度场；@returns 换了没有（已经是它＝没动） */
+  function putOn(r: Round): boolean {
+    if (ctx.grid!.meso === r.mf) return false;
+    dress(r.mf);
+    syncRiversSoon();
+    return true;
+  }
+  /** 这一轮算不出：停在当下那份（读数也读它），下次重建重发单。等着它一起换的（拨年、抬升）这时换上，叠在旧解上 */
   function giveUp(): void {
-    dropPhase(); setProg(null); settleRule(); pendLive = false;
-    if (holding) { endHold(); upload(); if (ctx.repaint) ctx.repaint(); }   // 等的那一份不会来了：换上当下这份合成
+    const swap = !!round && putOn(round);
+    if (round) round.live = false;
+    workLost = true; sayDown();
+    if (swap) { quiet(tiles.refresh); compose(); sendCtx(worldSig.peek()); }
+    dropPhase(); setProg(null); settleRule();
+    if (holding || swap) { endHold(); upload(); if (ctx.repaint) ctx.repaint(); }
     setSettled(true);
   }
   function fireErode(): void {
-    if (!ctx.grid || !pendGate) { dropPhase(); return; }   // 门关＝「relief=0 且无涂改」旧粗格路径逐位不变
-    if (mesoHold) { pendLive = false; setPhase("work"); return; }   // 中尺度到了会重建、再发单
+    if (!ctx.grid || !round || !round.gate) { dropPhase(); return; }   // 门关＝「relief=0 且无涂改」旧粗格路径逐位不变
+    if (mesoHold) { round.live = false; setPhase("work"); return; }   // 中尺度到了会重建、再发单
     erodeFlight.fire();
   }
   /** 工作档到手（现算、缓存命中或撤销回最近那几份）：攒着，起精修或块；都在手里（同一份工作档的精修沿用、块全在内存）就在本调用内换上。
       computed＝工作档是真算出来的 */
-  function stage(f: RuleField, baseC: Float32Array, key: string, computed: boolean, inp: ErodeInput, uinp: ErodeInput | null, plan: TilePlan | null, ck: string): void {
-    const kept = recent.find(e => e.f === f && e.ck === ck)?.u;   // 最近落地过的那份带着它的精修：拨回去过的时段、撤销，同一帧换上
-    const p: Pend = pend = { f, baseC, key, eg: pendGrid, eh: pendEh, ck, computed, ultra: uinp ? (f === work && ultra ? ultra : kept ?? undefined) : null, plan: !!plan, tiles: !plan };
-    if (plan) {
-      const ns = pendGrid && pendGrid.meso ? nestOf.get(pendGrid.meso) ?? null : null;   // 工作档是嵌套解时块的目标面取它（同一份输入的场）
-      tiles.setInput(inp, plan, baseC, ck, ns && inp.nest ? { ...ns, work: { data: f.data, sx: inp.nest.sx } } : ns);
-    }
+  function stage(r: Round, job: Job, f: RuleField, computed: boolean): void {
+    const { inp, ck, uinp, plan, ns } = job;
+    const kept = work && work.f === f && work.u ? work.u : recent.find(e => e.f === f && e.ck === ck)?.u;   // 在屏的、最近落地过的那份带着它的精修：拨回去过的时段、撤销，同一帧换上
+    const p: Pend = pend = { r, f, computed, ultra: uinp ? kept ?? undefined : null, tiles: !plan };
+    if (plan) tiles.setInput(inp, plan, r.o, ck, ns && inp.nest ? { ...ns, work: { data: f.data, sx: inp.nest.sx } } : ns);   // 工作档是嵌套解时块的目标面取它（同一份输入的场）
     if (pend !== p) return;   // 块全在手里：setInput 里已到齐并换上
     if (p.ultra === undefined) askUltra(p, uinp!);
     tryCommit(p);
@@ -455,20 +452,20 @@ export function createHost(ctx: ShellCtx): Host {
     }).catch(e => { console.warn("精修没有算出（这一轮只换工作档）：", e); got(null, false); });
   }
   const tryCommit = (p: Pend): void => { if (pend === p && p.ultra !== undefined && p.tiles) commit(p); };
-  /** 换上屏：工作档、精修、块在同一帧；规则场同拍落定（读数、等高线与画面是同一份解） */
+  /** 换上屏：工作档、精修、块与它们那份中尺度场在同一帧；规则场同拍落定（读数、等高线与画面是同一份解） */
   function commit(p: Pend): void {
-    pend = null;
-    work = p.f; workBase = p.baseC; workKey = p.key; workEg = p.eg; workEh = p.eh; ultra = p.ultra ?? null;
-    keep({ key: p.key, base: p.baseC, f: p.f, ck: p.ck, u: ultra });
-    ctx.ruleField = withDelta(p.f, p.baseC, p.eg);
-    ctx.elevField = ultra ? withDelta(ultra, p.baseC, p.eg) : ctx.ruleField;
-    commitQuiet = true;
-    try { if (p.plan) tiles.commit(); else if (tilesOn()) tiles.reset(); } finally { commitQuiet = false; }
+    const { r, f } = p, u = p.ultra ?? null, job = r.job!;
+    pend = null; r.live = false;
+    work = { f, u, o: r.o, key: r.key };
+    keep({ key: r.key, base: r.o.base, f, ck: job.ck, u });
+    const swap = putOn(r);
+    compose();
+    if (swap) sendCtx(worldSig.peek());
+    quiet(() => { if (job.plan) tiles.commit(); else if (tilesOn()) tiles.reset(); });
     endHold();
     settleRule();
     upload();
     if (ctx.repaint) ctx.repaint();
-    pendLive = false;
     setProg(null);
     if (p.computed) setPhase("done"); else dropPhase();
     setSettled(true);
@@ -489,137 +486,140 @@ export function createHost(ctx: ShellCtx): Host {
     return true;
   };
   /** 粗格基准相同的才组装侵蚀单比内容键（组装与求键要几十毫秒，只在候选上付） */
-  function recall(key: string, coarse: Float32Array): Recent | null {
-    const cand = recent.filter(e => e.key === key && sameArr(e.base, coarse));
-    if (!cand.length) return null;
-    assemble();
-    const ck = pendInp ? erodeKey(pendInp) : "";
-    return cand.find(e => e.ck === ck) ?? null;
+  function recall(r: Round): RuleField | null {
+    const cand = recent.filter(e => e.key === r.key && sameArr(e.base, r.o.base)), job = cand.length ? jobOf(r) : null;
+    return (job && cand.find(e => e.ck === job.ck)?.f) || null;
   }
 
+  /** 寻路上下文随屏上的网格同步进 Worker（官道格按当年连线重算） */
+  function sendCtx(w: World | null): void {
+    if (!w) return;
+    ctx.routeClient.setContext({ meta: ctx.meta, grid: ctx.grid!, roads: roadCellSet(w.nodes, w.edges, yearSig.value, ctx.grid!), world: w, yearNow: yearSig.value });
+    if (ctx.grid!.cells !== sentCells) { sentCells = ctx.grid!.cells; cellsVerSig.value++; }
+  }
   /** 重建的收尾（两条路径共用）：去重键、hud 探针、寻路上下文 */
   function settleBuild(t0: number, w: World | null): void {
     const ms = performance.now() - t0;
     ctx.builtFor = ctx.mapId + "@" + yearSig.value + "@" + gridVerSig.value;
     $("hud").dataset.grid = `${ctx.grid!.cols}×${ctx.grid!.rows} 网格 ${ms.toFixed(0)} ms`;
-    // 寻路上下文随网格重建同步进 Worker（官道格按当年连线重算）
-    if (w) ctx.routeClient.setContext({ meta: ctx.meta, grid: ctx.grid!, roads: roadCellSet(w.nodes, w.edges, yearSig.value, ctx.grid!), world: w, yearNow: yearSig.value });
-    if (w && ctx.grid!.cells !== sentCells) { sentCells = ctx.grid!.cells; cellsVerSig.value++; }
+    sendCtx(w);
   }
   /** recallOk＝离散换场（经 rebuildIfNeeded）：年份没变、或拨年跨过了带时段的涂改时，先查最近落地过的工作档；笔刷每个 move 不查。
       solved＝中尺度或抬升的解到了的内部重建 */
   function rebuild(recallOk = false, solved = false): void {
-    const w = worldSig.value;
+    const w = worldSig.value, meta = ctx.meta, year = yearSig.value;
     const t0 = performance.now();
-    const sameYear = yearSig.value === builtYear;
+    const sameYear = year === builtYear;
     /* 只拨了年（同一张图、地形版本没动）：地形随年变只经带时段的三轴涂改。没有哪个的存在与否变了＝地形一字不变，
        格、在飞的单、屏上的场都不碰，只换寻路上下文——每步都重建会撤掉在飞的侵蚀单，播放跨过分界之后那一单永远算不完 */
     const tag = ctx.mapId + "@" + gridVerSig.value, yearOnly = recallOk && !sameYear && ctx.builtFor !== null && tag === builtTag;
     const bo = w ? w.baseOverrides : undefined;
-    const cross = yearOnly && !!w && [w.terrainOverrides, w.heightOverrides, w.upliftOverrides, bo && bo.terrain, bo && bo.height, bo && bo.uplift].some(a => spanCrossed(a, builtYear, yearSig.value));
-    builtYear = yearSig.value; builtTag = tag;
-    if (yearOnly && !cross && ctx.grid) { settleBuild(t0, w); return; }
+    const cross = yearOnly && !!w && [w.terrainOverrides, w.heightOverrides, w.upliftOverrides, bo && bo.terrain, bo && bo.height, bo && bo.uplift].some(a => spanCrossed(a, builtYear, year));
+    const gk = `${ctx.mapId}|${year}|${terrMetaKey(meta)}`;
+    builtYear = year; builtTag = tag;
+    if (yearOnly && !cross && ctx.grid) { gridKey = gk; settleBuild(t0, w); return; }   // 手里的类型网格照旧是这一年的
     if (cross) holding = true; else if (!solved) endHold();
     /* 无世界（程序化预览）时的 genSeed/genStyle 直接用 ctx.meta——它有出厂默认
        （createShellCtx: auto/1234/continent），深链 #seed=/#style= 也已落在同一处。 */
     /* 类型网格按实例复用：只动 heightOverrides 的重建（高程笔每个 move）传同一个 Grid，基底与水面、起伏场、
        类型纹理、水面标高全按 Grid 实例记忆＝一并免算；键外任一项变了就换新实例，记忆整批作废。
        地貌笔改涂改必换数组（paintTerrainPath 只 filter/concat），撤销换世界＝换引用，故引用比较够用。 */
-    const gk = `${ctx.mapId}|${yearSig.value}|${terrMetaKey(ctx.meta)}`, ov = w ? w.terrainOverrides : null, geom = gridGeom(ctx.meta);
-    const mk = isGen2(ctx.meta) ? mesoKey(ctx.meta, geom) : "", sgF = meso && meso.key === mk ? meso.f : undefined;
+    const ov = w ? w.terrainOverrides : null, geom = gridGeom(meta);
+    const mk = isGen2(meta) ? mesoKey(meta, geom) : "", sgF = meso && meso.key === mk ? meso.f : undefined;
     if (gk !== gridKey) { grids = []; gridKey = gk; }
     /** 这份地貌涂改配这份中尺度场的类型网格：留着的直接取（同一实例＝按实例记忆的派生量全免算），没有才建 */
     const snf = w ? snapField(w.terrainSnap, geom) : null;   // 母图快照的展开（按快照对象与几何记忆）：没有或坏的＝null
     const gridOf = (o: TerrainOverride[] | null, f: Gen2MesoField | undefined): Grid => {
-      let e = grids.find(x => x.ov === o && x.g.meso === f && (x.g.snap || null) === (ctx.meta.terrain === "snapshot" ? snf : null));
-      if (!e) { grids.push(e = { ov: o, g: buildGridCells(ctx.meta, o || [], yearSig.value, f, snf) }); gridOvs.set(e.g, o); }
+      let e = grids.find(x => x.ov === o && x.g.meso === f && (x.g.snap || null) === (meta.terrain === "snapshot" ? snf : null));
+      if (!e) grids.push(e = { ov: o, g: buildGridCells(meta, o || [], year, f, snf) });
       return e.g;
     };
     /* 侵蚀看到的三轴涂改（core/erode.erodeBasis）：手动档＝上次侵蚀时的那份，其余档就是现状（下面带 E 的量与屏上的同一份） */
     const bas = w ? erodeBasis(w) : null;
-    const isBad = (c: UpliftCells | null): boolean => !!c && upBad.some(b => b.key === mk && sameCells(b.cells, c));
-    /* 画抬升：当年生效的逐格目标。解到了就换上它；没到就沿用屏上那份（同一张图上一笔的解或 Sg），侵蚀等它 */
-    const cells = sgF && w ? upliftCells(ctx.meta, w.upliftOverrides, geom, yearSig.value) : null;
-    const cellsB = !bas || bas.uplift === w!.upliftOverrides ? cells : sgF ? upliftCells(ctx.meta, bas.uplift, geom, yearSig.value) : null;
-    const cellsE = cells && cellsB && sameCells(cells, cellsB) ? cells : cellsB;   // 内容相同＝同一份（撤销回来的新数组）
-    const bad = isBad(cells), badE = cellsE === cells ? bad : isBad(cellsE);
-    const upF = cells && !bad ? upFind(mk, cells) : undefined;
-    const upE = cellsE === cells ? upF : cellsE && !badE ? upFind(mk, cellsE) : undefined;
-    const prev = ctx.grid, same = grids.some(x => x.g === prev && x.ov === ov);
-    const mf = !cells || bad ? sgF : upF ?? (same && prev!.meso ? prev!.meso : sgF);
-    /* 中尺度场换了＝底稿地类也换了（按它的基底重判），格随之换一个实例。侵蚀的 Grid：屏上同一份抬升就跟屏上走（含等解时的沿用），
-       另一份还没解到先拿 Sg 占位——侵蚀单被 mesoHold 扣着，解到了重建时换上 */
-    ctx.grid = gridOf(ov, mf);
-    const eg = gridOf(bas ? bas.terrain : ov, cellsE === cells ? mf : upE ?? sgF);
-    grids = grids.filter(x => x.g === ctx.grid || x.g === eg || (!!sgF && x.ov === ov && x.g.meso === sgF));   // 只带 Sg 的那份留着：擦掉抬升、撤销时直接换回
-    upKeep = cellsE && upE ? upEntry(mk, cellsE) ?? null : null;
+    /* 开图（landWorld 清空了 builtFor）或换了生成参数：算不出的记录作废、允许再试；屏上与侵蚀手里的中尺度场不是这一份参数的，不沿用 */
+    const fresh = ctx.builtFor === null || mk !== mesoSeen;
+    if (fresh) { mesoBad = mesoReset = ""; upBad = []; upReset = null; mesoSeen = mk; }
+    const held = fresh || !ctx.grid ? undefined : ctx.grid.meso, heldE = fresh || !round ? undefined : round.o.eg.meso;
+    /* 画抬升：当年生效的逐格目标与它的解（没画过＝Sg 本身；还没解到、解不出＝undefined）。带 E 的是侵蚀看到的那份，内容相同就当同一份（撤销回来的新数组） */
+    const cells = sgF && w ? upliftCells(meta, w.upliftOverrides, geom, year) : null;
+    const cellsB = !bas || bas.uplift === w!.upliftOverrides ? cells : sgF ? upliftCells(meta, bas.uplift, geom, year) : null;
+    const cellsE = cells && cellsB && sameCells(cells, cellsB) ? cells : cellsB;
+    const solve = (c: UpliftCells | null): Gen2MesoField | undefined => c ? upFind(mk, c) : sgF;
+    const want = solve(cells), wantE = cellsE === cells ? want : solve(cellsE);
+    /* 解没到、解不出就沿用手里那份：侵蚀一侧沿用上一轮的，屏上沿用正在屏上的 */
+    const mfE = wantE ?? heldE ?? sgF, goal = cellsE === cells ? mfE : want ?? held ?? sgF;
+    const eg = gridOf(bas ? bas.terrain : ov, mfE);
+    wantF = want;
+    upKeep = cellsE && wantE ? upEntry(mk, cellsE) ?? null : null;
     if ((mesoWant && mesoWant !== mk) || (upFly && upFly !== mk)) { ctx.routeClient.cancelMeso(); mesoWant = ""; upFly = ""; }
-    if (ctx.builtFor === null || mk !== mesoSeen) { mesoBad = ""; mesoReset = ""; mesoSeen = mk; }   // 开图（landWorld 清空了 builtFor）或换了键：允许再试
-    upWant = cellsE && cellsE !== cells && !badE && !upE ? { key: mk, cells: cellsE } : cells && !bad && !upF ? { key: mk, cells } : null;
+    const isBad = (c: UpliftCells | null): boolean => !!c && upBad.some(b => b.key === mk && sameCells(b.cells, c));
+    const bad = isBad(cells), badE = cellsE === cells ? bad : isBad(cellsE);
+    upWant = cellsE && !wantE && !badE ? { key: mk, cells: cellsE } : cells && !want && !bad ? { key: mk, cells } : null;
     mesoHold = !!mk && mk !== mesoBad && (!sgF || !!upWant);
-    mesoDownSig.value = !!mk && mk === mesoBad;
+    solveLost = !!mk && (mk === mesoBad || bad || badE);
     if (!sgF) { if (mesoHold) requestMeso(mk); }
     else if (upWant) upFlight.fire();
     syncRiversSoon();
-    const hovs = w ? w.heightOverrides : undefined, mode = erodeMode(ctx.meta);
+    const hovs = w ? w.heightOverrides : undefined, mode = erodeMode(meta);
     const eh = bas ? bas.height : undefined;   // 侵蚀看到的高程涂改（自动档就是 hovs）
     if (mode !== "base") { ehRef = undefined; ehSig = ""; }
     else if (eh !== ehRef) { ehRef = eh; ehSig = hovSig(eh); }
-    const eReuse = eg === lastEg && ehSig === lastEh, workHere = workEg === eg && workEh === ehSig;
-    lastEg = eg; lastEh = ehSig;
-    sfNow = buildSurface(ctx.meta, hovs, ctx.grid!, yearSig.value);
-    ctx.wsurf = sfNow.wsurf;
-    { const n = edgeSeaCells(ctx.meta, ctx.grid!, sfNow.wsurf); if (n !== edgeSeaSig.peek()) edgeSeaSig.value = n; }
-    const coarseNow = sfNow.field;   // 含涂改的粗格场：显示与规则的增量来源
-    /* 手动 / 关闭档且侵蚀的 Grid 与高程涂改都没换＝侵蚀输入一字没变：不撤单、不发单、不换场，只把之后的涂改增量叠回已定形的场（精修在屏也留着）——
-       「笔落即最终」的落点就在这里。关闭档从无工作档，走不到这一支。
-       工作档不是这份输入的解时，只在本轮的单还在路上才走这里：画面照常跟笔，落定等那一单落地（先落定合成场＝落地又变一次）。 */
-    if (mode !== "all" && eReuse && work && workBase && (workHere || pendLive)) {
-      pendCoarseNow = coarseNow;
-      tiles.setCoarse(coarseNow, ctx.grid!, dropOf(workEg), sfNow);
-      ctx.ruleField = withDelta(work, workBase, workEg);
-      ctx.elevField = ultra ? withDelta(ultra, workBase, workEg) : ctx.ruleField;
+    const workHere = !!work && work.o.eg === eg && work.o.eh === ehSig;   // 屏上的解就是这份输入的
+    /* 手动档下侵蚀看到的一样没换＝不撤单、不发单、不换解，只把之后的涂改增量叠回已定形的场（精修在屏也留着）——「笔落即最终」的落点就在这里。
+       关闭档从无工作档，走不到这一支。屏上的解不是这份输入的时，只在本轮的单还在路上才走这里：画面照常跟笔，落定等那一单（先落定合成场＝落地又变一次）。 */
+    const early = mode !== "all" && !!work && !!round && round.o.eg === eg && round.o.eh === ehSig && (workHere || round.live);
+    if (!early) {
+      const sfE = buildSurface(meta, eh, eg, year);   // 侵蚀基座与增量基准
+      const gate = erodeGate(meta, eh, eg, year);
+      round = { o: { eg, ov: bas ? bas.terrain : ov, eh: ehSig, base: sfE.field }, sf: sfE, hovs: eh, year, key: geomKey(eg), gate, live: gate, mf: goal };   // 换一个对象＝在飞的单全部过期
+      pend = null;   // 攒着还没换上的那一份同样作废；屏上那份（解与块）留着叠增量，等新的到齐
+      ctx.routeClient.cancelUltra();   // 在飞的精修单也撤：几十秒的单跑完只会被作废，白占一核
+      ctx.routeClient.cancelErode();   // 在飞的工作档单同撤：算完只会作废，还挡着新单排队（收笔后多等 1～4 s）
+      workLost = false;   // 换了一轮：重新算
+    }
+    sayDown();
+    const r = round!;
+    r.mf = goal;
+    /* 屏上的粗格面：侵蚀看到的就是现状（自动档）时与侵蚀基座是同一份——同一个数组，解不必叠增量 */
+    dress = f => {
+      const g = gridOf(ov, f), sf = g === r.o.eg && hovs === r.hovs ? r.sf : buildSurface(meta, hovs, g, year), n = edgeSeaCells(meta, g, sf.wsurf);
+      face = createFace(meta, g, ov, sf, year);
+      ctx.grid = g; ctx.wsurf = sf.wsurf;
+      if (n !== edgeSeaSig.peek()) edgeSeaSig.value = n;
+    };
+    /* 中尺度场换了（应用、撤销造山造盆地）而侵蚀的解还没跟上：屏上照旧带着换之前的那份，等 commit 与解同一帧换——先换场再换解就是一次命令变两回画面 */
+    const wait = goal !== held && !!held && !!work && r.gate && !workHere;
+    dress(wait ? held : goal);
+    grids = grids.filter(x => x.g === ctx.grid || x.g === eg || (!!sgF && x.ov === ov && x.g.meso === sgF));   // 只带 Sg 的那份留着：擦掉抬升、撤销时直接换回
+    if (early) {
+      tiles.refresh(); compose();
       if (workHere) settleRule();
       /* 点了「应用」、解还没回来：侵蚀输入暂时没变所以走到这里，胶囊照样亮；解到了若仍走这一支（侵蚀不看这份抬升），由这里收掉 */
-      if (upWant) { upWait = true; setPhase("work"); } else if (upWait) { upWait = false; if (!pendLive) dropPhase(); }
+      if (upWant) { upWait = true; setPhase("work"); } else if (upWait) { upWait = false; if (!r.live) dropPhase(); }
       if (!holding || workHere) { endHold(); upload(); }   // 屏上先不动的那一轮：等的单还在路上就不传
       settleBuild(t0, w);
       return;
     }
     upWait = false;   // 全路径：相位归侵蚀单管
-    buildN++;   // 侵蚀令牌：任何一次重建都使在飞的侵蚀单过期（见 requestErode 注）
-    pend = null;   // 攒着还没换上的那一份同样作废；屏上那份（work / ultra / 块）留着叠增量，等新的到齐
-    ctx.routeClient.cancelUltra();   // 在飞的精修单也撤：几十秒的单跑完只会被作废，白占一核
-    ctx.routeClient.cancelErode();   // 在飞的工作档单同撤：算完只会被令牌作废，还挡着新单排队（收笔后多等 1～4 s）
-    const coarse = eg === ctx.grid && eh === hovs ? coarseNow : buildElevField(ctx.meta, eh, eg, yearSig.value);   // 侵蚀基座与增量基准（自动档＝含涂改的那份本身）
-    pendHovs = eh;
-    pendYear = yearSig.value;
-    pendGrid = eg; pendEh = ehSig;
-    pendGate = erodeGate(ctx.meta, eh, eg, pendYear);   // 门同拍判定（轻）；数组组装延迟到 fireErode 结算（见并发闸头注）
-    pendInp = null; pendUInp = null; pendPlan = null; pendLive = pendGate;
-    pendCoarse = coarse; pendCoarseNow = coarseNow;
-    const key = geomKey(ctx.grid!);
-    if (!pendGate || key !== lastBuiltKey || !tilesOn()) tiles.reset();   // 换几何、门关或换成战术图＝旧块作废；同几何的编辑留着旧块叠增量
-    tiles.setCoarse(coarseNow, ctx.grid!, dropOf(workEg), sfNow);
-    /* 等待窗显示（见并发闸头注）：同几何工作档在手＝粗格增量羽化叠上去；否则粗格场
-       （开图先出粗帧、门关的旧契约路径、换图/改图幅弃场）。规则场与画面此刻同一份。 */
-    if (!pendGate || workKey !== key) { work = null; workBase = null; workKey = ""; workEg = null; workEh = ""; ultra = null; }
-    setSettled(!(pendGate || mesoHold));
-    setProg(mesoHold ? "meso" : pendGate ? "work" : null);
-    if (holding && !pendGate && !mesoHold) endHold();   // 没有东西要算：粗格就是终态，当场换
+    const { key, gate } = r;
+    if (!gate || key !== lastBuiltKey || ctx.builtFor === null || !tilesOn()) tiles.reset();   // 开图、换几何、门关或换成战术图＝旧块作废（停摆的车道也重新试）；同几何的编辑留着旧块叠增量
+    if (!gate || work?.key !== key) work = null;
+    tiles.refresh();
+    setSettled(!(gate || mesoHold));
+    setProg(mesoHold ? "meso" : gate ? "work" : null);
+    if (holding && !gate && !mesoHold) endHold();   // 没有东西要算：粗格就是终态，当场换
     /* 改图幅：旧几何的场留不到新图幅上，屏上只能先换成粗格。开图有开图流程自己的加载页（builtFor 为空），这里只报开着的图 */
-    if (ctx.builtFor !== null && lastBuiltKey && key !== lastBuiltKey && (pendGate || mesoHold)) ctx.onReframe?.();
-    const back = recallOk && (sameYear || cross) && pendGate && !mesoHold && key === lastBuiltKey ? recall(key, coarse) : null;
+    if (ctx.builtFor !== null && lastBuiltKey && key !== lastBuiltKey && (gate || mesoHold)) ctx.onReframe?.();
+    const back = (recallOk || solved) && (sameYear || cross) && gate && !mesoHold && key === lastBuiltKey ? recall(r) : null;
     if (back) {   // 内容对上＝这就是该换上的工作档，不发单；精修沿用或取缓存、块全在内存时本调用内换上（撤销、重做同一帧见效）
       clearTimeout(erodeTimer);
       settleBuild(t0, w);
-      stage(back.f, coarse, key, false, pendInp!, pendUInp, pendPlan, back.ck);
+      stage(r, r.job!, back, false);
       if (!pend) return;
     }
     /* 等待窗显示：屏上那份解在手＝叠粗格增量（远处纹丝不动、笔下即时起落）；否则粗格场（开图、门关的旧契约路径、换图 / 改图幅）。 */
-    ctx.ruleField = work && workBase ? fieldPlusDelta(work, workBase, coarseNow, ctx.grid!, ctx.grid!.cells, basinOf(ctx.grid!), dropOf(workEg), sfNow) : coarseField(ctx.grid!, coarseNow);
-    ctx.elevField = ultra && workBase ? fieldPlusDelta(ultra, workBase, coarseNow, ctx.grid!, ctx.grid!.cells, basinOf(ctx.grid!), dropOf(workEg), sfNow) : ctx.ruleField;
-    ruleFieldSig.value = pendGate ? null : ctx.ruleField;   // 门开＝换上之前是过渡合成，规则消费者沿用上一份；门关＝粗格即终态
+    compose();
+    ruleFieldSig.value = gate ? null : ctx.ruleField;   // 门开＝换上之前是过渡合成，规则消费者沿用上一份；门关＝粗格即终态
     if (!holding) upload();
     if (back) return;
     settleBuild(t0, w);
@@ -662,23 +662,14 @@ export function createHost(ctx: ShellCtx): Host {
     wake();
   }
   async function snapSource(ev: { lon: number; lat: number }, dia: number): Promise<SnapSource | null | "busy"> {
-    const g = ctx.grid, eg = pendGrid;
-    if (!g || !isGen2(ctx.meta)) return null;
-    if (unsettled) return "busy";
-    /* 屏上那份工作档出自的输入：全路径重建同拍记下的原料（早退支不动它们，所以还是侵蚀看到的那一份） */
-    const ns = eg && eg.meso ? nestOf.get(eg.meso) : undefined;
-    if (!work || !workBase || workEg !== eg || !eg || !ns || !sfNow) return null;
-    const inp0 = erodeInput(ctx.meta, pendHovs, eg, pendYear);
-    if (!inp0) return null;
-    const inp = workNest(inp0, ns), token = buildN;
-    const f = await ctx.routeClient.erodeTile(snapInput(ctx.meta, inp, inp.nest ? { ...ns, work: { data: work.data, sx: inp.nest.sx } } : ns, ev, dia));
-    if (token !== buildN || ctx.grid !== g) return "busy";   // 等的这一会儿图又变了
-    if (!f) return null;
-    /* 手动档下还没收进底图的涂改：屏上是「解 + (现在的粗格场 − 解出自的粗格场)」，快照照样带上这份差 */
-    let delta: Float32Array | null = null;
-    const now = sfNow.field;
-    if (now !== workBase) { delta = new Float32Array(now.length); let any = false; for (let i = 0; i < now.length; i++) if ((delta[i] = now[i] - workBase[i]) !== 0) any = true; if (!any) delta = null; }
-    return { field: f, grid: g, wsurf: ctx.wsurf!, delta };
+    if (!ctx.grid || !isGen2(ctx.meta)) return null;
+    if (unsettled || upWant) return "busy";
+    const r = round, job = r && r.job;
+    if (!r || !work || work.o !== r.o || !job || !job.ns) return null;
+    const { inp, ns } = job;
+    const f = await ctx.routeClient.erodeTile(snapInput(ctx.meta, inp, inp.nest ? { ...ns, work: { data: work.f.data, sx: inp.nest.sx } } : ns, ev, dia));
+    if (round !== r) return "busy";   // 等的这一会儿图又变了
+    return f && { field: face!.show(f, r.o), grid: face!.grid, wsurf: face!.sf.wsurf };
   }
   return { resize, cssSize, pxSize, viewBB, cosk, cam, setView, dppRange, rebuild: () => rebuild(), rebuildIfNeeded, syncTiles, settled, attachRenderer, snapSource };
 }

@@ -32,7 +32,7 @@ const spot = ((): { lon: number; lat: number } => {
 const DIA = 40, ev: WorldNode = { id: "ev1", 名称: "海岸", type: "event", lon: +spot.lon.toFixed(4), lat: +spot.lat.toFixed(4), year: 0 };
 const src: World = { meta: META, factions: [], nodes: [], edges: [], decor: [], terrainOverrides: [], units: [] };
 const field = nestedField(snapInput(META, inp, nest, ev, DIA));
-const bake = (delta?: Float32Array): World => createTacticalWorld(src, ev, DIA, { today: "2026-11-19", snap: { field, grid, wsurf, delta } });
+const bake = (): World => createTacticalWorld(src, ev, DIA, { today: "2026-11-19", snap: { field, grid, wsurf } });
 const child = bake(), cg = gridGeom(child.meta), cosc = lonCos(META, ev.lat), invLon = (x: number): number => ev.lon + (x - ev.lon) / cosc;
 const g1 = buildGridCells(child.meta, child.terrainOverrides, 0, undefined, snapField(child.terrainSnap, cg)), sf = buildSurface(child.meta, [], g1, 0), cw = waterMask(g1);
 /* 离水五格之外的陆格（岸边那几格被钳过，不拿来比高程） */
@@ -102,11 +102,25 @@ describe("母图快照：生成战术图时的那一单与产出", () => {
       if (e >= 1600) assert.ok(lf === "mountain" || lf === "alpine", `${e.toFixed(0)} m 判成 ${lf}`);
     }
   });
-  it("母图上还没收进底图的涂改增量带得过来：整幅加 100 m，子图离水的格跟着高 100 m", () => {
-    const up = bake(new Float32Array(grid.cols * grid.rows).fill(100 / U));
-    const g2 = buildGridCells(up.meta, [], 0, undefined, snapField(up.terrainSnap, cg)), f2 = buildSurface(up.meta, [], g2, 0).field;
-    const d = inland.map(i => (f2[i] - sf.field[i]) * U);
-    assert.ok(Math.abs(q(d, 0.5) - 100) < 2, `中位 ${q(d, 0.5).toFixed(1)} m`);
+  it("用地貌笔换过地貌的格照作者涂的那一种，不按高程与起伏重判", () => {
+    /* 周围 ±7 格全是陆的地方里，起伏最大的一处涂成平原（底稿的高低差还在，按它量起伏会判成丘陵）、最小的一处涂成山地 */
+    const at = [-1, -1], span = [0, Infinity];
+    for (let r = 20; r < grid.rows - 20; r += 2) for (let c = 20; c < grid.cols - 20; c += 2) {
+      let lo = Infinity, hi = -Infinity, land = true;
+      for (let y = -7; y <= 7 && land; y++) for (let x = -7; x <= 7; x++) { const k = (r + y) * grid.cols + c + x; if (pw[k]) { land = false; break; } lo = Math.min(lo, R.base[k]); hi = Math.max(hi, R.base[k]); }
+      if (land && hi - lo > span[0]) { span[0] = hi - lo; at[0] = r * grid.cols + c; }
+      if (land && hi - lo < span[1]) { span[1] = hi - lo; at[1] = r * grid.cols + c; }
+    }
+    assert.ok(span[0] * U > 1000 && span[1] * U < 400, `前置：起伏 ${span.map(v => (v * U).toFixed(0)).join(" / ")} m`);
+    for (const [q0, t] of [[at[0], "plain"], [at[1], "mountain"]] as const) {
+      const lon = grid.bb.lonMin + (q0 % grid.cols + 0.5) * grid.step, lat = grid.bb.latMin + (((q0 / grid.cols) | 0) + 0.5) * grid.step;
+      const ov = [{ lon, lat, t, step: grid.step * 11 }], g = buildGridCells(META, ov, 0, R), e2: WorldNode = { ...ev, lon: +lon.toFixed(4), lat: +lat.toFixed(4) };
+      const f = nestedField(snapInput(META, erodeInput(META, [], g, 0)!, nest, e2, DIA));
+      const kid = createTacticalWorld({ ...src, terrainOverrides: ov }, e2, DIA, { today: "2026-12-24", snap: { field: f, grid: g, wsurf: buildSurface(META, [], g, 0).wsurf } });
+      const n: Record<string, number> = {};
+      for (const row of buildGridCells(kid.meta, [], 0, undefined, snapField(kid.terrainSnap, gridGeom(kid.meta))).cells) for (const x of row) { const lf = terrainProps(x).lf; n[lf] = (n[lf] || 0) + 1; }
+      assert.deepStrictEqual(Object.keys(n), [t], `整个战场都在涂过的那片里，子图却是 ${JSON.stringify(n)}`);
+    }
   });
   it("不给快照来源时照旧物化地貌章；给了屏上的中尺度场，章的地类就是屏上那一份", () => {
     const old = createTacticalWorld(src, ev, DIA, { today: "2026-11-19", meso: R });
@@ -150,6 +164,23 @@ describe("母图快照：带过来的河在快照基底上重走", () => {
     assert.ok(v.ok && v.warnings.every(w => !w.path.startsWith("edges") && w.path !== "terrainSnap"), JSON.stringify(v.warnings.slice(0, 3)));
     assert.ok(JSON.stringify(s).length < 500_000, `快照 ${JSON.stringify(s).length} 字节`);
     assert.deepStrictEqual(bake2(), kid, "同样的输入出同样的子图");
+  });
+  it("没在底稿上走出河道的河：整条贴着图边的不带进来，整段在水里的照带；都不留曲流强度（那里没有河谷，合成弯道就画在坡上）", () => {
+    const river = (名称: string, pts: [number, number][]): World["edges"][number] => ({ type: "river", 名称, pts, widthM: 120, ws: pts.map(() => 120), mz: pts.map(() => 9), gen: true } as World["edges"][number]);
+    const half = DIA / kmPerDeg(META) / 2, x = ev2.lon - (half - 0.1 / kmPerDeg(META)) / cosc2, edgy = river("贴边", [[x, ev2.lat - 2 * half], [x, ev2.lat], [x, ev2.lat + 2 * half]]);   // 离西图廓 0.1 km
+    for (const extra of [[edgy, ...rivEdges], [edgy]]) {   // 有没有别的河走成都一样
+      const w = createTacticalWorld({ ...src2, edges: extra }, ev2, DIA, { today: "2026-12-24", meso: R, snap: { field: field2, grid, wsurf } });
+      assert.ok(!w.edges.some(e => e.名称 === "贴边") && w.edges.every(e => !e.mz), "贴着图边的那条还在，或有河带着曲流强度");
+    }
+    /* 海岸那张上找一片离岸最远的水，河的两头都在里面 */
+    let best = -1, far = 0;
+    for (let r = 40; r < cg.rows - 40; r += 10) for (let c = 40; c < cg.cols - 40; c += 10) {
+      let k = 0; while (k < 40 && [[k, 0], [-k, 0], [0, k], [0, -k]].every(([dx, dy]) => cw[(r + dy) * cg.cols + c + dx])) k++;
+      if (k > far) { far = k; best = r * cg.cols + c; }
+    }
+    const [lon, lat] = posOf(best), d = 5 * cg.step;
+    const sea = createTacticalWorld({ ...src, edges: [river("水里", [[lon - d, lat], [lon, lat], [lon + d, lat]])] }, ev, DIA, { today: "2026-12-24", meso: R, snap: { field, grid, wsurf } });
+    assert.ok(far > 25 && sea.edges.length === 1 && !sea.edges[0].mz && sea.edges[0].pts!.length === 3, `离岸 ${far} 格：${JSON.stringify(sea.edges)}`);
   });
   it("重走出来的河离母图那条不远：图幅里的每一点到原折线不过走廊的宽度（汇进干流的支流多一段接到干流的路）", () => {
     const orig = rivEdges.map(e => along(e.pts!.map(p => [ev2.lon + (p[0] - ev2.lon) * cosc2, p[1]] as [number, number]))).filter(L => L.length);

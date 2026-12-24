@@ -50,26 +50,6 @@ export function shrinkField(f: ElevField, k: number): ElevField {
   return { bb: f.bb, step: f.step * k, cols, rows, data, eroded: f.eroded };
 }
 
-/** 侵蚀等待窗的显示合成：细分场 + 粗格增量（now − base）按细格中心双线性上采样叠加。
-    重建到侵蚀单落地之间隔着 150ms 防抖 + 数百 ms Worker 计算，这段空窗若直接换回粗格场，
-    笔刷按下的每次重建都让全图闪回粗格观感、侵蚀落地又闪回来（「一按全图变、松开又变回」，
-    河洛实证）。此函数把「本次粗格场相对细分场所出世界的增量」羽化进旧细分场——未改动格
-    增量恒 0＝远处原位不动，笔下格即时起落；羽化与 erodeField 并基座同派（同一 elevBilinear
-    同一粗格几何），侵蚀算好即整场换真。base/now 须同出 buildElevField 且几何同 geom；
-    **无增量时返回 fine 本身**（引用不变＝帧指纹不动、渲染零重传）。
-    补丁只写双线性支撑域所及的细格（笔刷增量天然局部）；正确性由测试拿全量暴力合成作神谕锁。
-    ⚠ 传 cells 时补丁窗按格类型钳制（2026-08-09）：渲染端陆/水配色**纯按显示高程判**（terrainGL
-    `e>=-0.02`），而「细分场＋大负增量」会穿透海平面——地貌笔落笔连清雕痕（重定基面），涂平原
-    盖掉雕出的高山时增量可达 −2 以上，叠上被侵蚀刻低的谷底＝陆地闪成水域、侵蚀落地才回正
-    （用户实报「平原和海岸笔刷刷完出现水域地形」）。钳制与 buildElevField 同一脉：
-    陆地格地板=min(类型地板, **该细格原细分值**)——海岸旁合法低于类型地板的细格（erode 的钳制
-    参照是扭曲基面邻域）不许被人为抬高，增量为零的细格因此恒等于 fine=原位不动之约保持；
-    水域格天花=max(WATER_CEIL, 本次粗格场该格值)——涂水后残留的陆高须压进水面，否则新画的
-    水面上浮着旧地形的干斑；取粗格场而非类型表，内陆湖才不会在等待窗里被按回海平面。 */
-export function fieldPlusDelta<F extends ElevField>(fine: F, base: Float32Array, now: Float32Array, geom: FieldGeom, cells?: string[][], free?: Uint8Array | null, drop?: Float32Array | null, sf?: Surface | null): F {
-  const d = deltaOf(base, now, geom, drop, { cells, free, sf });
-  return d ? applyDelta(fine, d, now, geom, cells, free, sf) : fine;
-}
 /** 粗格增量 now − base 与它的变化范围（粗格闭区间）；两份逐位相同且没有 drop 格＝null。
     drop＝细场在这些粗格上的细节作废多少（0..1，dropWeights 给）：取 1 的地方不叠增量、改取 now 的双线性，之间按权重混 */
 export interface CoarseDelta { diff: Float32Array; c0: number; r0: number; c1: number; r1: number; drop?: Float32Array | null;
@@ -184,10 +164,15 @@ export function dropWeights(meta: Meta | undefined, from: Grid, to: Grid, only: 
   }
   return out;
 }
-/** 把一份粗格增量羽化进细场 fine（语义见 fieldPlusDelta；free＝不钳陆地地板的粗格，即画的盆地 Grid.meso.basin，盆底可低于类型地板与海面）。fine 可以只是图幅的一块（分块精修），原点须落在细格网上；
-    补丁窗碰不到这块＝返回 fine 本身（引用不变）。
-    sf＝now 所出的那份 Surface：涂改合计为负的粗格上陆地地板随涂改下移，改以该格水面的判据线为底（不传＝地板不动，被涂低的地停在类型地板上）。
-    d 带着 deltaOf 的 aux 时，这一回的结果按 fine.data 记着、下一回只重算变了的那片：fine.data 与返回的数组都不许原地改，改了下一回照抄的就是错的 */
+/**
+ * 细场 + 粗格增量：增量按细格中心双线性叠进 fine，只写变化粗格支撑到的细格，其余逐位照抄。fine 可以只是图幅的一块（分块精修的块心、战场范围的一窗）：
+ * 粗格恒按全图几何取。陆格不低于 min(类型地板, fine 的原值)、水格不高过 now——涂平原盖掉高山这种大的负增量会穿过海平面，画面按高程判水陆，陆地就闪成水域。
+ * @param d 同一份 now 的 deltaOf。带着 aux 时这一回的结果按 fine.data 记着、下一回只重算变了的那片：fine.data 与返回的数组都不许原地改，改了下一回照抄的就是错的
+ * @param now 屏上含涂改的粗格场  @param cells 屏上的地类（不传＝不钳）
+ * @param free 不钳陆地地板的粗格（画的盆地 Grid.meso.basin：盆底可低于类型地板与海面）
+ * @param sf now 所出的那份 Surface：涂改合计为负的粗格上陆地地板随涂改下移，改以该格水面的判据线为底（不传＝地板不动，被涂低的地停在类型地板上）
+ * @returns 补丁窗碰不到这块＝fine 本身（引用不变）
+ */
 export function applyDelta<F extends ElevField>(fine: F, d: CoarseDelta, now: Float32Array, geom: FieldGeom, cells?: string[][], free?: Uint8Array | null, sf?: Surface | null): F {
   const { cols, rows } = geom, { diff, c0, r0, c1, r1, drop } = d, low = sf ? sf.low : null;
   /* 补丁窗＝变化粗格 [c0..c1]×[r0..r1] 的双线性支撑域折到细格（k=粗细步长比），外留 1 格余量；
@@ -582,7 +567,7 @@ interface WaterBodies { lab: Int32Array; sea: Uint8Array; surf: Float32Array }
     rim＝岸格（八邻里有水的陆格，格号升序），dist＝水格到最近陆格的距离（按格距的三个代价记） */
 interface WaterTopo { cols: number; rows: number; lab: Int32Array; edge: Uint8Array; rim: Int32Array; dist: { cx: number; cy: number; cd: number; d: Float32Array } | null }
 const topoMemo = new WeakMap<Uint8Array, WaterTopo>();
-function waterTopo(water: Uint8Array, cols: number, rows: number): WaterTopo {
+export function waterTopo(water: Uint8Array, cols: number, rows: number): WaterTopo {
   const hit = topoMemo.get(water);
   if (hit && hit.cols === cols && hit.rows === rows) return hit;
   const n = cols * rows, lab = new Int32Array(n).fill(-1), edge: number[] = [], st: number[] = [], rim: number[] = [];

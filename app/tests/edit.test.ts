@@ -1118,14 +1118,20 @@ describe("手动档的侵蚀底图（world.baseOverrides）", () => {
     paintTerrainPath(auto, g, 0, P, "hill", 1, false, null, "lf");
     assert.strictEqual(auto.baseOverrides, undefined, "自动档不记");
   });
-  it("高程笔在收进侵蚀之后的第一笔：深拷贝改前的记录（笔原地改写，快照不跟着变）；地貌笔清掉手雕高程也先钉", () => {
-    const w = mkWorld({ meta: meta("base"), heightOverrides: [{ lon: 101.5, lat: 31.5, dh: 0.1, step: 1 }], baseOverrides: {} }), g = buildGridCells(w.meta, [], 0);
+  it("高程笔在收进侵蚀之后的第一笔：钉的就是改前那个数组，笔不改它也不改里面的记录；地貌笔清掉手雕高程也先钉", () => {
+    const w = mkWorld({ meta: meta("base"), heightOverrides: [{ lon: 101.5, lat: 31.5, dh: 0.1, step: 1 }], baseOverrides: {} }), g = buildGridCells(w.meta, [], 0), before = w.heightOverrides;
     assert.strictEqual(paintHeightPath(w, g, P, 0.05, 1, null), true);
     assert.deepStrictEqual(w.baseOverrides, { height: [{ lon: 101.5, lat: 31.5, dh: 0.1, step: 1 }] }, "只钉动到的那一轴");
     assert.strictEqual(w.heightOverrides![0].dh, 0.15, "现状照叠");
-    assert.notStrictEqual(w.baseOverrides!.height![0], w.heightOverrides![0], "记录不共用");
+    assert.strictEqual(w.baseOverrides!.height, before, "与另两轴同一个钉法（host 留着的侵蚀原料就是这个数组）");
     paintHeightPath(w, g, P, 0.05, 1, null);
-    assert.strictEqual(w.baseOverrides!.height![0].dh, 0.1, "再叠一笔，快照不动");
+    paintHeightPath(w, g, [[102.5, 32.5]], 0.05, 1, null);
+    assert.deepStrictEqual(before, [{ lon: 101.5, lat: 31.5, dh: 0.1, step: 1 }], "再叠一笔、别处添一笔，改前那份不动");
+    const auto = mkWorld({ meta: meta(), heightOverrides: [{ lon: 101.5, lat: 31.5, dh: 0.1 }] }), h0 = auto.heightOverrides;
+    assert.strictEqual(paintHeightPath(auto, g, [[90, 10]], 0.05, 1, null), false);
+    assert.strictEqual(auto.heightOverrides, h0, "没改动不换数组");
+    paintHeightPath(auto, g, P, 0.05, 1, null);
+    assert.deepStrictEqual(h0, [{ lon: 101.5, lat: 31.5, dh: 0.1 }], "自动档同样只换数组");
     const w2 = mkWorld({ meta: meta("base"), heightOverrides: [{ lon: 101.5, lat: 31.5, dh: 0.1, step: 1 }], baseOverrides: {} });
     paintTerrainPath(w2, g, 0, P, "hill", 1, false, null, "lf");
     assert.strictEqual(w2.heightOverrides!.length, 0, "地貌笔清了笔下的手雕高程");

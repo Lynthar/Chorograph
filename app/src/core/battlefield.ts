@@ -224,5 +224,5 @@ export function templateTerrain(meta: Meta, cg: { bb: BBox; step: number; cols: 
   }
   /* 这三种模板的图上没有水：地面就是底稿的展开，不必建网格与高程场 */
   const rr = routeLines(cg, cellKm, Float32Array.from(snapField(s0, cg)!.m), new Uint8Array(cols * rows), rivers, +Math.max(TPL_SLOPE_MIN, Math.min(TPL_SLOPE_MAX, tp.relief / TPL_SLOPE_REF_M)).toFixed(3));
-  return rr ? { snap: { ...s0, riv: rr.riv }, edges: rr.lines.map((L): Edge => ({ type: "river", pts: L.pts, ws: L.w })) } : { snap: s0, edges: [] };
+  return rr.riv ? { snap: { ...s0, riv: rr.riv }, edges: rr.lines.map((L): Edge => ({ type: "river", pts: L.pts, ws: L.w })) } : { snap: s0, edges: [] };
 }

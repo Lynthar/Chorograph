@@ -5,9 +5,10 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { buildGridCells, gridGeom, type Grid } from "../src/core/grid.ts";
 import { blankTacticalWorld } from "../src/core/tactical.ts";
-import { baseElev, buildElevField, buildSurface, edgeSeaCells, fieldPlusDelta, hovCover, waterSurface, LAND_FLOOR, NO_WATER, SHORE_LAND } from "../src/core/elev.ts";
+import { baseElev, buildElevField, buildSurface, edgeSeaCells, hovCover, waterSurface, LAND_FLOOR, NO_WATER, SHORE_LAND } from "../src/core/elev.ts";
 import { erodeField, erodeInput, erodeKey } from "../src/core/erode.ts";
 import type { HeightOverride, Meta, TerrainOverride } from "../src/core/types.ts";
+import { plusDelta } from "./fixtures/plusdelta.ts";
 
 const M: Meta = { worldModel: "sphere", terrain: "plain", gridN: 8, bbox: { lonMin: 100, lonMax: 108, latMin: 30, latMax: 38 } };
 const MR: Meta = { ...M, relief: 0.5 };
@@ -132,11 +133,11 @@ describe("涂低的地在增量合成与侵蚀里都不被抬回类型地板", (
   const to10: HeightOverride[] = [];   // 3×3 格压到 10 m：单格的涂改按双线性羽化，只有块心那一格吃满
   for (let c = 2; c <= 4; c++) for (let r = 2; r <= 4; r++) to10.push(hv(c, r, 10 / U - f0[at(g, c, r)]));
   const eBase = erodeField(erodeInput(MR, undefined, g, 0)!);
-  it("手动档叠增量（fieldPlusDelta 带 Surface）：那一格落到目标上下，不低于水陆判据线；不带 Surface 仍停在类型地板", () => {
+  it("手动档叠增量（带 Surface）：那一格落到目标上下，不低于水陆判据线；不带 Surface 仍停在类型地板", () => {
     const sf = buildSurface(MR, to10, g, 0);
-    const a = inCell(fieldPlusDelta(eBase, f0, sf.field, g, g.cells, null, null, sf), g, 3, 3);
+    const a = inCell(plusDelta(eBase, f0, sf.field, g, g.cells, null, null, sf), g, 3, 3);
     assert.ok(a.mean < 0.05 && a.lo >= SHORE_LAND - 1e-6, `均值 ${a.mean * U} m、最低 ${a.lo * U} m`);
-    const b = inCell(fieldPlusDelta(eBase, f0, sf.field, g, g.cells), g, 3, 3);
+    const b = inCell(plusDelta(eBase, f0, sf.field, g, g.cells), g, 3, 3);
     assert.ok(b.lo >= LAND_FLOOR - 1e-6, `最低 ${b.lo * U} m`);
   });
   it("涂改进侵蚀：压到 10 m 的格侵蚀后还在目标上下", () => {

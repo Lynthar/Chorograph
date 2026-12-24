@@ -362,24 +362,23 @@ export function removeOp(w: World, evId: string | null, i: number): boolean {
    ＝1.6 万条）上，原「盘内逐格 × 全表 filter」每 move 上百万次比较＝拖笔即卡；分桶后每**笔迹路径**
    一次 O(N) 建桶 + 逐格 O(命中数)（2026-08-19 连续批把桶提到路径外——插值后一次 move 可有上百个盘心）。⚠ 桶只是**预筛**，候选仍过全谓词（|Δ|<tol 且 tol=0.4 格
    <半格 ⇒ 命中者必落在中心所在桶＝无漏），负坐标的键折叠也只会多扫、被全谓词拒掉＝语义逐位。 */
+const cellKeyOf = (o: { lon: number; lat: number }, bb: BBox, step: number): number => Math.floor((o.lat - bb.latMin) / step) * 4096 + Math.floor((o.lon - bb.lonMin) / step);
+const putBucket = <V>(m: Map<number, V[]>, k: number, v: V): void => { const a = m.get(k); if (a) a.push(v); else m.set(k, [v]); };
 const bucketByCell = <T extends { lon: number; lat: number }>(list: T[], bb: BBox, step: number): Map<number, T[]> => {
   const m = new Map<number, T[]>();
-  for (const o of list) {
-    const k = Math.floor((o.lat - bb.latMin) / step) * 4096 + Math.floor((o.lon - bb.lonMin) / step);
-    const a = m.get(k);
-    if (a) a.push(o); else m.set(k, [o]);   // 桶内保持数组序＝find 首个命中语义可复现
-  }
+  for (const o of list) putBucket(m, cellKeyOf(o, bb, step), o);   // 桶内保持数组序＝find 首个命中语义可复现
   return m;
 };
 
-/* 高程笔的桶跨 move 留着：一笔里每个 move 都对全部高程涂改重新分桶，涂改多的图（真高程几十万条）每个 move 白付几十毫秒。
-   按数组与长度认——这支笔只往数组尾上 push（同时就地补进桶）或整份换新数组；别处要在同一个数组上增删，必须换新数组，否则桶对不上 */
-const hovBkt = new WeakMap<HeightOverride[], { n: number; lonMin: number; latMin: number; step: number; m: Map<number, HeightOverride[]> }>();
-function heightBuckets(ovs: HeightOverride[], bb: BBox, step: number): Map<number, HeightOverride[]> {
+/* 高程笔的桶（格号 → 图章下标）跨 move 留着：每个 move 都对全部高程涂改重新分桶，涂改多的图（真高程几十万条）白付几十毫秒。
+   按数组与长度认；这支笔换出新数组时把补好的桶一起移过去 */
+type HeightBuckets = Map<number, number[]>;
+const hovBkt = new WeakMap<HeightOverride[], { n: number; lonMin: number; latMin: number; step: number; m: HeightBuckets }>();
+function heightBuckets(ovs: HeightOverride[], bb: BBox, step: number): HeightBuckets {
   const hit = hovBkt.get(ovs);
   if (hit && hit.n === ovs.length && hit.lonMin === bb.lonMin && hit.latMin === bb.latMin && hit.step === step) return hit.m;
-  const m = bucketByCell(ovs, bb, step);
-  hovBkt.set(ovs, { n: ovs.length, lonMin: bb.lonMin, latMin: bb.latMin, step, m });
+  const m: HeightBuckets = new Map();
+  ovs.forEach((o, j) => putBucket(m, cellKeyOf(o, bb, step), j));   // 桶内保持数组序＝找到的是头一个命中的
   return m;
 }
 
@@ -391,14 +390,14 @@ const recordBlockStep = (w: World, step: number): boolean =>
   ((w.meta || {}) as { mapKind?: string }).mapKind === "tactical" || step < 1;
 
 /* —— 手动档的侵蚀底图（world.baseOverrides，读端 core/erode.erodeBasis）—— */
-/** 手动档下改三轴涂改之前调：这一轴还跟着现状走，就把改前那份钉成侵蚀看到的。高程轴深拷贝（高程笔原地改写记录）。
+/** 手动档下改三轴涂改之前调：这一轴还跟着现状走，就把改前那个数组钉成侵蚀看到的（三支笔都只换新数组与新记录，不原地改）。
     写入口漏调＝笔下的改动悄悄进了侵蚀输入：画面当时不变，下次整图重算（开图、撤销、换设置）地形自己变 */
 function pinBase(w: World, axis: keyof BaseOverrides): void {
   if (erodeMode(w.meta) !== "base") return;
   const b = w.baseOverrides || (w.baseOverrides = { height: [], uplift: [] });   // 键缺＝没记过：高程与抬升不进侵蚀（erodeBasis 同读法）
   if (b[axis]) return;
   if (axis === "terrain") b.terrain = w.terrainOverrides || [];
-  else if (axis === "height") b.height = (w.heightOverrides || []).map(o => ({ ...o }));
+  else if (axis === "height") b.height = w.heightOverrides || [];
   else b.uplift = w.upliftOverrides || [];
 }
 /** 「侵蚀」命令：把现在的三轴涂改整个收进侵蚀（只在手动档有东西可收时动）。返回动了没有 */
@@ -509,14 +508,14 @@ export function paintHeightPath(w: World, grid: Grid, path: readonly (readonly [
   const { bb, step, cells } = grid;
   const recStep = recordBlockStep(w, step);   // 同 paintTerrainAt：细格涂改记录块尺寸
   const R = size - 1, prec = step >= 0.05 ? 2 : 4, tol = step * 0.4;
-  const ovs = w.heightOverrides || (w.heightOverrides = []);
+  const ovs = w.heightOverrides || [];
   const es = era && era.on && era.since != null && isFinite(era.since) ? era.since : null;
   const eu = era && era.on && era.until != null && isFinite(era.until) ? era.until : null;
-  const bkt = heightBuckets(ovs, bb, step);   // 逐 dab 索引（预筛，候选仍过全谓词；桶内保数组序＝find 首个命中）；跨 move 留着
+  const bkt = heightBuckets(ovs, bb, step);   // 预筛，候选仍过全谓词
   const cap = DH_MAX_M / elevUnitM(w.meta);   // 写端与读端 dhOf 同一上限：笔下存不出读端会钳掉的值
-  const dead = new Set<HeightOverride>();
+  let out: HeightOverride[] | null = null;    // 头一处改动时抄出来的新数组：旧数组与旧记录不动（手动档的侵蚀底图、host 留的侵蚀原料就是它们）
+  const dead = new Set<number>();
   const seen = new Set<number>();
-  let changed = false;
   for (const [lon, lat] of path) {
     const c0 = Math.floor((lon - bb.lonMin) / step), r0 = Math.floor((lat - bb.latMin) / step);
     for (let dr = -R; dr <= R; dr++) for (let dc = -R; dc <= R; dc++) {
@@ -527,29 +526,24 @@ export function paintHeightPath(w: World, grid: Grid, path: readonly (readonly [
       if (seen.has(k)) continue;                  // 同一格一笔只叠一次（见函数头注）
       seen.add(k);
       const clon = +(bb.lonMin + (c + 0.5) * step).toFixed(prec), clat = +(bb.latMin + (r + 0.5) * step).toFixed(prec);
-      const ex = (bkt.get(k) || []).find(o => !dead.has(o) && Math.abs(o.lon - clon) < tol && Math.abs(o.lat - clat) < tol
-        && (+(o.step as number) || step) <= step * 1.001 + 5.1e-5 && (o.since ?? null) === es && (o.until ?? null) === eu);   // 尺寸判据同 paintTerrainPath 的 hit：绝对项吸收旧档 4 位量化
-      if (ex) {
-        const nd = Math.max(-cap, Math.min(cap, +(ex.dh + dh).toFixed(6)));
-        if (nd === ex.dh) continue;               // 已到幅度上限：这一格不再叠，也不记改动
-        pinBase(w, "height");                     // 原地改写之前：钉过即空操作
-        ex.dh = nd;
-        if (recStep) ex.step = +step.toFixed(7);   // 顺手把旧章的量化 step 校直——不然它在重建端仍按粗块解读
-        if (Math.abs(ex.dh) < 1e-6) dead.add(ex);
-      } else {
-        const ov: HeightOverride = { lon: clon, lat: clat, dh: +dh.toFixed(6) };
-        if (recStep) ov.step = +step.toFixed(7);   // 7 位防细格量化误判粗块（同 paintTerrainPath 之规）
-        pinBase(w, "height");
-        ovs.push(applyEra(ov, era));
-        const bk = Math.floor((ov.lat - bb.latMin) / step) * 4096 + Math.floor((ov.lon - bb.lonMin) / step), ba = bkt.get(bk);   // 与 bucketByCell 同一个键
-        if (ba) ba.push(ov); else bkt.set(bk, [ov]);
-        hovBkt.get(ovs)!.n = ovs.length;
-      }
-      changed = true;
+      const at = (bkt.get(k) || []).find(j => { const o = (out || ovs)[j]; return !dead.has(j) && Math.abs(o.lon - clon) < tol && Math.abs(o.lat - clat) < tol
+        && (+(o.step as number) || step) <= step * 1.001 + 5.1e-5 && (o.since ?? null) === es && (o.until ?? null) === eu; });   // 尺寸判据同 paintTerrainPath 的 hit：绝对项吸收旧档 4 位量化
+      const ex = at === undefined ? null : (out || ovs)[at];
+      const nd = ex ? Math.max(-cap, Math.min(cap, +(ex.dh + dh).toFixed(6))) : +dh.toFixed(6);
+      if (ex && nd === ex.dh) continue;           // 已到幅度上限：这一格不再叠，也不记改动
+      const ov: HeightOverride = ex ? { ...ex, dh: nd } : { lon: clon, lat: clat, dh: nd };
+      if (recStep) ov.step = +step.toFixed(7);    // 7 位防细格量化误判粗块（同 paintTerrainPath 之规）；并进旧章时顺手把它量化过的 step 校直
+      out ||= ovs.slice();
+      if (at !== undefined) { out[at] = ov; if (Math.abs(nd) < 1e-6) dead.add(at); }
+      else { putBucket(bkt, cellKeyOf(ov, bb, step), out.length); out.push(applyEra(ov, era)); }
     }
   }
-  if (dead.size) w.heightOverrides = ovs.filter(o => !dead.has(o));
-  return changed;
+  if (!out) return false;
+  hovBkt.delete(ovs);
+  pinBase(w, "height");
+  if (dead.size) w.heightOverrides = out.filter((_, j) => !dead.has(j));
+  else { w.heightOverrides = out; hovBkt.set(out, { n: out.length, lonMin: bb.lonMin, latMin: bb.latMin, step, m: bkt }); }
+  return true;
 }
 
 /** 写回已应用的造山 / 造盆地目标：删空则删键（缺键不落盘） */

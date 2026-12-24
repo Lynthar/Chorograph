@@ -15,9 +15,10 @@ import { ERODE_VER, erodeCarve, erodeField, erodeGate, erodeInput, erodeKey, ero
 import { gen2Meso, gen2Uplift, mesoState, riverParams, type UpliftCells } from "../src/core/gen2.ts";
 import { tileInput, tileKey, tilePlan } from "../src/core/tiles.ts";
 import { fbm } from "../src/core/noise.ts";
-import { baseElev, buildElevField, coarseField, dropWeights, DROP_CORE, DROP_FADE, elevBilinear, fieldPlusDelta, landformChanged, waterMask, waterSurface, LAND_FLOOR, SHORE_E, type ElevField } from "../src/core/elev.ts";
+import { baseElev, buildElevField, coarseField, dropWeights, DROP_CORE, DROP_FADE, elevBilinear, landformChanged, waterMask, waterSurface, LAND_FLOOR, SHORE_E, type ElevField } from "../src/core/elev.ts";
 import { gnoise, makeRelief, mountainness, RELIEF_M } from "../src/core/relief.ts";
 import type { Meta, Unit, World } from "../src/core/types.ts";
+import { plusDelta } from "./fixtures/plusdelta.ts";
 
 /* 全平原世界：语义可手推 */
 /* 战略夹具写死 48 列＝1°/格（DEFAULT_BBOX 恰 48° 宽）：网格密度自 2026-08-12 起缺键即自动，
@@ -1101,7 +1102,7 @@ describe("A* 开集换堆（2026-08-13 规模引擎批）：弹出序与旧线�
   });
 });
 
-describe("侵蚀等待窗合成（core/elev.fieldPlusDelta）", () => {
+describe("侵蚀等待窗合成（core/elev.applyDelta）", () => {
   /* 4×4 粗格 × 5 倍细分（k 取奇数＝细格中心能恰落粗格中心，「章心恰抬 dh」可整验） */
   const geom = { bb: { lonMin: 100, lonMax: 104, latMin: 30, latMax: 34 }, step: 1, cols: 4, rows: 4 };
   const mkFine = (): ElevField => {
@@ -1112,14 +1113,14 @@ describe("侵蚀等待窗合成（core/elev.fieldPlusDelta）", () => {
   it("零增量＝返回原场引用（帧指纹不动、渲染零重传）", () => {
     const fine = mkFine(), base = new Float32Array(16), now = new Float32Array(16);
     base[5] = now[5] = 0.4;   // 同值≠增量
-    assert.strictEqual(fieldPlusDelta(fine, base, now, geom), fine);
+    assert.strictEqual(plusDelta(fine, base, now, geom), fine);
   });
   it("补丁窗与全量暴力合成逐位一致（含边角章的支撑域钳制）；纯函数、侵蚀标记透传", () => {
     for (const [r, c] of [[1, 2], [0, 0], [3, 3]] as const) {
       const fine = mkFine(), keep = fine.data.slice();
       const base = new Float32Array(16), now = new Float32Array(16);
       now[r * 4 + c] = 0.6;
-      const out = fieldPlusDelta(fine, base, now, geom);
+      const out = plusDelta(fine, base, now, geom);
       const diff = new Float32Array(16);
       for (let i = 0; i < 16; i++) diff[i] = now[i] - base[i];
       const want = fine.data.slice();   // 神谕＝逐细格全量双线性叠加（不带补丁窗）
@@ -1134,7 +1135,7 @@ describe("侵蚀等待窗合成（core/elev.fieldPlusDelta）", () => {
   it("羽化几何：章心细格恰抬 dh、支撑域外纹丝不动、邻格介于其间", () => {
     const fine = mkFine(), base = new Float32Array(16), now = new Float32Array(16);
     now[1 * 4 + 2] = 0.6;   // 粗格 (r1,c2) 中心 (102.5, 31.5) ＝细格 (r7,c12) 中心
-    const out = fieldPlusDelta(fine, base, now, geom);
+    const out = plusDelta(fine, base, now, geom);
     assert.ok(Math.abs(out.data[7 * 20 + 12] - fine.data[7 * 20 + 12] - 0.6) < 1e-6, "章心恰抬 dh");
     assert.strictEqual(out.data[0], fine.data[0], "远角原位不动");
     assert.strictEqual(out.data[19 * 20 + 19], fine.data[19 * 20 + 19], "对角亦不动");
@@ -1150,7 +1151,7 @@ describe("侵蚀等待窗合成（core/elev.fieldPlusDelta）", () => {
     const now = Float32Array.of(0.60, 0.13);                     // 笔在 c0 抬了地；湖床不动
     const fine: ElevField = { bb: geom.bb, step: 0.5, cols: 4, rows: 2, data: new Float32Array(8), eroded: false };
     for (let r = 0; r < 2; r++) for (let c = 0; c < 4; c++) fine.data[r * 4 + c] = c < 2 ? 0.16 : 0.13;
-    const out = fieldPlusDelta(fine, base, now, geom, cells);
+    const out = plusDelta(fine, base, now, geom, cells);
     assert.ok(out.data[2] > -0.02, "湖格不被按到海平面以下（旧式取类型表 −0.35 之病）：" + out.data[2]);
     assert.ok(Math.abs(out.data[2] - 0.13) < 1e-6, "湖格压回本次粗格场的床面：" + out.data[2]);
   });
@@ -1164,8 +1165,8 @@ describe("侵蚀等待窗合成（core/elev.fieldPlusDelta）", () => {
     const colV = [0.6, 0.6, 0.2, 0.2, 0.01, 0.01, 0.5, 0.5];     // c2 上 0.01＝海岸坡合法低于类型地板
     const fine: ElevField = { bb: g2.bb, step: 0.5, cols: 8, rows: 2, data: new Float32Array(16), eroded: false };
     for (let r = 0; r < 2; r++) for (let c = 0; c < 8; c++) fine.data[r * 8 + c] = colV[c];
-    const naive = fieldPlusDelta(fine, base, now, g2);           // 旧语义（不传格表）＝病根复现
-    const out = fieldPlusDelta(fine, base, now, g2, cells);
+    const naive = plusDelta(fine, base, now, g2);           // 旧语义（不传格表）＝病根复现
+    const out = plusDelta(fine, base, now, g2, cells);
     assert.ok(naive.data[0] < -0.02, "未钳制时涂平原处确实穿海平面（闪水病根）：" + naive.data[0]);
     assert.ok(out.data[0] >= 0.1 - 1e-6, "涂平原处钳回类型地板：" + out.data[0]);
     assert.ok(naive.data[6] > -0.02, "未钳制时新水面上残留干斑：" + naive.data[6]);
@@ -1177,27 +1178,27 @@ describe("侵蚀等待窗合成（core/elev.fieldPlusDelta）", () => {
     const g2 = { bb: { lonMin: 0, lonMax: 2, latMin: 0, latMax: 1 }, step: 1, cols: 2, rows: 1 };
     const cells = [["plain", "plain"]], base = Float32Array.of(0.16, 0.16), now = Float32Array.of(-0.1, -0.1);
     const fine: ElevField = { bb: g2.bb, step: 0.5, cols: 4, rows: 2, data: new Float32Array(8).fill(0.16), eroded: false };
-    const out = fieldPlusDelta(fine, base, now, g2, cells, Uint8Array.of(1, 0));
+    const out = plusDelta(fine, base, now, g2, cells, Uint8Array.of(1, 0));
     assert.ok(out.data[0] < -0.05, "盆里的细格随增量压到海面以下：" + out.data[0]);
     assert.ok(out.data[3] >= 0.06 - 1e-6, "掩码外照旧钳回类型地板：" + out.data[3]);
   });
   it("drop 格（地貌被涂改换掉）：细场的细节作废、取粗格场的双线性；离它一格以外照旧叠增量；只有 drop 没有增量也出补丁", () => {
     const fine = mkFine(), base = new Float32Array(16).fill(0.5), now = base.slice(), drop = new Float32Array(16);
     now[1 * 4 + 1] = 0.2; drop[1 * 4 + 1] = 1;   // (r1,c1) 从 0.5 涂成 0.2 的另一种地貌
-    const out = fieldPlusDelta(fine, base, now, geom, undefined, null, drop);
+    const out = plusDelta(fine, base, now, geom, undefined, null, drop);
     const at = (fr: number, fc: number): number => out.data[fr * 20 + fc];
     assert.ok(Math.abs(at(7, 7) - 0.2) < 1e-6, "格心：就是粗格场的值，原来的起伏没了 " + at(7, 7));
-    const plain = fieldPlusDelta(fine, base, now, geom);
+    const plain = plusDelta(fine, base, now, geom);
     assert.ok(Math.abs(plain.data[7 * 20 + 7] - (fine.data[7 * 20 + 7] - 0.3)) < 1e-6, "不带 drop＝照旧叠增量（细节留着）");
     assert.strictEqual(at(17, 17), fine.data[17 * 20 + 17], "支撑域外不动");
     const mid = at(7, 10), add = fine.data[7 * 20 + 10] + elevBilinear(Float32Array.from(now, (v, i) => v - base[i]), geom, 100 + 10.5 * 0.2, 30 + 7.5 * 0.2), bil = elevBilinear(now, geom, 100 + 10.5 * 0.2, 30 + 7.5 * 0.2);
     const m = elevBilinear(drop, geom, 100 + 10.5 * 0.2, 30 + 7.5 * 0.2);
     assert.ok(m > 0.3 && m < 0.5, "前提：这一格在 drop 格与邻格之间 " + m);
     assert.ok(Math.abs(mid - (add + (bil - add) * m)) < 1e-6, "两格之间按 drop 的双线性权重过渡");
-    const same = fieldPlusDelta(fine, base, base, geom, undefined, null, drop);
+    const same = plusDelta(fine, base, base, geom, undefined, null, drop);
     assert.notStrictEqual(same, fine, "粗格场没变但有 drop 格：照样出补丁");
     assert.ok(Math.abs(same.data[7 * 20 + 7] - 0.5) < 1e-6);
-    assert.strictEqual(fieldPlusDelta(fine, base, base, geom, undefined, null, new Float32Array(16)), fine, "drop 全零＝没有");
+    assert.strictEqual(plusDelta(fine, base, base, geom, undefined, null, new Float32Array(16)), fine, "drop 全零＝没有");
   });
   it("landformChanged 只认地貌轴：换生态不算、换地貌算；only 圈定范围；一格都没有＝null", () => {
     const a = [["plain", "plain/forest", "hill"], ["water", "mountain", "plain"]], b = [["plain/forest", "hill/forest", "hill"], ["plain", "mountain", "plain"]];

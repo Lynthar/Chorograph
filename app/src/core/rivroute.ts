@@ -58,7 +58,7 @@ interface Job {
  * @param z 逐格高程（米）：陆格是地面，水格是水面。**原地改**——刻过的谷留在里面
  * @param wat 1＝水格
  * @param slope 刻谷的谷坡（米/米）；要与存进快照的那个数相同，否则展开时刻出来的谷与这里的对不上
- * @returns 每段一条，干流在前；图幅内不足两格的段不出
+ * @returns 每段一条，干流在前；图幅内不足两格的段不出，整条贴着图边（EDGE_BAND_KM）的只留个名、V 为空
  */
 export function routeRivers(cols: number, rows: number, cellKm: number, z: Float32Array, wat: Uint8Array, rivers: RouteRiver[], slope = SNAP_VALLEY_SLOPE): Routed[] {
   const n = cols * rows, cellM = cellKm * 1000;
@@ -276,6 +276,7 @@ export function routeRivers(cols: number, rows: number, cellKm: number, z: Float
   for (let i = 0; i < n; i++) if (!wat[i] && z[i] > zmax) zmax = z[i];
   for (const k of order) {
     const J = jobs[k], P = J.path, N = P.length;
+    if (!N) out.push({ src: J.src, V: new Float32Array(0), w: new Float32Array(0) });
     if (N < 2) continue;
     /* 路径格心顺一顺：五点滑动平均两遍，两头不动 */
     let X = P.map(i => i % cols + 0.5), Y = P.map(i => ((i / cols) | 0) + 0.5);
@@ -328,20 +329,21 @@ const SNAP_RIVER_SIMPLIFY_CELLS = 0.2;
 /** 重走出来的一段河线：src＝rivers 的下标；pts 是这张图的经纬；w 逐点水面宽（米） */
 export interface SnapLine { src: number; pts: [number, number][]; w: number[] }
 /**
- * 在一张图的地面上重走一组河（routeRivers），出画在图上的河线与存进快照的河道。没有可走的河＝null。
+ * 在一张图的地面上重走一组河（routeRivers），出画在图上的河线与存进快照的河道（riv；一条都没走成＝null）。
+ * edgy＝整条贴着图边、不该画的河（rivers 的下标）；两样都不在的是图幅里不足两格的那些。
  * @param g 这张图的网格几何
  * @param z 逐格高程（米）：陆格是底稿展开出来的地面，水格是水面。**原地改**
  * @param slope 谷坡（米/米）：缺省照母图快照的；山比它陡的图给大一些，否则河两侧的山坡被削
  */
-export function routeLines(g: { bb: BBox; step: number; cols: number; rows: number }, cellKm: number, z: Float32Array, wat: Uint8Array, rivers: RouteRiver[], slope = SNAP_VALLEY_SLOPE): { riv: SnapRiv; lines: SnapLine[] } | null {
-  const routed = rivers.length ? routeRivers(g.cols, g.rows, cellKm, z, wat, rivers, slope) : [];
-  if (!routed.length) return null;
-  const { lonMin, latMin } = g.bb, step = g.step;
+export function routeLines(g: { bb: BBox; step: number; cols: number; rows: number }, cellKm: number, z: Float32Array, wat: Uint8Array, rivers: RouteRiver[], slope = SNAP_VALLEY_SLOPE): { riv: SnapRiv | null; lines: SnapLine[]; edgy: Set<number> } {
+  const all = rivers.length ? routeRivers(g.cols, g.rows, cellKm, z, wat, rivers, slope) : [], routed = all.filter(r => r.V.length);
+  const { lonMin, latMin } = g.bb, step = g.step, edgy = new Set(all.filter(r => !r.V.length).map(r => r.src));
   const lines = routed.map(r => {
     const P: [number, number][] = [];
     for (let q = 0; q < r.V.length >> 2; q++) P.push([r.V[q * 4], r.V[q * 4 + 1]]);
     const at = new Map(P.map((p, q) => [p, q])), kept = rdp(P, SNAP_RIVER_SIMPLIFY_CELLS);
     return { src: r.src, pts: kept.map(p => [+(lonMin + p[0] * step).toFixed(5), +(latMin + p[1] * step).toFixed(5)] as [number, number]), w: kept.map(p => Math.max(1, Math.round(r.w[at.get(p)!]))) };
   });
-  return { riv: packRiv(routed.map(r => r.V), cellKm * 1000, slope), lines };
+  for (const L of lines) edgy.delete(L.src);
+  return { riv: routed.length ? packRiv(routed.map(r => r.V), cellKm * 1000, slope) : null, lines, edgy };
 }

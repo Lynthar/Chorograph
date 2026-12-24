@@ -2,14 +2,15 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { coverAcc, coverAdd, coverGroup, demAcc, demAdd, demAutoKind, demBlankWorld, demFinish, demGrid, demLandform, demTacSide, lakeMask, type DemGrid, type LevelGeo } from "../src/core/demimport.ts";
-import { TAC_DIA_KM } from "../src/core/tactical.ts";
+import { createTacticalWorld, TAC_DIA_KM } from "../src/core/tactical.ts";
 import { GEO_CAPS } from "../src/core/geojson.ts";
 import { buildGridCells, gridGeom } from "../src/core/grid.ts";
-import { buildSurface, elevUnitM } from "../src/core/elev.ts";
-import { snapField } from "../src/core/snap.ts";
+import { buildSurface, elevBilinear, elevUnitM } from "../src/core/elev.ts";
+import { geoLon } from "../src/core/geo.ts";
+import { snapField, snapOk } from "../src/core/snap.ts";
 import { terrainProps } from "../src/core/constants.ts";
 import { validateWorld } from "../src/core/validate.ts";
-import type { BBox, World } from "../src/core/types.ts";
+import type { BBox, World, WorldNode } from "../src/core/types.ts";
 
 /** 栅格与图幅同范围、每格 PX×PX 个像素；z(lon, lat) 给高程 */
 const PX = 4;
@@ -138,5 +139,56 @@ describe("core/demimport：导入高程栅格", () => {
   it("地貌按格内均值与起伏", () => {
     assert.deepStrictEqual([[100, 50], [800, 10], [200, 300], [1600, 0], [1100, 600], [3600, 0], [2600, 1600]].map(([m, r]) => demLandform(m, r)),
       ["plain", "hill", "hill", "mountain", "mountain", "alpine", "alpine"]);
+  });
+});
+
+describe("从导入高程的战略图里的事件生成战术图：底稿与带过来的对象按同一份真实经度对得上", () => {
+  /** 一道山脊压在东经 11.1°，其余照上面那张（西边是海、东北台地上有带湖底的湖） */
+  const bedOf = (lon: number, lat: number): number => 200 + 900 * Math.hypot(lon - 11.5, lat - 41.5);
+  const mother = ((): World => {
+    const w = demBlankWorld(EXT, "strategic", "母", "2026-12-23"), d = demGrid(w, 0.001);
+    const { lg, vals } = raster(d, EXT, (lon, lat) => zOf(bedOf)(lon, lat) + (lat < 41.45 ? 2000 * Math.exp(-(((lon - 11.1) / 0.1) ** 2)) : 0));
+    const a = demAcc(d, lakeMask(d, square(11.5, 41.5, 0.12), GEO_CAPS)!.mask);
+    demAdd(a, vals, lg.W, lg.H, 0, 0, lg, null);
+    demFinish(w, a, null);
+    w.nodes.push({ id: "pass", 名称: "山口", type: "city", lon: 11.1, lat: 41.4 } as WorldNode);
+    return w;
+  })();
+  const mg = gridGeom(mother.meta), mgrid = buildGridCells(mother.meta, [], 0, undefined, snapField(mother.terrainSnap, mg)), msf = buildSurface(mother.meta, [], mgrid, 0), U = elevUnitM(mother.meta);
+  const spawn = (lon: number, lat: number, dia: number): World => createTacticalWorld(mother, { id: "e", 名称: "役", type: "event", lon, lat, year: 0 } as WorldNode, dia, { today: "2026-12-23" });
+
+  it("山脊上的城还在山脊上：离战场中心三十多公里的地点，落脚处就是栅格上的山脊顶", () => {
+    const kid = spawn(11.5, 41.4, 100), n = kid.nodes.find(x => x.id === "pass")!, s = screen(kid);
+    assert.ok(Math.abs(geoLon(kid.meta, n.lon) - 11.1) < 1e-3);
+    const e = s.at(n.lon, n.lat).e;
+    assert.ok(Math.abs(e - 2155) < 80, `栅格上山脊顶 2155 m，子图上城脚下 ${e.toFixed(0)} m`);
+    assert.ok(snapOk(kid.terrainSnap) && validateWorld(kid).warnings.every(x => x.path !== "terrainSnap"));
+  });
+  for (const [name, lon, lat] of [["湖边", 11.4, 41.4], ["海岸", 10.45, 41]] as const) it(`${name}：逐格按读数上的经度去母图取，地类相同、离水的陆格高程相同，水面与水底也对得上`, () => {
+    const kid = spawn(lon, lat, 60), g = gridGeom(kid.meta), grid = buildGridCells(kid.meta, [], 0, undefined, snapField(kid.terrainSnap, g)), sf = buildSurface(kid.meta, [], grid, 0);
+    let water = 0, land = 0;
+    for (let r = 3; r < g.rows; r += 7) for (let c = 3; c < g.cols; c += 7) {
+      const i = r * g.cols + c, la = g.bb.latMin + (r + 0.5) * g.step, lo = geoLon(kid.meta, g.bb.lonMin + (c + 0.5) * g.step);
+      const mc = Math.floor((lo - mg.bb.lonMin) / mg.step), mr = Math.floor((la - mg.bb.latMin) / mg.step), k = mr * mg.cols + mc, t = mgrid.cells[mr][mc];
+      assert.strictEqual(grid.cells[r][c], t, `${lo.toFixed(3)},${la.toFixed(3)} 的地类`);
+      if (terrainProps(t).lf === "water") {
+        water++;
+        assert.ok(Math.abs(sf.wsurf[i] - msf.wsurf[k]) * U < 3, `水面 ${(sf.wsurf[i] * U).toFixed(1)} m，母图 ${(msf.wsurf[k] * U).toFixed(1)} m`);
+        assert.ok(Math.abs(sf.field[i] - msf.field[k]) * U < 25, `水底 ${(sf.field[i] * U).toFixed(0)} m，母图 ${(msf.field[k] * U).toFixed(0)} m`);
+        continue;
+      }
+      let near = false;   // 离水与陡崖一格之内的不比：那里一格就差几百米，差多少只看取样落在哪边
+      for (let y = -2; y <= 2 && !near; y++) for (let x = -2; x <= 2; x++) { const q = (mr + y) * mg.cols + mc + x; if (terrainProps(mgrid.cells[mr + y]?.[mc + x] ?? "water").lf === "water" || Math.abs(msf.field[q] - msf.field[k]) * U > 60) { near = true; break; } }
+      if (near) continue;
+      land++;
+      assert.ok(Math.abs(sf.field[i] - elevBilinear(msf.field, mg, lo, la)) * U < 5, `${lo.toFixed(3)},${la.toFixed(3)}：${(sf.field[i] * U).toFixed(0)} m`);
+    }
+    assert.ok(water > 200 && land > 400, `水 ${water} 格、陆 ${land} 格`);
+  });
+  it("快照只带战场那一块，照旧标着导入的高程；平面母图没有压经度，底稿仍是同一个对象", () => {
+    const kid = spawn(11.4, 41.4, 60), g = gridGeom(kid.meta), s = kid.terrainSnap!;
+    assert.deepStrictEqual([s.cols, s.rows, s.v, s.src], [g.cols, g.rows, 4, "import"]);
+    const flat = createTacticalWorld(kid, { id: "e2", 名称: "役二", type: "event", lon: kid.meta.view!.lon0, lat: kid.meta.view!.lat0, year: 0 } as WorldNode, 20, { today: "2026-12-23" });
+    assert.strictEqual(flat.terrainSnap, s);
   });
 });

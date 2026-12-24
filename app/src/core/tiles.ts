@@ -188,7 +188,7 @@ export function tileCore(f: ElevField, plan: TilePlan, i: number): Float32Array 
   return out;
 }
 
-/** 块 i 的块心当作一张场（几何＋数据）：等待窗合成（core/elev.fieldPlusDelta）按场处理它 */
+/** 块 i 的块心当作一张场（几何＋数据）：叠粗格增量（core/elev.applyDelta）按场处理它 */
 export function tileField(g: TileGeom, i: number, data: Float32Array): ElevField {
   const { c0, r0, c1, r1 } = tileCells(g, i);
   return { bb: { lonMin: g.lonMin + c0 * g.pstep, latMin: g.latMin + r0 * g.pstep, lonMax: g.lonMin + c1 * g.pstep, latMax: g.latMin + r1 * g.pstep },

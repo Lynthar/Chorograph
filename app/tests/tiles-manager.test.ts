@@ -6,6 +6,7 @@ import { buildGridCells } from "../src/core/grid.ts";
 import { erodeCarve, erodeInput, erodeKey, type ErodeInput } from "../src/core/erode.ts";
 import { elevBilinear, type ElevField } from "../src/core/elev.ts";
 import { TILE_MARGIN, tileCells, tileField, tilePlan, type TileLayer } from "../src/core/tiles.ts";
+import { createFace, type Face, type Origin } from "../src/shell/onscreen.ts";
 import { createTileManager, TILE_RETRY_MS, type TileManager } from "../src/shell/tiles.ts";
 import type { BBox, HeightOverride, Meta, TerrainOverride } from "../src/core/types.ts";
 
@@ -19,7 +20,10 @@ const INP = input(), PLAN = tilePlan(INP, 1e12, 0)!, G = PLAN.geom;
 /** 一块的父格数（预算按「陆地块的父格数 × 倍率²」给，用来凑出低一档的块倍率） */
 const TILE_P_CELLS = G.P * G.P;
 const COARSE = new Float32Array(GRID.cols * GRID.rows);
-const feed = (m: TileManager, inp: ErodeInput, plan = tilePlan(inp, 1e12, 0)!, base: Float32Array = COARSE): void => m.setInput(inp, plan, base, erodeKey(inp));
+/** 粗格场 → 出自它的输入（同一份粗格场＝同一个对象，同 host 的一轮） */
+const origins = new Map<Float32Array, Origin>();
+const originOf = (base: Float32Array): Origin => { let o = origins.get(base); if (!o) origins.set(base, o = { eg: GRID, ov: OV, base, eh: "" }); return o; };
+const feed = (m: TileManager, inp: ErodeInput, plan = tilePlan(inp, 1e12, 0)!, base: Float32Array = COARSE): void => m.setInput(inp, plan, originOf(base), erodeKey(inp));
 
 /** 块号 → 该块的视口（缩放＝一块格两个 CSS 像素，块权重满） */
 const viewOf = (i: number): [BBox, number] => {
@@ -38,7 +42,9 @@ function rig(opts: { lanes?: number; cache?: Map<string, Float32Array> } = {}) {
   const calls: number[] = [], waiting: (() => void)[] = [], layers: (TileLayer | null)[] = [], ready: [boolean, boolean][] = [], prog: [number, number][] = [], downs: boolean[] = [];
   const cache = opts.cache ?? new Map<string, Float32Array>();
   const st = { carves: 0, fail: 0 };
+  let face: Face | null = null;
   const m = createTileManager({
+    face: () => face,
     client: {
       tileLanes: opts.lanes ?? 1,
       erodeCarve: async (inp: ErodeInput) => { st.carves++; return erodeCarve(inp); },
@@ -58,7 +64,9 @@ function rig(opts: { lanes?: number; cache?: Map<string, Float32Array> } = {}) {
   const release = async (): Promise<void> => { waiting.shift()!(); await flush(); };
   /** 放行到没有在等的单（每放一单可能又排出下一单） */
   const drain = async (): Promise<void> => { while (waiting.length) await release(); };
-  return { m, calls, release, drain, layers, ready, prog, downs, cache, st, waiting, last: () => layers[layers.length - 1] };
+  /** 屏上的粗格场换成这一份（host 每次重建都来一次） */
+  const coarse = (now: Float32Array): void => { face = createFace(META, GRID, OV, { field: now, wsurf: new Float32Array(now.length), low: null }, 0); m.refresh(); };
+  return { m, coarse, calls, release, drain, layers, ready, prog, downs, cache, st, waiting, last: () => layers[layers.length - 1] };
 }
 /** 视口罩住右列两块（1、3），缩放到块权重满 */
 const rightCol = (): [BBox, number] => {
@@ -75,7 +83,7 @@ const stroke = (): { now: Float32Array; inp: ErodeInput } => {
 describe("分块精修的编排（shell/tiles）", () => {
   it("视口里的块先算；全图的块到齐之前一块也不上屏，到齐报一次，commit 才一起上屏", async () => {
     const r = rig({ lanes: 1 });
-    r.m.setCoarse(COARSE, GRID, null, null);
+    r.coarse(COARSE);
     const [v, dpp] = viewOf(1);
     r.m.setView({ ...v, lonMin: v.lonMin - 12 * G.pstep }, dpp);   // 视口在块 1、左缘伸进块 0
     feed(r.m, INP);
@@ -100,7 +108,7 @@ describe("分块精修的编排（shell/tiles）", () => {
 
   it("整幅视图（块格不到一像素）：照样算、照样报到齐", async () => {
     const r = rig();
-    r.m.setCoarse(COARSE, GRID, null, null);
+    r.coarse(COARSE);
     r.m.setView({ lonMin: BB.lonMin, lonMax: BB.lonMax, latMin: BB.latMin, latMax: BB.latMax }, G.step * 4);
     feed(r.m, INP);
     await flush();
@@ -112,7 +120,7 @@ describe("分块精修的编排（shell/tiles）", () => {
 
   it("编辑：旧块留在屏上叠粗格增量；键没变的块不重算；换了键的块到齐之前不换，commit 同一帧换上", async () => {
     const r = rig({ lanes: 2 });
-    r.m.setCoarse(COARSE, GRID, null, null);
+    r.coarse(COARSE);
     feed(r.m, INP);
     await flush();
     await r.drain();
@@ -121,7 +129,7 @@ describe("分块精修的编排（shell/tiles）", () => {
     /* 块 1 里落一笔：粗格场先变（等待窗合成），侵蚀输入随后换 */
     const now = COARSE.slice(), c = 85, rr = 50;
     now[rr * GRID.cols + c] = 0.3;
-    r.m.setCoarse(now, GRID, null, null);
+    r.coarse(now);
     const mid = r.last()!;
     assert.notStrictEqual(mid.tiles.get(1), before.tiles.get(1), "笔下的块即时叠上增量");
     assert.strictEqual(mid.tiles.get(0), before.tiles.get(0), "碰不到增量的块原样不动");
@@ -149,21 +157,21 @@ describe("分块精修的编排（shell/tiles）", () => {
 
   it("切割量按输入键留在内存：撤销回到算过的输入不再要 Worker，setInput 里同步报到齐，commit 换回原来那一块", async () => {
     const r = rig({ lanes: 2 });
-    r.m.setCoarse(COARSE, GRID, null, null);
+    r.coarse(COARSE);
     feed(r.m, INP);
     await flush();
     await r.drain();
     r.m.commit();
     const first = r.last()!;
     const { now, inp } = stroke();
-    r.m.setCoarse(now, GRID, null, null);
+    r.coarse(now);
     feed(r.m, inp, undefined, now);
     await flush();
     await r.drain();
     r.m.commit();
     assert.strictEqual(r.st.carves, 2);
     const n0 = r.calls.length, k0 = r.ready.length;
-    r.m.setCoarse(COARSE, GRID, null, null);
+    r.coarse(COARSE);
     feed(r.m, INP);
     assert.strictEqual(r.st.carves, 2, "同一输入：切割量取内存");
     assert.deepStrictEqual(r.ready.slice(k0), [[true, false]], "块全在内存：不等下一拍就报到齐，且不算真算过");
@@ -175,19 +183,19 @@ describe("分块精修的编排（shell/tiles）", () => {
 
   it("上一份输入的块还没换上就换了输入（等的时候撤销）：攒着的那几块作废，commit 放上屏的是当前输入的", async () => {
     const r = rig({ lanes: 1 });
-    r.m.setCoarse(COARSE, GRID, null, null);
+    r.coarse(COARSE);
     feed(r.m, INP);
     await flush();
     await r.drain();
     r.m.commit();
     const first = r.last()!;
     const { now, inp } = stroke();
-    r.m.setCoarse(now, GRID, null, null);
+    r.coarse(now);
     feed(r.m, inp, undefined, now);
     await flush();
     await r.release();   // 换了键的两块里先到一块：攒着
     const k0 = r.ready.length;
-    r.m.setCoarse(COARSE, GRID, null, null);
+    r.coarse(COARSE);
     feed(r.m, INP);      // 撤销：回到屏上那一份
     assert.deepStrictEqual(r.ready.slice(k0), [[true, false]], "屏上的块就是这一份：立即到齐");
     r.m.commit();
@@ -202,7 +210,7 @@ describe("分块精修的编排（shell/tiles）", () => {
     mock.timers.enable({ apis: ["setTimeout"] });
     try {
       const r = rig({ lanes: 1 });
-      r.m.setCoarse(COARSE, GRID, null, null);
+      r.coarse(COARSE);
       const [v, dpp] = viewOf(1);
       r.m.setView(v, dpp);
       r.st.fail = 1;
@@ -220,7 +228,7 @@ describe("分块精修的编排（shell/tiles）", () => {
       r.m.commit();
       assert.strictEqual(r.last()!.tiles.size, 4);
       const { now, inp } = stroke();
-      r.m.setCoarse(now, GRID, null, null);
+      r.coarse(now);
       const mid = r.last()!;
       r.st.fail = 1;
       feed(r.m, inp, undefined, now);
@@ -238,9 +246,33 @@ describe("分块精修的编排（shell/tiles）", () => {
     } finally { mock.timers.reset(); }
   });
 
+  it("停摆只管这一张图：换图（reset）之后从头再试，上一张图没到点的复位也不算在新图头上", async (t) => {
+    t.mock.method(console, "warn", () => {});
+    mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      const r = rig({ lanes: 1 }), [v, dpp] = viewOf(1);
+      r.coarse(COARSE); r.m.setView(v, dpp);
+      r.st.fail = 1; feed(r.m, INP); await flush();
+      r.st.fail = 1; mock.timers.tick(TILE_RETRY_MS); await flush();
+      assert.ok(r.downs.at(-1) === true && r.waiting.length === 0, "前置：停摆了");
+      r.m.reset();
+      assert.strictEqual(r.downs.at(-1), false, "换图即清");
+      r.st.fail = 1; feed(r.m, INP); await flush();   // 新图头一单又失败：等复位
+      mock.timers.tick(TILE_RETRY_MS - 1000);
+      r.m.reset(); feed(r.m, INP); await flush();     // 没等到点又换了图
+      assert.strictEqual(r.waiting.length, 1, "新图照常发单");
+      mock.timers.tick(TILE_RETRY_MS); await flush();
+      r.st.fail = 1; await r.release();               // 头一块到了，第二块失败
+      mock.timers.tick(TILE_RETRY_MS); await flush();
+      assert.strictEqual(r.waiting.length, 1, "这张图自己的那一次复位还在");
+      await r.drain();
+      assert.deepStrictEqual(r.ready.at(-1), [true, true]);
+    } finally { mock.timers.reset(); }
+  });
+
   it("块几何换了（倍率随陆地格数变）：旧块层原样留在屏上，新几何的块到齐、commit 才一起换", async () => {
     const r = rig({ lanes: 2 });
-    r.m.setCoarse(COARSE, GRID, null, null);
+    r.coarse(COARSE);
     feed(r.m, INP);
     await flush();
     await r.drain();
@@ -251,7 +283,7 @@ describe("分块精修的编排（shell/tiles）", () => {
     feed(r.m, INP, small);
     await flush();
     assert.strictEqual(r.layers.length, n0, "换几何不当场下屏");
-    r.m.setCoarse(COARSE.slice(), GRID, null, null);
+    r.coarse(COARSE.slice());
     assert.strictEqual(r.layers.length, n0, "旧块层冻着：不按新几何叠增量");
     await r.drain();
     assert.strictEqual(r.layers.length, n0, "到齐了也等 commit");
@@ -264,12 +296,12 @@ describe("分块精修的编排（shell/tiles）", () => {
     mock.timers.enable({ apis: ["setTimeout"] });
     try {
       const r = rig({ lanes: 1 });
-      r.m.setCoarse(COARSE, GRID, null, null);
+      r.coarse(COARSE);
       feed(r.m, INP);
       await flush();
       await r.drain();   // 第一份全到，但没 commit（host 那一轮被新的重建作废了）
       const { now, inp } = stroke();
-      r.m.setCoarse(now, GRID, null, null);
+      r.coarse(now);
       r.st.fail = 2;
       feed(r.m, inp, undefined, now);
       await flush();
@@ -283,12 +315,12 @@ describe("分块精修的编排（shell/tiles）", () => {
 
   it("缓存命中不发单（到齐但不算真算过）；换几何（reset）块层下屏", async () => {
     const warm = rig();
-    warm.m.setCoarse(COARSE, GRID, null, null);
+    warm.coarse(COARSE);
     feed(warm.m, INP);
     await flush();
     await warm.drain();
     const r = rig({ cache: warm.cache });
-    r.m.setCoarse(COARSE, GRID, null, null);
+    r.coarse(COARSE);
     feed(r.m, INP);
     await flush();
     assert.strictEqual(r.calls.length, 0);
@@ -301,7 +333,7 @@ describe("分块精修的编排（shell/tiles）", () => {
 
   it("中尺度单（带起伏包络）不要切割量：不发 erodeCarve，块照常排队算、到齐", async () => {
     const r = rig(), mi = { ...INP, mesoEnv: new Float32Array(INP.cols * INP.rows) };
-    r.m.setCoarse(COARSE, GRID, null, null);
+    r.coarse(COARSE);
     feed(r.m, mi);
     await flush();
     assert.strictEqual(r.st.carves, 0, "中尺度图不跑粗级，不该要切割量");

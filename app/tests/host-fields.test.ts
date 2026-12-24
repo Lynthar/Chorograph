@@ -8,7 +8,7 @@ import { landWorld } from "../src/shell/orchestrate.ts";
 import { applyUplift, foldIntoErosion, paintHeightPath, paintTerrainPath, paintUpliftPath } from "../src/app/editops.ts";
 import { genRiverEdges, genRiverEdgesOf, normalizeWorld } from "../src/core/world.ts";
 import { gridGeom } from "../src/core/grid.ts";
-import { beginStroke, canUndoSig, cellsVerSig, deleteEdgeIdx, editVerSig, endStroke, erodePhaseSig, gridVerSig, mesoDownSig, mutateWorld, readOnlySig, redoWorld, ruleFieldSig, undoWorld, worldSig, yearSig } from "../src/app/state.ts";
+import { beginStroke, canUndoSig, cellsVerSig, deleteEdgeIdx, editVerSig, endStroke, erodePhaseSig, gridVerSig, erodeDownSig, mutateWorld, readOnlySig, redoWorld, ruleFieldSig, undoWorld, worldSig, yearSig } from "../src/app/state.ts";
 import type { ShellCtx } from "../src/shell/ctx.ts";
 import { baseElev, waterSurface, type ElevField } from "../src/core/elev.ts";
 import { erodeKey, type ErodeInput } from "../src/core/erode.ts";
@@ -252,6 +252,7 @@ describe("规则场只认工作档，精修档只进画面（host 高程场记�
     await flush();
     assert.ok(done, "算不出也打开「算完了」的闩（开图的加载页不悬着）");
     assert.ok(ruleFieldSig.value === ctx.ruleField && ctx.elevField!.cols === ctx.grid!.cols * 4, "算不出：落定在当下那份（旧工作档叠增量；屏上的精修留着）");
+    isEq(erodeDownSig.value, true, "算不出要说出来：报不可用");
     seen.holdErode = false;
     sculpt();
     host.rebuild();
@@ -259,6 +260,7 @@ describe("规则场只认工作档，精修档只进画面（host 高程场记�
     await tick(100);
     isEq(seen.erodes, 3, "重发了一单");
     assert.ok(ruleFieldSig.value === ctx.ruleField, "落地后落定");
+    isEq(erodeDownSig.value, false, "算出来了：不再报");
     sculpt();
     host.rebuild();
     assert.ok(ruleFieldSig.value === ctx.ruleField, "工作档出自当前 Grid：高程笔照旧立即落定");
@@ -374,6 +376,16 @@ describe("规则场只认工作档，精修档只进画面（host 高程场记�
     host.rebuildIfNeeded(); await tick(100); await tick(240, 6);
     isEq(seen.erodes, erodes0 + 2, "只有高程涂改要收（侵蚀的 Grid 没换），点侵蚀照样发单");
     assert.ok(seen.lastInp!.hovGrid.some((v, i) => v !== hov0[i]), "单里是现在的高程涂改");
+  });
+
+  it("手动档拨过年（没跨过带时段的涂改）之后的第一笔：类型网格还是原来那个，照旧走早退支、不重发同一张单", async () => {
+    const { ctx, seen } = mkCtx(), w0 = W({ erode: "base" }), { host } = await manualSettled(ctx, w0), g0 = ctx.grid, erodes = seen.erodes;
+    yearSig.value = 3060; host.rebuildIfNeeded(); await flush();
+    mutateWorld(w => { paintHeightPath(w, ctx.grid!, [[100.05, 30.05]], 0.1, 2, null); }, { grid: true }); host.rebuild();
+    isEq(ctx.grid, g0, "同一个网格实例");
+    assert.ok(ruleFieldSig.value === ctx.ruleField, "立即落定");
+    await tick(500);
+    isEq(seen.erodes, erodes, "没有再发单");
   });
 
   it("在飞的工作档单随重建撤掉：单以 null 收场、不进缓存、胶囊不闪、新单接管落地", async () => {
@@ -1267,12 +1279,12 @@ describe("中尺度阶段（host）", () => {
     isEq(M.st.q.length, 2, "复位后按同一把键再要");
     isEq(seen.erodes, 0, "侵蚀照旧等");
     isEq(erodePhaseSig.value, "work", "胶囊照报计算中");
-    isEq(mesoDownSig.value, false, "复位还没用完：不报不可用");
+    isEq(erodeDownSig.value, false, "复位还没用完：不报不可用");
     M.answer(1);
     await flush(); await tick(100);
     assert.ok(ctx.grid!.meso, "到了换上中尺度");
     isEq(seen.erodes, 1);
-    isEq(mesoDownSig.value, false);
+    isEq(erodeDownSig.value, false);
     assert.deepStrictEqual(worldSig.value!.edges.filter(e => e.gen), genRiverEdgesOf(ctx.meta, gen2Meso(ctx.meta, gridGeom(ctx.meta)).rivers, undefined), "河照常换成中尺度的");
   });
   it("复位后又没有结果：报不可用；存档里的河不动、零写入；侵蚀在宏观底上照常落定；同一把键不再要", async (t) => {
@@ -1285,7 +1297,7 @@ describe("中尺度阶段（host）", () => {
     await failMeso(M);
     isEq(warn.mock.callCount(), 2, "两次没有结果各响一声");
     assert.match(warn.mock.calls[1].arguments.join(""), /中尺度稳态没有结果.*宏观底/);
-    isEq(mesoDownSig.value, true, "报不可用");
+    isEq(erodeDownSig.value, true, "报不可用");
     isEq(editVerSig.value, v, "世界零写入（不触发自动保存）");
     isEq(worldSig.value!.edges, edges0, "存档里的河原样：带标记的生成河没被宏观河替换");
     assert.ok(!ctx.grid!.meso, "屏上是宏观底");
@@ -1296,7 +1308,7 @@ describe("中尺度阶段（host）", () => {
     mutateWorld(w => { (w.heightOverrides ||= []).push({ lon: 100.05, lat: 30.05, dh: 0.2 }); }, { grid: true });
     host.rebuild(); await flush(); await tick(100);
     isEq(M.st.q.length, 2, "同一把键不再要");
-    isEq(mesoDownSig.value, true, "编辑之后照旧报不可用");
+    isEq(erodeDownSig.value, true, "编辑之后照旧报不可用");
     isEq(warn.mock.callCount(), 2, "不再要也不再响");
   });
   it("不可用之后：换图即清；重开同一张图再试一次；换了生成参数再试，到了不报、河换成中尺度的", async (t) => {
@@ -1305,47 +1317,80 @@ describe("中尺度阶段（host）", () => {
     landWorld(ctx, V2(), "v1", 3050);
     host.rebuildIfNeeded(); await flush();
     await failMeso(M);
-    isEq(mesoDownSig.value, true, "前置：不可用");
+    isEq(erodeDownSig.value, true, "前置：不可用");
     landWorld(ctx, W(), "t1", 3050);
     host.rebuildIfNeeded(); await flush();
-    isEq(mesoDownSig.value, false, "换成别的图：清掉");
+    isEq(erodeDownSig.value, false, "换成别的图：清掉");
     landWorld(ctx, V2(), "v1", 3050);
     host.rebuildIfNeeded(); await flush();
     isEq(M.st.q.length, 3, "重开同一张图：同一把键再要");
-    isEq(mesoDownSig.value, false, "再试期间不报不可用");
+    isEq(erodeDownSig.value, false, "再试期间不报不可用");
     await failMeso(M);
     isEq(M.st.q.length, 4, "重开也只复位一次");
-    isEq(mesoDownSig.value, true);
+    isEq(erodeDownSig.value, true);
     mutateWorld(w => { w.meta.genSeed = 8; }, { grid: true });
     host.rebuildIfNeeded(); await flush();
     isEq(M.st.q.length, 5, "换了生成参数：按新键再要");
-    isEq(mesoDownSig.value, false, "新键不报不可用");
+    isEq(erodeDownSig.value, false, "新键不报不可用");
     M.answer(4);
     await flush(); await tick(100);
     assert.ok(ctx.grid!.meso, "到了换上中尺度");
-    isEq(mesoDownSig.value, false);
+    isEq(erodeDownSig.value, false);
     assert.deepStrictEqual(worldSig.value!.edges.filter(e => e.gen), genRiverEdgesOf(ctx.meta, gen2Meso(ctx.meta, gridGeom(ctx.meta)).rivers, undefined), "河换成中尺度的");
     isEq(warn.mock.callCount(), 4, "每次没有结果各响一声");
   });
-  it("解不出：这一份不再等也不再要，侵蚀放行、屏上回到 Sg；下一笔照常再要", async (t) => {
+  /** 让最近一份画抬升单以 null 收场 */
+  async function failUp(M: ReturnType<typeof mesoRig>): Promise<void> { const x = M.st.uq[M.st.uq.length - 1]; x.done = true; x.res(null); await flush(); await tick(100); }
+  it("头一回没解出：复位车道再要一次；仍没有：屏上照旧、侵蚀放行、报不可用，同一份不再要；下一笔照常再要", async (t) => {
     const warn = t.mock.method(console, "warn", () => {});
     const { ctx, seen } = mkCtx(), M = mesoRig(ctx);
     const { host, lon, lat } = await openV2(ctx, M);
-    const sgF = ctx.grid!.meso, erodes0 = seen.erodes;
+    const sgF = ctx.grid!.meso, erodes0 = seen.erodes, rule0 = ctx.ruleField!.data;
     paint(lon, lat, 3000); host.rebuild();
     await flush();
-    M.st.uq[0].done = true; M.st.uq[0].res(null);
-    await flush(); await tick(100);
-    isEq(warn.mock.callCount(), 1, "解不出要响一声");
-    assert.match(warn.mock.calls[0].arguments.join(""), /画抬升没有解出.*车道不可用/);
+    await failUp(M);
+    isEq(M.st.uq.length, 2, "复位后同一份再要一次");
+    assert.match(warn.mock.calls[0].arguments.join(""), /没有解出.*复位.*车道不可用/);
+    isEq(erodeDownSig.value, false, "复位还没用完：不报不可用");
+    isEq(erodePhaseSig.value, "work", "照报计算中");
+    await failUp(M);
+    isEq(warn.mock.callCount(), 2, "两次没有结果各响一声");
     isEq(ctx.grid!.meso, sgF);
-    isEq(seen.erodes, erodes0 + 1, "侵蚀放行");
+    assert.ok(ctx.ruleField!.data === rule0 && ruleFieldSig.value === ctx.ruleField, "屏上还是原来那份，照样落定");
+    isEq(seen.erodes, erodes0, "侵蚀的输入没变：不重算");
+    isEq(erodeDownSig.value, true, "报不可用");
+    isEq(erodePhaseSig.value, "idle", "不报「已完成」");
     host.rebuild(); await flush(); await tick(100);
-    isEq(M.st.uq.length, 1, "同一份不再要");
+    isEq(M.st.uq.length, 2, "同一份不再要");
     const erodes1 = seen.erodes;
     paint(lon, lat, 2000); host.rebuild(); await flush(); await tick(100);
-    isEq(M.st.uq.length, 2, "下一笔照常再要");
+    isEq(M.st.uq.length, 3, "下一笔照常再要");
+    isEq(erodeDownSig.value, false, "换了一份：重新试，不报");
     isEq(seen.erodes, erodes1, "在等这一笔：不发单");
+  });
+  it("已有一座山、再改它时解不出：原来那座还在，存档里的河不动；重开同一张图再试", async (t) => {
+    t.mock.method(console, "warn", () => {});
+    const { ctx } = mkCtx(), M = mesoRig(ctx);
+    const { host, lon, lat } = await openV2(ctx, M, { erode: "base" });
+    const apply = (peakM: number): void => { mutateWorld(w => { paintUpliftPath(w, ctx.grid!, 3050, [[lon, lat]], { peakM }, 2, false); }); mutateWorld(w => { applyUplift(w); }, { grid: true }); host.rebuildIfNeeded(); };
+    apply(3000); await flush(); M.answerUp(0); await flush(); await tick(300); await tick(3000);
+    const f1 = ctx.grid!.meso, rule1 = ctx.ruleField;
+    assert.ok(f1 && worldSig.value!.edges.length > 5, "前置：山与河都换上了");
+    apply(5000); await flush();
+    const v = editVerSig.value, edges = worldSig.value!.edges;
+    await failUp(M); await failUp(M); await tick(300);
+    isEq(ctx.grid!.meso, f1, "原来那座山还在");
+    isEq(ctx.ruleField!.data, rule1!.data, "读数也是原来那份");
+    assert.ok(editVerSig.value === v && worldSig.value!.edges === edges, "没有改写存档里的河");
+    isEq(erodePhaseSig.value, "idle");
+    isEq(erodeDownSig.value, true);
+    const n = M.st.uq.length;
+    landWorld(ctx, normalizeWorld(structuredClone(worldSig.value!)), "v1", 3050);
+    host.rebuildIfNeeded(); await flush(); await tick(100);
+    isEq(M.st.uq.length, n + 1, "重开同一张图：再要一次");
+    isEq(erodeDownSig.value, false);
+    M.answerUp(n); await flush(); await tick(300);
+    assert.ok(ctx.grid!.meso !== f1 && ruleFieldSig.value === ctx.ruleField, "这回解出来就换上");
   });
   it("工作档嵌套解与本机内存无关：两种 deviceMemory 下工作档单同键、都不发精修单", async () => {
     const nav = navigator as { deviceMemory?: number }, keys: string[] = [];
