@@ -18,9 +18,12 @@ export const SPOT_WATER_SEP_KM = 30;
 /** 三角点记号（顶角朝上）的半宽 px */
 const TRI_PX = 3.5;
 /** 字样：山顶 10 px 褐；水面 11 px、取河流的水色（湖面高程是水的属性，不画点位）——用户拍板 */
-const PEAK_FONT = "10px sans-serif", PEAK_INK = "rgba(70,52,28,.95)", WATER_FONT = "11px sans-serif", WATER_INK = EDGE_STYLE.river.color;
+const PEAK_FONT = "10px sans-serif", PEAK_INK = "rgba(70,52,28,.95)", PEAK_EDGE = "rgba(246,239,220,.85)", WATER_FONT = "11px sans-serif", WATER_INK = EDGE_STYLE.river.color;
 /** 每张峰表保留的（窗, 门槛）选点结果数：连续缩放一段路够用，超过就挤掉最老的 */
 const PICK_CACHE_MAX = 32;
+
+/** 这张峰表里有没有会标出来的山顶（只看海拔门槛，不看缩放）：图例按它列「高点」一行 */
+export const hasPeaks = (tab: SpotTable, meta: Meta | undefined): boolean => { const lo = (SPOT_MIN_M - 0.5) / elevUnitM(meta), d = tab.f.data; return tab.t.idx.some(i => d[i] >= lo); };
 
 const pickCache = new WeakMap<PeakTable, Map<string, SpotHeight[]>>();
 const waterCache = new WeakMap<Float32Array, SpotHeight[]>();   // 按水面数组记：湖面随高程涂改换新数组
@@ -47,7 +50,7 @@ export function drawSpotHeights(ctx: CanvasRenderingContext2D, cam: Camera, meta
   if (!water) waterCache.set(wsurf, water = waterSpots(grid, wsurf, U, kmPerDegXY(meta, grid.bb), SPOT_WATER_SEP_KM));
   ctx.save();
   ctx.textBaseline = "middle"; ctx.textAlign = "left";
-  ctx.lineJoin = "round"; ctx.lineWidth = 3; ctx.strokeStyle = "rgba(246,239,220,.85)";
+  ctx.lineJoin = "round"; ctx.lineWidth = 3; ctx.strokeStyle = PEAK_EDGE;
   for (const s of [...peaks, ...water]) {
     const eM = Math.round(s.e * U);
     const [x, y] = project(cam, s.lon, s.lat);
@@ -56,11 +59,14 @@ export function drawSpotHeights(ctx: CanvasRenderingContext2D, cam: Camera, meta
     ctx.font = peak ? PEAK_FONT : WATER_FONT; ctx.fillStyle = peak ? PEAK_INK : WATER_INK;
     const w = ctx.measureText(txt).width, tx = peak ? x + TRI_PX + 3 : x - w / 2, h = peak ? 12 : 13;
     if (!lf.tryPlace({ x: peak ? x - TRI_PX - 1 : tx - 1, y: y - h / 2, w: (peak ? TRI_PX + 4 : 0) + w + 2, h })) continue;
-    if (peak) {   // 三角点：顶角朝上，纸色描边衬底
-      ctx.beginPath(); ctx.moveTo(x, y - TRI_PX * 1.15); ctx.lineTo(x + TRI_PX, y + TRI_PX * 0.85); ctx.lineTo(x - TRI_PX, y + TRI_PX * 0.85); ctx.closePath();
-      ctx.lineWidth = 2; ctx.stroke(); ctx.fill(); ctx.lineWidth = 3;
-    }
+    if (peak) drawPeakMark(ctx, x, y);
     ctx.strokeText(txt, tx, y); ctx.fillText(txt, tx, y);
   }
   ctx.restore();
+}
+/** 三角点：顶角朝上，纸色描边衬底 */
+export function drawPeakMark(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+  ctx.beginPath(); ctx.moveTo(x, y - TRI_PX * 1.15); ctx.lineTo(x + TRI_PX, y + TRI_PX * 0.85); ctx.lineTo(x - TRI_PX, y + TRI_PX * 0.85); ctx.closePath();
+  const w0 = ctx.lineWidth; ctx.strokeStyle = PEAK_EDGE; ctx.fillStyle = PEAK_INK;
+  ctx.lineWidth = 2; ctx.stroke(); ctx.fill(); ctx.lineWidth = w0;
 }

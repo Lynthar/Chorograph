@@ -6,15 +6,10 @@ import { fmtBrushKm } from "../core/brush.ts";
 import { calOf } from "../core/calendar.ts";
 import { fmtDur } from "../core/march.ts";
 import { distKm } from "../core/geo.ts";
-import { shownLon } from "../app/editops.ts";
-import { measureLegs, type RoutePoint } from "../core/route.ts";
-import { costNote, marchOf, routeText, tierNeed } from "./marchread.ts";
+import { measureLegs } from "../core/route.ts";
+import { costNote, marchOf, pointName, routeText, tierNeed } from "./marchread.ts";
 import type { Arm, Meta } from "../core/types.ts";
-
-/** 量测点的显示名：地点用名称，空地用经纬度（经度压过的战术图显示真实经度） */
-const ptName = (meta: Meta, p: RoutePoint): string =>
-  p.node ? p.node.名称 || "" : `${shownLon(meta, p.lon)}°,${p.lat}°`;
-import { armSig, modeSig, routeBusySig, routePtsSig, routeResSig, routeStaleSig, setMode, setRailTool, editSubSig, worldSig } from "../app/state.ts";
+import { armSig, modeSig, readOnlySig, routeBusySig, routePtsSig, routeResSig, routeStaleSig, setMode, setRailTool, editSubSig, worldSig } from "../app/state.ts";
 
 function Measure({ meta }: { meta: Meta }) {
   const pts = routePtsSig.value;
@@ -26,7 +21,7 @@ function Measure({ meta }: { meta: Meta }) {
         <div class="mtable">
           {legs.map((L, i) => (
             <div key={i} class="mr">
-              <span class="l">{ptName(meta, pts[i])} → {ptName(meta, pts[i + 1])}</span>
+              <span class="l">{pointName(meta, pts[i])} → {pointName(meta, pts[i + 1])}</span>
               <span class="v">{fmtBrushKm(L.km)}</span>
             </div>
           ))}
@@ -35,7 +30,7 @@ function Measure({ meta }: { meta: Meta }) {
       )}
       {pts.length === 1 && <div class="hint">已设第 1 点，继续点击…</div>}
       {pts.length > 0 && <button class="ghostbt tr" onClick={() => { routePtsSig.value = []; }}>清除重来</button>}
-      <div class="hint">连续点击加点（<b>吸附地点</b>）· 右键撤销上一点 · 逐段按{flat ? "平面直线" : "球面大圆"}计算</div>
+      <div class="hint">依次点多处，落在地点附近会吸过去；右键撤掉上一点</div>
     </>
   );
 }
@@ -57,17 +52,17 @@ function Route({ meta }: { meta: Meta }) {
         ))}
       </div>
       <div class="kv2">
-        <b>起</b><span>{A ? ptName(meta, A) : "（点地图选起点）"}</span>
-        <b>终</b><span>{B ? ptName(meta, B) : "（点地图选终点）"}</span>
+        <b>起</b><span>{A ? pointName(meta, A) : "（点地图选起点）"}</span>
+        <b>终</b><span>{B ? pointName(meta, B) : "（点地图选终点）"}</span>
         {straight != null && <><b>直线</b><span class="num">{fmtBrushKm(straight)}</span></>}
       </div>
       {busy && <div class="hint">算路中…</div>}
       {!busy && res && res.fail && (
         <>
-          <div class="err"><b>该移动方式无可行路径。</b>{stale && "（年份或图变了，重算中…）"}水/山阻隔？换移动方式，或用「绘 → 形」涂通一条地形。</div>
+          <div class="err"><b>这种移动方式走不通。</b>{stale && "（年份或图变了，重算中…）"}{readOnlySig.value ? "换一种试试。" : "换一种，或在「绘 → 地形」里涂出一条路。"}</div>
           <div style={{ display: "flex", gap: "5px" }}>
             {arm !== "land" && <button class="ghostbt tr" onClick={() => { armSig.value = "land"; }}>换 {ARM_NAME.land}</button>}
-            <button class="ghostbt tr" onClick={() => { setRailTool("draw"); editSubSig.value = "terrain"; }}>去涂地形</button>
+            {!readOnlySig.value && <button class="ghostbt tr" onClick={() => { setRailTool("draw"); editSubSig.value = "terrain"; }}>去涂地形</button>}
           </div>
         </>
       )}
@@ -100,7 +95,7 @@ function Route({ meta }: { meta: Meta }) {
         );
       })()}
       {pts.length > 0 && <button class="ghostbt tr" onClick={() => { routePtsSig.value = []; }}>清除重来</button>}
-      <div class="hint">点地图上两处（优先吸附到地点）· 移动方式决定可否翻山/渡水/直飞</div>
+      <div class="hint">依次点起点与终点，落在地点附近会吸过去</div>
     </>
   );
 }

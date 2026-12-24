@@ -41,6 +41,13 @@ function drawFactionLabel(ctx: CanvasRenderingContext2D, f: Faction, cx: number,
   ctx.fillStyle = hexA(f.color || "#888", 0.95); ctx.fillText(f.名称 || "", cx, cy);
   ctx.textAlign = "start";
 }
+/** 没涂疆域的派系，范围由哪些地点围出来：指定了影响范围的按那份清单，否则是当刻归它的地点 */
+export function rangeNodes(world: World, f: Faction, T: number): WorldNode[] {
+  return (f.territory
+    ? (f.territory as string[]).map(id => world.nodes.find(n => n.id === id)).filter((n): n is WorldNode => !!n)
+    : world.nodes.filter(n => n.type !== "event" && ownerAt(n, T) === f.id)
+  ).filter(n => activeAt(n, T));
+}
 export function drawFactions(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta | undefined, world: World, yearNow: number, smooth = 2, budget?: LoopBudget) {
   for (const f of world.factions) {
     if (!activeAt(f, yearNow)) continue;
@@ -100,14 +107,8 @@ export function drawFactions(ctx: CanvasRenderingContext2D, cam: Camera, meta: M
       }
       continue;   // 有涂域的势力：当年无生效层=当年无疆域
     }
-    /* 无涂域：据点凸包近似。显式 territory（地点 id 列表）=影响范围（虚线淡显）；
-       否则按当年归属取据点（对齐旧 factionNodesAt——曾误按坐标多边形绘制，此处修正） */
-    const byId = (id: string) => world.nodes.find(n => n.id === id);
-    const ns = (f.territory
-      ? (f.territory as string[]).map(byId).filter((n): n is WorldNode => !!n)
-      : world.nodes.filter(n => n.type !== "event" && ownerAt(n, yearNow) === f.id)
-    ).filter(n => activeAt(n, yearNow));
-    const pts = ns.map(n => project(cam, n.lon, n.lat));
+    /* 无涂域：据点凸包近似；影响范围（territory）虚线淡显 */
+    const pts = rangeNodes(world, f, yearNow).map(n => project(cam, n.lon, n.lat));
     if (!pts.length) continue;
     const influence = !!f.territory;
     let cx = 0, cy = 0;

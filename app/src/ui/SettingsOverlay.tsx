@@ -98,7 +98,7 @@ function ErodeRow({ cur }: { cur: ErodeMode }) {
   return (
     <div class="setrow" role="group" aria-labelledby="sw_erode_lab"><label id="sw_erode_lab">侵蚀计算</label>
       {(Object.keys(ERODE_MODES) as ErodeMode[]).map(k => <label key={k}><input type="radio" name="sw_erode" value={k} defaultChecked={cur === k} /> {ERODE_MODES[k].名}</label>)}
-      <span class="sub" title="自动＝每次涂改后整图重算，松笔后算完落地换成刻出沟谷的真形；手动＝笔落即最终，涂改叠在侵蚀过的地形上，在地形工具里点「侵蚀」才把它们收进底图重算；关闭＝不侵蚀，没有细分与沟谷（导入的高程或纯手工雕刻用）。从自动改成手动，已有的地形不变">手动＝笔落即最终，点「侵蚀」才重算；随时可改</span>
+      <span class="sub" title="手动时，点地形工具里的「侵蚀」把涂改收进底图、整图重算。从自动改成手动，已有的地形不变">自动＝松笔后重算；手动＝点「侵蚀」才重算；关闭＝不刻沟谷。随时可改</span>
     </div>
   );
 }
@@ -408,8 +408,9 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
               <option value="continent" selected={shown.genStyle === "continent"}>大陆</option>
               <option value="archipelago" selected={shown.genStyle === "archipelago"}>群岛</option>
             </select>}
-        <input type="number" id="sw_genseed" aria-label="生成参数 · 种子" min={1} step={1} style={{ width: "6.5em" }} title="随机种子——同一种子永远生成同一块大陆" defaultValue={shown.genSeed} />
+        <input type="number" id="sw_genseed" aria-label="生成参数 · 种子" min={1} step={1} style={{ width: "6.5em" }} defaultValue={shown.genSeed} />
         <button type="button" class="tbtn" title={create ? "随机换一个种子，生成另一块大陆" : "随机换一个种子，点「应用」才照它重新生成"} onClick={() => reroll("#sw_genseed", gen2On)}>⟳ 换一换</button>
+        <span class="sub">同一个种子出同一块大陆</span>
       </div>
       {gen2On && <div class="setrow" style={{ display: terr === "auto" ? "flex" : "none" }}><label for="sw_genland">陆地占比</label>
         <input type="range" id="sw_genland" min={0} max={1} step={0.05} defaultValue={shown.genLand} />
@@ -586,7 +587,7 @@ function ExportPane({ tac }: { tac: boolean }) {
       </div>
       {tac && <div class="setrow" role="group" aria-labelledby="sw_legend_lab"><label id="sw_legend_lab">图例</label>
         <label><input type="checkbox" checked={p.legend !== false}
-          onChange={e => setUiPrefs({ legend: (e.currentTarget as HTMLInputElement).checked })} /> 右下角附图例块（派系·兵种·状态）</label>
+          onChange={e => setUiPrefs({ legend: (e.currentTarget as HTMLInputElement).checked })} /> 右下角附图例，图上有什么列什么</label>
       </div>}
       <div class="setrow"><label></label>
         <button type="button" class="tbtn" title="导出为 PNG 图片：清晰度与取景照上面选的" onClick={() => acts?.exportPng()}>📷 出图 PNG</button>

@@ -25,7 +25,7 @@ export function EventsPane() {
   }
   return (
     <>
-      <div class="hint">全部事件按{tac ? "日" : "年"}排序 · 未来事件淡显 · <b>点击＝跳{tac ? "日" : "年"}＋定位＋选中</b></div>
+      <div class="hint">点一条，跳到那一{tac ? "日" : "年"}并飞过去</div>
       <div class="rows" id="ev-list">
         {evs.map(ev => {
           const y = ev.year as number;

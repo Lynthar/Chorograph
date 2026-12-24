@@ -190,9 +190,6 @@ export function UnitForm({ u, children }: { u: Unit; children?: ComponentChildre
       <div class="frow"><label for="uf_note">说明</label>
         <textarea class="fld" id="uf_note" rows={3} placeholder="编制 / 主将 / 状态" defaultValue={typeof u.note === "string" ? u.note : ""} /></div>
       <FormActions del={() => deleteUnitAt(u.id)} what="部队" />
-      <div class="hint">{tac
-        ? <>把时间轴拖到某日再<b>拖动部队</b>＝记录该日位置（同日重拖＝改写）；点航点日期＝时间轴跳到该日；行军里程按当日地形/道路以该兵种寻路计算。「军」工具下选中部队，<b>拖动圈上小方块</b>可直接调火力（圈右）/视野（圈左）半径；航点行的状态（行进/防御/交战/溃退）、朝向与箭头长短粗细自该航点起生效；选中部队后拖<b>箭头尖</b>可转向、拉长缩短。</>
-        : <>把时间轴拨到某年再<b>拖动部队</b>＝记录该年位置（同年重拖＝改写），多个年份即构成军团的逐年推进；点航点年份＝时间轴跳到该年。战场尺度的账目（士气/火力/视野/阵形）只在战术图上出现。</>}</div>
     </div>
   );
 }

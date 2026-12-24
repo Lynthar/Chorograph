@@ -125,7 +125,7 @@ export function UnitsPane() {
           }}>＋ 新增部队</button></div>
       {units.length === 0 && (
         <div class="empty"><span class="ph">军</span><b>还没有部队</b>
-          <p>点上方「＋ 新增部队」先入列表（未入场），再按住列表项<b>拖到地图上</b>放置；按住图上部队拖动＝记录{tac ? "当日" : "当年"}位置（先把时间轴拖到目标{tac ? "日" : "年"}）。</p></div>
+          <p>点「＋ 新增部队」，再把列表里那一行拖到地图上。</p></div>
       )}
       {tac && units.length > 0 && <MarchCheckBox issues={issues} byId={byId} />}
       {units.length > 0 && (
@@ -159,8 +159,8 @@ export function UnitsPane() {
       )}
       {tac && <FreeLines />}
       <div class="hint">{tac
-        ? <>航点 track＝[{"{"}日 t、经、纬、状态{"}"}] · 位置按航点<b>插值回放</b> · 选中后可拖圈上手柄调火力/视野 · <b>Shift+拖</b>＝框选部队</>
-        : <>航点 track＝[{"{"}年 t、经、纬{"}"}] · 位置按航点<b>插值回放</b>（多个年份＝军团逐年推进）· <b>Shift+拖</b>＝框选部队</>}</div>
+        ? "拨到某一刻，拖图上的部队＝记下它那时的位置。起火、沉没、阵亡这些留在地上的事在「绘 → 标注」里标；交战、溃退这些状态在部队的「动向」里设"
+        : "拨到某一年，拖图上的部队＝记下它那年的位置。核对行军与轨迹、补给线、开火线在战术图上；攻势线与防线在战役事件点的表单里画"}</div>
     </>
   );
 }

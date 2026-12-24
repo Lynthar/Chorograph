@@ -106,7 +106,7 @@ export function drawMark(ctx: CanvasRenderingContext2D, x: number, y: number, r:
 
 /** 阵位的前沿线。战列（frontEdge）：前缘一道粗线、两端各折回一小段表示翼，纵深不画；溃退＝虚线，交战＝前缘外侧一道红线。
     现代图的防区是地段不是战列，画轮廓：三成填色（再乘记号同一个浓度 k）加描边，溃退虚边，交战外扩一圈红线。pts＝前左→前右→后右→后左 */
-function drawBarBody(ctx: CanvasRenderingContext2D, pts: [number, number][], col: string, st: string | null | undefined, selMe: boolean, frontEdge: boolean, k: number): void {
+export function drawBarBody(ctx: CanvasRenderingContext2D, pts: [number, number][], col: string, st: string | null | undefined, selMe: boolean, frontEdge: boolean, k: number): void {
   const [a, b, c, d] = pts, rout = st === "rout", cx = (a[0] + c[0]) / 2, cy = (a[1] + c[1]) / 2;
   const red = hexA(UNIT_STATUS.battle.color, .9);
   ctx.save(); ctx.lineJoin = "round"; ctx.lineCap = "butt";
@@ -423,7 +423,7 @@ function drawDetectHalo(ctx: CanvasRenderingContext2D, x: number, y: number, foo
     hw = (Math.max(...xs) - Math.min(...xs)) / 2; hh = (Math.max(...ys) - Math.min(...ys)) / 2;
   }
   ctx.save();
-  ctx.strokeStyle = hexA(col, .9); ctx.lineWidth = 1.6; ctx.setLineDash(DASH[radar ? "radar" : "vision"]);
+  ctx.strokeStyle = hexA(col, .9); ctx.lineWidth = 1.6; ctx.setLineDash(RING_DASH[radar ? "radar" : "vision"]);
   ctx.beginPath(); ctx.ellipse(cx, cy, hw + 7, hh + 7, 0, 0, 7); ctx.stroke();
   ctx.restore();
 }
@@ -556,12 +556,12 @@ function drawHatch(ctx: CanvasRenderingContext2D, ras: MaskRaster, x0: number, y
   ctx.save(); ctx.globalAlpha = alpha; ctx.drawImage(t, X0, Y0, X1 - X0, Y1 - Y0); ctx.restore();
 }
 
-type RingKind = "fire" | "vision" | "radar";
+export type RingKind = "fire" | "vision" | "radar";
 /* 透明度：掩膜填按覆盖率再乘 FILL；整圆兜底（演算中/失败/飞行）DISC 更淡；等值线描边 LINE。圈线虚线式样按圈种区分。 */
 const FILL: Record<RingKind, number> = { fire: .30, vision: .18, radar: .15 };
 const DISC: Record<RingKind, number> = { fire: .18, vision: .07, radar: .06 };
 const LINE: Record<RingKind, number> = { fire: .95, vision: .75, radar: .6 };
-const DASH: Record<RingKind, number[]> = { fire: [5, 4], vision: [2, 3.5], radar: [6, 3, 1.5, 3] };
+export const RING_DASH: Record<RingKind, number[]> = { fire: [5, 4], vision: [2, 3.5], radar: [6, 3, 1.5, 3] };
 
 /** 火力/视野/雷达圈：有掩膜的圈按可达区域画——按面积平均的填色（格比像素小时不丢格）+ 覆盖率 0.5 等值线
     描边（裁进名义圆内 2 px：圆周本身不描，它就是虚线圈）；虚线圈＝名义半径。掩膜未到/失败/飞行部队＝整圆淡填。
@@ -606,7 +606,7 @@ export function drawRanges(ctx: CanvasRenderingContext2D, cam: Camera, meta: Met
       ctx.stroke(p);
       ctx.restore();
     } else if (role !== false) { ctx.fillStyle = hexA(col, DISC[kind]); ctx.fill(); }
-    ctx.lineWidth = role ? 1.2 : 1; ctx.strokeStyle = hexA(col, role ? .6 : role === false ? .35 : .45); ctx.setLineDash(DASH[kind]);
+    ctx.lineWidth = role ? 1.2 : 1; ctx.strokeStyle = hexA(col, role ? .6 : role === false ? .35 : .45); ctx.setLineDash(RING_DASH[kind]);
     ctx.stroke(); ctx.setLineDash([]);
     if (role !== false) {   // 陪衬部队不标半径：焦点标签更长，同半径相邻的圈会撞在同一行上
       ctx.font = "10px system-ui,sans-serif"; ctx.textAlign = "center"; ctx.fillStyle = hexA(col, kind === "fire" ? .85 : .7);

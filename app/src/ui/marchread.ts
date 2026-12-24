@@ -4,8 +4,9 @@ import { fmtBrushKm } from "../core/brush.ts";
 import { SAME_T, VIA_NAME, fmtDur, fmtMarchKm, paceText, type MarchIssue, type MarchShift } from "../core/march.ts";
 import { marchDayH, marchNeed, type Leg, type MarchLeg } from "../core/units.ts";
 import { FORCED_COLOR } from "../render/units.ts";
-import type { ComputedRoute, MarchRoute } from "../core/route.ts";
-import type { Arm } from "../core/types.ts";
+import { dataLon, shownLon } from "../app/editops.ts";
+import type { ComputedRoute, MarchRoute, RoutePoint } from "../core/route.ts";
+import type { Arm, Meta } from "../core/types.ts";
 
 /** 强行军那几行的样子：左边一道黄，字照常——黄字在两套主题上都不够清楚 */
 export const FORCED_BAR = { borderLeft: `3px solid ${FORCED_COLOR}`, paddingLeft: "5px" };
@@ -40,7 +41,10 @@ export function shiftText(s: MarchShift): string {
 export const marchKmh = (v: number, hpd: number): string => `≈ ${+(v / marchDayH(hpd)).toFixed(1)} km/时`;
 export const dayNote = (hpd: number): string => `一天按行军${hpd === 24 ? " 8 小时" : "三分之一日"}计`;
 
-/* —— 量距面板的行军 —— */
+/* —— 量距面板 —— */
+/** 量测点的名字：地点用名称，空地用经纬度。整球图上越过 180° 点下的经度折回来（点本身不折，折了连线就绕地球一圈），经度压过的战术图写真实经度 */
+export const pointName = (meta: Meta, p: RoutePoint): string =>
+  p.node ? p.node.名称 || "" : `${+shownLon(meta, dataLon(meta, p.lon)).toFixed(4)}°,${p.lat}°`;
 /** 按折合里程算的那份；旧口径的＝null */
 export const marchOf = (r: ComputedRoute): MarchRoute | null => "eff" in r ? r as MarchRoute : null;
 /** 里程、怎么走的、比直线长多少（两点重合时不报倍数） */

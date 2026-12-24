@@ -7,7 +7,7 @@ import { createLibraryIO, type LibraryIO } from "../src/shell/library.ts";
 import { parseHash } from "../src/shell/deeplink.ts";
 import type { FolderHandle, ShellCtx } from "../src/shell/ctx.ts";
 import type { Host } from "../src/shell/host.ts";
-import { canUndoSig, detectSig, geoImportSig, gridVerSig, libActionsSig, libViewSig, loadStageSig, readOnlySig, selSig, setWorldState, toastSig, undoWorld, visFailSig, visMaskSig, worldSig, yearSig } from "../src/app/state.ts";
+import { canUndoSig, detectSig, editSubSig, geoImportSig, gridVerSig, libActionsSig, libViewSig, loadStageSig, modeSig, railToolOf, readOnlySig, selSig, settingsSig, setWorldState, toastSig, undoWorld, visFailSig, visMaskSig, worldSig, yearSig } from "../src/app/state.ts";
 import { GEO_NEW, guessMapping, type GeoNewMap } from "../src/core/geojson.ts";
 import { errText } from "../src/core/util.ts";
 import { distKm } from "../src/core/geo.ts";
@@ -17,6 +17,8 @@ import type { World } from "../src/core/types.ts";
 
 /** 用户这一路上听见的话，按次序：弹框 / 控制台警告 / 轻提示 */
 const said: string[] = [];
+/** 底栏光标读数那一格 */
+const foot = { textContent: "" };
 const g = globalThis as Record<string, unknown>;
 let sharedText = "", served: Record<string, unknown> = {};
 g.BroadcastChannel = undefined;
@@ -26,7 +28,7 @@ g.requestAnimationFrame = (f: () => void) => setTimeout(f, 0);
 g.addEventListener = () => {}; g.removeEventListener = () => {};
 g.localStorage = { getItem: () => null };
 g.document = { visibilityState: "visible", addEventListener: () => {},
-  getElementById: (id: string) => id === "sharedWorld" && sharedText ? { textContent: sharedText } : null };
+  getElementById: (id: string) => id === "sharedWorld" && sharedText ? { textContent: sharedText } : id === "ftCoord" ? foot : null };
 g.fetch = async (u: string) => ({ ok: u.slice(3) in served, json: async () => structuredClone(served[u.slice(3)]) });
 console.warn = (m: string) => { said.push("控制台 " + m); };
 toastSig.subscribe(t => { if (t) said.push(`${t.err ? "红字" : "提示"} ${t.text}`); });
@@ -175,7 +177,7 @@ describe("外来数据进图前的闸：五条入口各说什么", () => {
     try {
       const { ctx, io } = mk();
       await io.boot();
-      assert.strictEqual(ctx.bootNote, "已从旧版存档迁移 2 张、更新 0 张，其中 1 张有数据提示（详情见浏览器控制台）");
+      assert.strictEqual(ctx.bootNote, "已从旧版迁移 2 张、更新 0 张，其中 1 张的数据有不合规的地方，打开时请核对");
       assert.deepStrictEqual(said, ["控制台 迁移「旧甲」有 1 条提示：\n" + ODD]);
     } finally { g.localStorage = { getItem: () => null }; }
   });
@@ -201,13 +203,30 @@ describe("图库打不开", () => {
   it("新建与导入：都说图库打不开和原因，不说成存储已满", () => booted(async () => {
     const down = "弹框 图库打不开，新建和导入都存不进去：被别的标签占着";
     said.length = 0;
-    act().createWorld(normalizeWorld({ meta: { 名称: "新" }, nodes: [] }));
+    const w = normalizeWorld({ meta: { 名称: "新" }, nodes: [] });
+    settingsSig.value = null;   // 点「创建」时面板已经关了
+    act().createWorld(w);
     await until(() => said.length > 0, "弹框");
     assert.deepStrictEqual(said, [down]);
+    await until(() => !!settingsSig.peek(), "新建面板重新打开");
+    assert.deepStrictEqual([settingsSig.peek()!.mode, settingsSig.peek()!.from], ["create", w.meta], "带着刚填的参数");
+    settingsSig.value = null;
     said.length = 0;
     await act().importFiles([file("甲.json", odd("甲")), file("乙.json", odd("乙"))]);
     assert.deepStrictEqual(said, [down]);
   }));
+  it("打得开、存不进去：一样带着刚填的参数重开新建面板", async () => {
+    const { ctx, io } = mk();
+    await io.boot();
+    ctx.lib!.create = async () => { throw new Error("满了"); };
+    const w = normalizeWorld({ meta: { 名称: "新" }, nodes: [] });
+    settingsSig.value = null; said.length = 0;
+    act().createWorld(w);
+    await until(() => !!settingsSig.peek(), "新建面板重新打开");
+    assert.match(said.join(), /^弹框 「新」入库失败：满了/);
+    assert.strictEqual(settingsSig.peek()!.from, w.meta);
+    settingsSig.value = null;
+  });
   it("打得开时没有这句", async () => {
     libViewSig.value = { ...libViewSig.peek(), open: false };
     await mk().io.boot();
@@ -240,6 +259,70 @@ describe("换图", () => {
     await act().importFiles([file("乙.json", { meta: { 名称: "乙" }, nodes: [] })]);   // 确认框恒答「离开并丢弃」
     assert.strictEqual(worldSig.peek()!.meta.名称, "乙");
     assert.deepStrictEqual([ctx.savedAt, ctx.saveErr, io.autosave.pending], [null, null, false]);
+  });
+});
+
+describe("没算完的图与重复建图", () => {
+  /** 能卡住「地形算完」的外壳 */
+  const held = (): { io: LibraryIO; ctx: ShellCtx; done: () => void } => {
+    let waiters: (() => void)[] = [];
+    const settled0 = hostStub.settled;
+    (hostStub as { settled: () => Promise<void> }).settled = () => new Promise<void>(r => { waiters.push(r); });
+    const { ctx, io } = mk();
+    return { ctx, io, done: () => { (hostStub as { settled: () => Promise<void> }).settled = settled0; const ws = waiters; waiters = []; ws.forEach(r => r()); } };
+  };
+  it("加载页点了返回图库、地形还没算完：再回到图上要重新盖上加载页，算完才撤", async () => {
+    const { ctx, io, done } = held();
+    try {
+      await io.boot();
+      const opening = act().importFiles([file("甲.json", { meta: { 名称: "大图" }, nodes: [] })]);
+      await until(() => !!loadStageSig.peek()?.back, "加载页出返回钮");
+      loadStageSig.peek()!.back!();
+      await opening;
+      assert.deepStrictEqual([ctx.libOpen, loadStageSig.peek()], [true, null]);
+      act().toggle();
+      assert.deepStrictEqual([ctx.libOpen, loadStageSig.peek()?.name], [false, "大图"], "「返回当前地图」");
+      loadStageSig.peek()!.back!();
+      await until(() => ctx.libOpen && !loadStageSig.peek(), "回图库");
+      io.hideHome();
+      assert.strictEqual(loadStageSig.peek()?.name, "大图", "Esc 同此");
+      done();
+      await until(() => !loadStageSig.peek(), "算完撤掉");
+      act().toggle(); act().toggle();
+      assert.deepStrictEqual([ctx.libOpen, loadStageSig.peek()], [false, null], "算完之后来回不再盖");
+    } finally { done(); }
+  });
+  it("示例连点两下只建一张", async () => {
+    const { ctx, io } = mk();
+    await io.boot();
+    const n = (await ctx.lib!.list()).length;
+    await Promise.all([act().newFromSample("mono"), act().newFromSample("mono")]);
+    assert.strictEqual((await ctx.lib!.list()).length, n + 1);
+    await act().newFromSample("mono");
+    assert.strictEqual((await ctx.lib!.list()).length, n + 2, "建完一张之后还能再建");
+  });
+  it("换图：底栏的光标读数清掉，不留上一张图的经纬度与高程", async () => {
+    const { io } = mk();
+    await io.boot();
+    foot.textContent = "经纬度 121.00°, 31.00° ｜ 高程 45m";
+    await act().importFiles([file("甲.json", { meta: { 名称: "甲" }, nodes: [] })]);
+    assert.strictEqual(foot.textContent, "经纬度 —");
+  });
+});
+
+describe("生成战术图之后", () => {
+  it("回执说清带了什么、下一步去哪", async () => {
+    const { ctx, io } = mk();
+    (ctx as unknown as { grid: unknown }).grid = null;
+    (hostStub as unknown as { snapSource: () => Promise<null> }).snapSource = async () => null;
+    await io.boot();
+    await act().importFiles([file("母.json", { meta: { 名称: "母图", terrain: "plain", bbox: { lonMin: 100, lonMax: 110, latMin: 30, latMax: 36 } }, nodes: [{ id: "e", type: "event", 名称: "某役", year: 5, lon: 105, lat: 33 }] })]);
+    said.length = 0;
+    assert.strictEqual(await io.genTactical(worldSig.peek()!.nodes[0], 60, "none"), true);
+    assert.strictEqual(worldSig.peek()!.meta.mapKind, "tactical");
+    assert.match(toastSig.peek()!.text, /某役.*地形、地点、连线、派系与布景.*部队/);
+    toastSig.peek()!.action!.run();
+    assert.strictEqual(railToolOf(modeSig.peek(), editSubSig.peek()), "units");
   });
 });
 

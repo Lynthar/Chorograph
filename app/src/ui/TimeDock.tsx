@@ -176,7 +176,7 @@ export function TimeDock() {
         title={more != null ? `切到「${tac ? "时" : "月"}」档，跳到 ${fmtWhen(cal, tac, more)}` : undefined}
         onClick={() => { if (more != null) { setGrain(true); jump(more); } }}>本{tac ? "日" : "年"}另有<br />按{tac ? "时" : "月"}的动向</button>}
       <div class="dk-mid">
-        <div class="dk-track" ref={trackRef}
+        <div class={"dk-track" + (tac ? " tac" : "")} ref={trackRef}
           onPointerDown={e => {
             stopPlay();
             dragMain.current = true;

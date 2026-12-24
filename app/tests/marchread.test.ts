@@ -1,7 +1,7 @@
 /* 行军读数的文案（ui/marchread）与图上选中部队的航迹标色（render/units）。算账本身在 marchledger.test */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { costNote, dayNote, hasFault, isForced, issueCount, legText, marchKmh, marchOf, routeText, shiftText, tierNeed } from "../src/ui/marchread.ts";
+import { costNote, dayNote, hasFault, isForced, issueCount, legText, marchKmh, marchOf, pointName, routeText, shiftText, tierNeed } from "../src/ui/marchread.ts";
 import { FORCED_COLOR, drawUnits } from "../src/render/units.ts";
 import { layoutUnits } from "../src/render/unitlayout.ts";
 import { MARCH_STAMP, marchLegs, unitLegs, type Leg } from "../src/core/units.ts";
@@ -128,5 +128,20 @@ describe("图上选中部队的航迹", () => {
     const d = draw(unitLegs(M, PLAIN, undefined, u), u);
     assert.deepEqual([n(d.lines, FORCED_COLOR), n(d.lines, RED)], [0, 2]);
     assert.deepEqual([n(draw(undefined, u).lines, RED), n(draw(undefined, u).lines, FORCED_COLOR)], [0, 0]);
+  });
+});
+
+describe("量测点的名字", () => {
+  const at = (meta: Meta, lon: number, node?: { 名称: string }): string => pointName(meta, { lon, lat: 12.5, node } as unknown as Parameters<typeof pointName>[1]);
+  it("地点写名字；空地写经纬度，整球图上越过 180° 的折回来，图内的一位不改", () => {
+    const S: Meta = { worldModel: "sphere" };
+    assert.equal(at(S, 100, { 名称: "某城" }), "某城");
+    assert.equal(at(S, -197.4345), "162.5655°,12.5°");
+    assert.equal(at(S, -189), "171°,12.5°");
+    assert.equal(at(S, 121.4737), "121.4737°,12.5°");
+  });
+  it("平面图不折；经度压过的战术图写真实经度", () => {
+    assert.equal(at({ worldModel: "flat" }, 250.5), "250.5°,12.5°");
+    assert.equal(at({ mapKind: "tactical", worldModel: "flat", lonRef: { lon: 100, k: 0.5 } }, 101), "102°,12.5°");
   });
 });

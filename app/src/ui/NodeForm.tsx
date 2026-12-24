@@ -6,7 +6,7 @@
 import { useRef, useState } from "preact/hooks";
 import type { Ref } from "preact";
 import { ARC_DEG, EVENT_TMPL, EVENT_TYPES, NODE_CATS, NODE_CAT_ORDER, NODE_STYLE, NODE_TMPL, NODE_TYPES, RADAR_M, RADAR_TGT_M, nodeCatOf, noteMarkChoices } from "../core/constants.ts";
-import { TAC_DIA_KM, TAC_DIA_TIP } from "../core/tactical.ts";
+import { TAC_CARRY_TIP, TAC_DIA_KM, TAC_DIA_TIP } from "../core/tactical.ts";
 import { calOf, eraTy, fmtWhenForm } from "../core/calendar.ts";
 import { SPAN_NOTE, fmtPeriod } from "../core/time.ts";
 import { isModern, nodeEyeM } from "../core/units.ts";
@@ -30,7 +30,7 @@ function OpList({ n }: { n: WorldNode }) {
   const draw = opDrawSig.value;
   return (
     <>
-      <div class="sub" style={{ marginTop: "4px" }}>作战线（画完自动选中；编辑在地图上的<b>悬浮框</b>——点地图上的线或下面列表可再选）</div>
+      <div class="sub" style={{ marginTop: "4px" }}>作战线（点一条，在图上的悬浮框里改）</div>
       {(n.ops || []).map((op, i) => {
         const of = op.side ? world.factions.find(f => f.id === op.side) : null;
         const span = (op.since != null || op.until != null) ? ` · ${fmtPeriod(cal, tac, op)}` : "";
@@ -42,7 +42,7 @@ function OpList({ n }: { n: WorldNode }) {
         );
       })}
       {/* 战略的归战略图：攻势线与防线挂在战役事件点上、只在战略图上新画；战术图的防线、轨迹与补给线是独立的线，在「军」面板里画 */}
-      {tac ? <div class="hint">战术图上的防线、轨迹与补给线在「军」面板里画（不挂事件点）；攻势线只在战略图上画，这里已有的照旧显示、可以删。</div>
+      {tac ? <div class="hint">战术图的线在「军」面板里画。攻势线只在战略图上新画，这里已有的可以删</div>
         : <div class="seg">
           {/* 浏览态「随时编辑」里也可点：先入编辑模式（指针链只在 edit 消费画线态，工具轨随之自明），再武装 */}
           <button type="button" class="tbtn" onClick={() => { if (modeSig.peek() !== "edit") setMode("edit"); startOpDraw(n.id, "attack"); }}>⚔ 画攻势线</button>
@@ -210,10 +210,11 @@ export function NodeForm({ n }: { n: WorldNode }) {
           defaultValue={n.year != null ? fmtWhenForm(cal, tac, n.year) : ""} /></div>}
       {isEv && (n.tacmap || !tac) && (
         <div class="seg" data-own="" style={{ alignItems: "center" }}>
-          <button type="button" class="tbtn" title={n.tacmap ? "重新生成一张战术图并改链到它（旧图保留在图库）" : "以此事件为中心生成小范围战场图（地形/地点/派系按当年快照继承）"} onClick={genTac}>{n.tacmap ? "⟳ 重新生成战术图" : "⚔ 生成战术图"}</button>
+          <button type="button" class="tbtn" title={n.tacmap ? "重新生成一张战术图并改链到它（旧图保留在图库）" : "以此事件为中心，生成一张小范围的战场图"} onClick={genTac}>{n.tacmap ? "⟳ 重新生成战术图" : "⚔ 生成战术图"}</button>
           <input class="fld" id="ef_tacdia" type="number" min={TAC_DIA_KM[0]} max={TAC_DIA_KM[1]} step={10} defaultValue="60" style={{ width: "6em" }} title={TAC_DIA_TIP} aria-label="战场直径 km" />
           <span class="sub">km 直径</span>
           <TacErodeSelect id="ef_tacerode" meta={worldSig.value?.meta} />
+          <span class="sub" style={{ flexBasis: "100%" }}>{TAC_CARRY_TIP}</span>
         </div>
       )}
       {isBattle && <div class="frow"><label for="ef_sides">对阵</label>

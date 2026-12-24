@@ -5,7 +5,7 @@
    事件点未发生=淡显、当年=红圈；编辑模式全部地点可见（旧 nodeVisible 语义）。
    ⚠ nodeVisibleAt 是绘制与拾取（render/pick.ts）同源的可见门——改门先想两边；
    noteBox 同理是标注文本体的同源几何（画与点都由它出）。 */
-import { NODE_STYLE, RANK_KM_PX, certaintyStyle } from "../core/constants.ts";
+import { hasTacMap, NODE_STYLE, RANK_KM_PX, certaintyStyle } from "../core/constants.ts";
 import { activeAt, evCurrentAt, evFutureAt, ownerAt } from "../core/time.ts";
 import { project, type Camera } from "../core/projection.ts";
 import { kmPerDeg, lonCos } from "../core/geo.ts";
@@ -34,11 +34,24 @@ export interface NoteBox {
   /** 行高（第 i 行占 y ∈ [box.y + lh*i, box.y + lh*(i+1))，字在带中） */
   lh: number;
 }
+/** 标注的各行：作者写的换行，再按 maxW 折（汉字逐字断，连着的字母数字不断开；一个词就超宽的让它超） */
+function noteLines(m: NoteMeasure, n: WorldNode, maxW: number): string[] {
+  const font = noteFont(n);
+  return String(n.名称 || "").split("\n").flatMap(t => {
+    if (maxW === Infinity || m(t, font) <= maxW) return [t];
+    const out: string[] = [];
+    let cur = "";
+    for (const k of t.match(/[\w.,:%/+-]+|\s+|./gu) || []) {
+      if (cur.trim() && m(cur + k, font) > maxW) { out.push(cur.trimEnd()); cur = k.trimStart(); } else cur += k;
+    }
+    return cur.trim() ? [...out, cur] : out;
+  });
+}
 /** 标注文本体的屏幕几何：drawNoteText 与 pick.ts 的文本体拾取**同源于此**——
-    字号/行距/对齐改一处两边同步，不会再出现「画得下、点不中」。 */
-export function noteBox(m: NoteMeasure, n: WorldNode, x: number, y: number, align: NoteAlign): NoteBox {
+    字号/行距/对齐改一处两边同步，不会再出现「画得下、点不中」。maxW＝限宽（只给屏幕角标注，见 pinLayout） */
+export function noteBox(m: NoteMeasure, n: WorldNode, x: number, y: number, align: NoteAlign, maxW = Infinity): NoteBox {
   const font = noteFont(n), lh = NOTE_FS(n) + 3;
-  const texts = String(n.名称 || "").split("\n");
+  const texts = noteLines(m, n, maxW);
   const ws = texts.map(t => m(t, font));
   const w = ws.reduce((a, b) => Math.max(a, b), 0), h = texts.length * lh;
   const left = (lw: number) => align === "center" ? x - lw / 2 : align === "right" ? x - lw : x;
@@ -79,12 +92,13 @@ export function noteMeasure(): NoteMeasure | null {
 export function drawNoteText(
   ctx: CanvasRenderingContext2D, n: WorldNode, x: number, y: number,
   col: string, selected: boolean, field: LabelField | null,
-  align?: NoteAlign   // 缺省＝地图锚定（mapNoteBox）
+  align?: NoteAlign,   // 缺省＝地图锚定（mapNoteBox）
+  maxW?: number        // 限宽（只给屏幕角标注）
 ): void {
   ctx.save();
   ctx.font = noteFont(n);
   ctx.textBaseline = "middle";
-  const m: NoteMeasure = (t, f) => { ctx.font = f; return ctx.measureText(t).width; }, b = align ? noteBox(m, n, x, y, align) : mapNoteBox(m, n, x, y);
+  const m: NoteMeasure = (t, f) => { ctx.font = f; return ctx.measureText(t).width; }, b = align ? noteBox(m, n, x, y, align, maxW) : mapNoteBox(m, n, x, y);
   if (field) field.claim({ x: b.x, y: b.y, w: b.w, h: b.h });   // 标注不让位（作者摆哪是哪），只登记让后来者绕开
   for (let i = 0; i < b.lines.length; i++) {
     const L = b.lines[i], ly = b.y + b.lh * i + b.lh / 2;
@@ -100,7 +114,8 @@ export function drawNoteText(
 
 /* —— 屏幕角标注（label.pin=nw/ne/sw/se：帧标题/图注块）——
    拷贝循环外屏幕空间一次绘制，同角多条按数组序堆叠（底角从下往上）。
-   ⚠ 四角让位约定：nw 让开图名、sw 让开比例尺、se 由出图图例反向让开（见 pinnedStackH）——
+   ⚠ 四角让位约定：nw 让开图名、sw 让开比例尺、se 由出图图例反向让开（见 pinnedStackH）；可见区变窄时同一条边上的两角
+   分着限宽、折行，ne 撞上图名就挪到它下面（见 pinLayout）——
    新增任何画布 chrome 都要认领自己那一角，否则出图时与图注硬碰（2026-07-29 长平画图实证）。
    宣纸衬底同图名/比例尺/图例：屏幕角标注是图廓装饰而非图面内容，长图注压在地形上须自成一块。
    时限过滤同 nodeVisible（编辑模式亦按当刻，选中除外）；画布不可拾取，经搜索/地图锚点选中。 */
@@ -108,38 +123,63 @@ export type PinCorner = "nw" | "ne" | "sw" | "se";
 const PINS: PinCorner[] = ["nw", "ne", "sw", "se"];
 /** 各角首条标注距所在边缘的距离（nw 让开图名，底角让开比例尺一线） */
 const PIN_BASE: Record<PinCorner, number> = { nw: 46, ne: 16, sw: 42, se: 42 };
-const PIN_GAP = 8, PLATE_X = 8, PLATE_Y = 3;
-/** 某角当刻可见的标注及其块高——drawPinnedNotes 与 pinnedStackH 同源（堆叠算法只此一处出） */
-function pinnedAt(world: World, T: number, pin: PinCorner, selId?: string | null): { n: WorldNode; h: number }[] {
-  return world.nodes
+/** 标注与标注的间隙 · 底板比字宽出、高出多少 · 字离可见区左右边多远 */
+const PIN_GAP = 8, PLATE_X = 8, PLATE_Y = 3, PIN_X = 14;
+/** 某角排好的一摞：各条的块高，连同这一角的限宽与首条离边的距离 */
+interface PinStack { ns: { n: WorldNode; h: number }[]; w: number; h: number; maxW: number; base: number }
+/** 某角当刻可见的标注按 maxW 折行之后的一摞；m 缺省＝不折、不量宽 */
+function pinStack(world: World, T: number, pin: PinCorner, selId: string | null | undefined, m: NoteMeasure | null, maxW: number): PinStack {
+  let w = 0;
+  const ns = world.nodes
     .filter(n => n.type === "label" && String(n.pin) === pin && (activeAt(n, T) || n.id === selId))
-    .map(n => ({ n, h: String(n.名称 || "").split("\n").length * (NOTE_FS(n) + 3) }));
+    .map(n => {
+      const ls = noteLines(m || (() => 0), n, maxW);
+      if (m) for (const t of ls) w = Math.max(w, m(t, noteFont(n)));
+      return { n, h: ls.length * (NOTE_FS(n) + 3) };
+    });
+  return { ns, w, h: ns.reduce((a, b) => a + b.h, 0) + PIN_GAP * Math.max(0, ns.length - 1), maxW, base: PIN_BASE[pin] };
+}
+/** 四角各摆成什么样（绘制与 pinnedStackH 同源）：装得下就照原样；同一条边上两角加起来放不下的，短的不动、长的折进剩下的宽，
+    两边都长各占一半。boxW＝排在多宽的框里，titleW＝左上角图名多宽 */
+function pinLayout(world: World, T: number, selId: string | null | undefined, m: NoteMeasure, boxW: number, titleW: number): Record<PinCorner, PinStack> {
+  const at = (pin: PinCorner, maxW: number): PinStack => pinStack(world, T, pin, selId, m, Math.max(maxW, 1)), out = {} as Record<PinCorner, PinStack>;
+  for (const [l, r] of [["nw", "ne"], ["sw", "se"]] as [PinCorner, PinCorner][]) {
+    const alone = boxW - 2 * PIN_X, both = alone - 2 * PLATE_X - PIN_GAP;
+    let L = at(l, alone), R = at(r, alone);
+    if (l === "nw" && titleW + R.w > both) R.base = PIN_BASE.nw;
+    if (L.ns.length && R.ns.length && L.w + R.w > both && (l === "sw" || R.base + R.h + 2 * PLATE_Y > L.base)) {
+      const wl = L.w <= both / 2 ? L.w : R.w <= both / 2 ? both - R.w : both / 2, base = R.base;
+      L = at(l, wl); R = { ...at(r, both - wl), base };
+    }
+    out[l] = L; out[r] = R;
+  }
+  return out;
 }
 /** 某角标注堆自所在边缘算起占去的高度（CSS 像素；该角无标注=0，故图例位置逐位不变）。
-    出图图例据此让开 se——图例只进 PNG 不上画布，不让位就会压住画布上摆好的图注。 */
-export function pinnedStackH(world: World, T: number, pin: PinCorner, selId?: string | null): number {
-  const ns = pinnedAt(world, T, pin, selId);
-  if (!ns.length) return 0;
-  return PIN_BASE[pin] + ns.reduce((a, b) => a + b.h, 0) + PIN_GAP * (ns.length - 1) + PLATE_Y;
+    出图图例据此让开 se——图例只进 PNG 不上画布，不让位就会压住画布上摆好的图注。fit＝排在多宽的框里（缺省按不折行算） */
+export function pinnedStackH(world: World, T: number, pin: PinCorner, selId?: string | null, fit?: { m: NoteMeasure; w: number }): number {
+  const k = fit ? pinLayout(world, T, selId, fit.m, fit.w, 0)[pin] : pinStack(world, T, pin, selId, null, Infinity);
+  return k.ns.length ? k.base + k.h + PLATE_Y : 0;
 }
 export function drawPinnedNotes(
-  ctx: CanvasRenderingContext2D, cam: Camera, world: World, yearNow: number,
-  opts: OverlayOpts, fcolor: (id: string | null) => string, box: { x0: number; y0: number; x1: number; y1: number } = { x0: 0, y0: 0, x1: cam.w, y1: cam.h }
+  ctx: CanvasRenderingContext2D, world: World, yearNow: number,
+  opts: OverlayOpts, fcolor: (id: string | null) => string, box: { x0: number; y0: number; x1: number; y1: number }, titleW: number
 ) {
   const measure: NoteMeasure = (t, f) => { ctx.font = f; return ctx.measureText(t).width; };
+  const lay = pinLayout(world, yearNow, opts.selId, measure, box.x1 - box.x0, titleW);
   for (const pin of PINS) {
-    const left = pin === "nw" || pin === "sw", bottom = pin === "sw" || pin === "se";
-    let cur = bottom ? box.y1 - PIN_BASE[pin] : box.y0 + PIN_BASE[pin];
-    for (const { n, h } of pinnedAt(world, yearNow, pin, opts.selId)) {
-      const y0 = bottom ? cur - h : cur, x = left ? box.x0 + 14 : box.x1 - 14, align: NoteAlign = left ? "left" : "right";
+    const left = pin === "nw" || pin === "sw", bottom = pin === "sw" || pin === "se", { ns, base, maxW } = lay[pin];
+    let cur = bottom ? box.y1 - base : box.y0 + base;
+    for (const { n, h } of ns) {
+      const y0 = bottom ? cur - h : cur, x = left ? box.x0 + PIN_X : box.x1 - PIN_X, align: NoteAlign = left ? "left" : "right";
       ctx.save();
-      const b = noteBox(measure, n, x, y0, align);
+      const b = noteBox(measure, n, x, y0, align, maxW);
       ctx.fillStyle = "rgba(246,239,220,.85)"; ctx.strokeStyle = "rgba(90,74,38,.5)"; ctx.lineWidth = 1;
       ctx.fillRect(b.x - PLATE_X, b.y - PLATE_Y, b.w + PLATE_X * 2, b.h + PLATE_Y * 2);
       ctx.strokeRect(b.x - PLATE_X, b.y - PLATE_Y, b.w + PLATE_X * 2, b.h + PLATE_Y * 2);
       ctx.restore();
       const fid = ownerAt(n, yearNow);
-      drawNoteText(ctx, n, x, y0, fid ? fcolor(fid) : "#2c241b", n.id === opts.selId, null, align);
+      drawNoteText(ctx, n, x, y0, fid ? fcolor(fid) : "#2c241b", n.id === opts.selId, null, align, maxW);
       cur = bottom ? y0 - PIN_GAP : y0 + h + PIN_GAP;
     }
   }
@@ -192,8 +232,8 @@ function shapePath(ctx: CanvasRenderingContext2D, x: number, y: number, r: numbe
     default: ctx.arc(x, y, r, 0, 7);
   }
 }
-function drawNodeMark(ctx: CanvasRenderingContext2D, n: WorldNode, x: number, y: number, col: string, dash?: number[] | null) {
-  const s = tget(NODE_STYLE, n.type) || NODE_STYLE.city;
+export function drawNodeMark(ctx: CanvasRenderingContext2D, type: string | undefined, x: number, y: number, col: string, dash?: number[] | null) {
+  const s = tget(NODE_STYLE, type) || NODE_STYLE.city;
   shapePath(ctx, x, y, s.r, s.shape); ctx.fillStyle = "#fff"; ctx.fill();
   ctx.lineWidth = 2; ctx.strokeStyle = col;
   if (dash) ctx.setLineDash(dash);       // 可靠性：推断/传说＝描边转虚线（柱B）
@@ -208,6 +248,12 @@ function drawNodeMark(ctx: CanvasRenderingContext2D, n: WorldNode, x: number, y:
     ctx.save(); ctx.globalAlpha = 0.3; shapePath(ctx, x, y, s.r, s.shape); ctx.fillStyle = col; ctx.fill(); ctx.restore();
     ctx.beginPath(); ctx.arc(x, y, 1.7, 0, 7); ctx.fillStyle = col; ctx.fill();
   }
+}
+/** 事件点已有战术图的角标：记号右下一张对折的小图纸。整个落在 pickNode 的命中半径里，点它就是点事件点 */
+export function drawTacBadge(ctx: CanvasRenderingContext2D, x: number, y: number, col: string): void {
+  ctx.beginPath(); ctx.rect(x + 2.5, y + 2.5, 6, 5);
+  ctx.fillStyle = "#fbf7ea"; ctx.fill(); ctx.lineWidth = 1.2; ctx.strokeStyle = col; ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(x + 5.5, y + 2.5); ctx.lineTo(x + 5.5, y + 7.5); ctx.lineWidth = 0.9; ctx.stroke();
 }
 /** 地点可见门（绘制与拾取同源，防"隐形可选"与"看得见点不中"）：nodes 总门 → 选中的恒见（sel）→ 时限 → events/notes 类型子门 →
     编辑全见 → rank 缩放门。pin 屏幕角标注不在此处理：绘制走 drawPinnedNotes、拾取一律排除。 */
@@ -269,7 +315,8 @@ export function drawNodes(
     ctx.globalAlpha *= cs.alpha;                      // 记号与标签同淡（本轮迭代末统一复位 1）
     const fid = ownerAt(n, yearNow);
     const col = fid ? fcolor(fid) : (isEv ? "#b0202a" : "#555");
-    drawNodeMark(ctx, n, x, y, col, cs.dash);
+    drawNodeMark(ctx, n.type, x, y, col, cs.dash);
+    if (hasTacMap(n)) drawTacBadge(ctx, x, y, col);
     if (cs.query) {                                   // 传说＝记号右上「?」浮标（白衬底，同图面文字语言）
       ctx.save(); ctx.font = "bold 9px system-ui,sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
       ctx.lineWidth = 3; ctx.strokeStyle = "rgba(255,255,255,.9)"; ctx.strokeText("?", x + s.r + 3, y - s.r - 2);

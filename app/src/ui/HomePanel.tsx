@@ -1,6 +1,7 @@
 /* 开始界面 · 图库（UI 1:1 还原 v0.14 #home/renderHome）：全屏墨蓝底 + 宣纸 .mapcard 网格。
    视图走 libViewSig（来源/条目/当前图），动作经 libActionsSig 回外壳（开图/删除/导入/链接文件夹）；
    「🆕 新建地图」开设置弹层的 create 模式（对齐旧 hmNew→toggleSettings(true,"create")）。 */
+import { useLayoutEffect } from "preact/hooks";
 import { calOverlaySig, importOpenSig, libActionsSig, libViewSig, openSettings, prefsOpenSig } from "../app/state.ts";
 
 function fmtTime(ts?: number): string {
@@ -12,6 +13,12 @@ function fmtTime(ts?: number): string {
 export function HomePanel() {
   const v = libViewSig.value;
   const acts = libActionsSig.value;
+  /* 图库页盖着整屏时，底下的地图界面不留在 Tab 序与读屏里 */
+  useLayoutEffect(() => {
+    const below = [...document.querySelectorAll<HTMLElement>("#app > .topbar, #app > .main, #dock")];
+    for (const el of below) el.inert = v.open;
+    return () => { for (const el of below) el.inert = false; };
+  }, [v.open]);
   if (!v.open) return null;
   return (
     <div id="home" style={{ display: "block" }}>

@@ -4,7 +4,7 @@
 import { frameLonRef, geoLon, lonRefOf, wrapLon } from "../core/geo.ts";
 import { lonRefLock } from "../core/tactical.ts";
 import { clampToFrame, inFrame, mapFrame } from "../core/frame.ts";
-import { DH_MAX_M, elevUnitM } from "../core/elev.ts";
+import { DH_MAX_M, elevSmooth, elevUnitM, upliftCells, type RuleField } from "../core/elev.ts";
 import { erodeMode, erodePending, type ErodeMode } from "../core/erode.ts";
 import { brushZones, encodeZones, paintedZones, zoneGeom } from "../core/climzone.ts";
 import { HEX6, newId, parseKV, tget } from "../core/util.ts";
@@ -13,7 +13,7 @@ import { activeAt } from "../core/time.ts";
 import { genRiverEdges, riverCells } from "../core/world.ts";
 import { TRACK_OK, arrowMul, isModern, setUnitPoint, unitKind, unitPos, type TrackKey, trackDeclAt, type TrackText } from "../core/units.ts";
 import { ALL_KINDS, ARR_L, ARR_W, armOptional, canonComposite, CERTAINTY, MZ_MAX, NOTE_MARKS, parseComposite, UNIT_KINDS } from "../core/constants.ts";
-import { baseCells, stampRect, type Grid } from "../core/grid.ts";
+import { baseCells, gridGeom, stampRect, type Grid } from "../core/grid.ts";
 import type { Arm, Asset, BaseOverrides, BBox, Certainty, Decor, Edge, Faction, HeightOverride, Meta, NodeRange, NoteMark, Op, Owner, Phase, TerrainId, TerrainOverride, Timed, TrackPt, Unit, UpliftOverride, World, WorldNode } from "../core/types.ts";
 
 export const newNodeId = (): string => newId("n");
@@ -706,6 +706,31 @@ export function applyUplift(w: World): boolean {
   delete w.upliftDraft;
   if (erodeMode(w.meta) === "base") delete (w.baseOverrides || (w.baseOverrides = { height: [] })).uplift;   // 键缺＝没记过：高程照旧不进侵蚀
   return true;
+}
+/** 待应用的盆地里，有几片的目标盆底不低于现在的地面：下沉只往下压（core/gen2 的 sinkBasins 对整片已在目标以下的不动），应用之后那里不会变。
+    按八邻连着的一片算；海里的格、与已应用的一样的片不算。f＝落定的规则场，没有就不报 */
+export function idleBasins(w: World, T: number, f: RuleField | null): number {
+  const g = gridGeom(w.meta), D = f && upliftCells(w.meta, w.upliftDraft, g, T);
+  if (!f || !D || !D.fidx) return 0;
+  const A = upliftCells(w.meta, w.upliftOverrides, g, T), was = new Map<number, number>(), left = new Map<number, number>();
+  if (A && A.fidx) A.fidx.forEach((i, k) => was.set(i, A.floorM![k]));
+  D.fidx.forEach((i, k) => left.set(i, D.floorM![k]));
+  let n = 0;
+  for (const s of D.fidx) {
+    if (!left.has(s)) continue;
+    let target = Infinity, low = Infinity, fresh = false;
+    const stack = [s], take = (i: number): void => {
+      const v = left.get(i)!, r = Math.floor(i / g.cols), c = i - r * g.cols;
+      const e = elevSmooth(f.data, f, g.bb.lonMin + (c + 0.5) * g.step, g.bb.latMin + (r + 0.5) * g.step) * elevUnitM(w.meta);
+      left.delete(i);
+      if (e >= 0) { target = Math.min(target, v); low = Math.min(low, e); }
+      if (was.get(i) !== v) fresh = true;
+      for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) if (c + dc >= 0 && c + dc < g.cols && left.has(i + dr * g.cols + dc)) stack.push(i + dr * g.cols + dc);
+    };
+    while (stack.length) { const i = stack.pop()!; if (left.has(i)) take(i); }
+    if (fresh && low <= target && low < Infinity) n++;
+  }
+  return n;
 }
 /** 「放弃」：丢掉没应用的草稿 */
 export function discardUplift(w: World): boolean {

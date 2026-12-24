@@ -72,12 +72,12 @@
   .tag{ display:inline-block; font-size:11px; padding:1px 7px; border-radius:9px; color:#fff; }
   kbd{ font-family:Consolas,monospace; font-size:12px; background:var(--q-in,#efe6c8); border:1px solid var(--q-ln,#c9b888);
     border-bottom-width:2px; border-radius:4px; padding:0 5px; }
-  /* 图例（抽屉「层」面底部，静态迁入内容）——选择器收窄到 #legendBox：
+  /* 图例（抽屉「层」面底部）——选择器收窄到 #legendBox：
      裸 aside details 会泄漏进检查器表单的 .fgroup（钉死字号让密度轴失效、summary 重复下边线） */
   #legendBox{ margin-top:14px; font-size:13px; }
   #legendBox summary{ cursor:pointer; color:var(--q-dim); font-weight:bold; border-bottom:1px dashed var(--q-ln); padding-bottom:3px; }
   .lgrow{ display:flex; align-items:center; gap:6px; margin:3px 0; font-size:12.5px; }
-  .lgs{ display:inline-block; width:20px; text-align:center; color:var(--q-dim); flex:none; }
+  .lgs{ flex:none; border-radius:3px; background:#f0e8d4; }   /* 图样是纸底墨色，不随主题 */
 
   /* —— 作战线悬浮编辑框（markup 不变，token 新皮；fprops 化随后续批次再议） —— */
   #opBox{ display:none; position:absolute; top:52px; right:14px; z-index:28; width:240px;

@@ -59,7 +59,7 @@ export function FpropsBar() {
           <input type="range" min={1} max={BRUSH_NOTCHES} step={1} value={size} aria-label="笔刷大小"
             onInput={e => { brushSizeSig.value = +(e.currentTarget as HTMLInputElement).value; }} />
           <output class="fk">{fmtBrushKm(brushActualKm(world.meta, bsub, R))}</output>
-          <span class="fl">{across} 格</span>
+          <span class="fl" title={world.meta.worldModel === "flat" ? undefined : "球面图上东西向随纬度变窄"}>{world.meta.worldModel === "flat" ? "" : "南北向 · "}{across} 格</span>
           {sub === "paint" && (
             <>
               <span class="fl">平滑</span>

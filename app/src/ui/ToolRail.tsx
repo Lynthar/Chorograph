@@ -47,10 +47,10 @@ function RailIcon({ n }: { n: IconName }) {
 }
 
 const TOOLS: { t: RailTool; lab: string; kbd: string; tip: string }[] = [
-  { t: "browse", lab: "浏览", kbd: "1", tip: "浏览 · 拖拽平移 / 点击看详情" },
-  { t: "measure", lab: "量距", kbd: "2", tip: "量距 · 行军推演" },
-  { t: "draw", lab: "绘制", kbd: "3", tip: "绘制 · 地点/连线/涂域/地形/布景/标注" },
-  { t: "units", lab: "部队", kbd: "4", tip: "部队 · 兵棋摆放" },
+  { t: "browse", lab: "浏览", kbd: "1", tip: "浏览 · 拖动平移，点击看详情" },
+  { t: "measure", lab: "量测", kbd: "2", tip: "量测 · 量距与行军" },
+  { t: "draw", lab: "绘制", kbd: "3", tip: "绘制 · 地形、地点、连线、涂域、布景、标注" },
+  { t: "units", lab: "部队", kbd: "4", tip: "部队 · 记号与动向" },
 ];
 
 export function ToolRail() {
@@ -63,7 +63,7 @@ export function ToolRail() {
       {tools.map(({ t, lab, kbd, tip }) => (
         /* 部队工具两种图都可用（2026-07-31）：战略图摆基础部队、战术图摆全套兵棋 */
         <button key={t} class="rl tr"
-          aria-pressed={!layersOn && active === t} aria-label={lab}
+          aria-pressed={!layersOn && active === t} aria-current={layersOn && active === t ? "true" : undefined} aria-label={lab}
           onClick={() => setRailTool(t)}>
           <RailIcon n={t} /><span class="kbd">{kbd}</span><span class="tip">{tip}<s>{kbd}</s></span>
         </button>
@@ -71,7 +71,7 @@ export function ToolRail() {
       <span class="rl-sep" />
       <button class="rl tr" aria-pressed={layersOn} aria-label="图层"
         onClick={() => { const on = !layersOpenSig.peek(); layersOpenSig.value = on; if (on) drawerOpenSig.value = true; }}>
-        <RailIcon n="layers" /><span class="tip">图层与预设 · 抽屉切换</span>
+        <RailIcon n="layers" /><span class="tip">图层 · 预设、底图样式与图例</span>
       </button>
       <span class="rl-flex" />
     </nav>

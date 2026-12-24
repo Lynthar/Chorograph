@@ -8,18 +8,18 @@ import { CLIMATE, CLIMATE_ORDER, DECOR, ECO, ECO_ORDER, EDGE_STYLE, LANDFORM, LA
 import { calOf, fmtWhenForm } from "../core/calendar.ts";
 import { fmtPeriod } from "../core/time.ts";
 import { DH_MAX_M, UPLIFT_FLOORS_M, UPLIFT_PEAKS_M, heightStepM, upliftOn } from "../core/elev.ts";
-import { erodeMode, erodePending, type ErodeMode } from "../core/erode.ts";
+import { erodeMode, erodePending } from "../core/erode.ts";
 import { scaleProfile } from "../core/scale.ts";
 import { spanIssue } from "../core/validate.ts";
 import { useLayoutEffect } from "preact/hooks";
 import { paintCount } from "../core/territory.ts";
-import { addFaction, applyUplift, discardUplift, foldIntoErosion, putSpan, removePaintLayer } from "../app/editops.ts";
+import { addFaction, applyUplift, discardUplift, foldIntoErosion, idleBasins, putSpan, removePaintLayer } from "../app/editops.ts";
 import { SpanOwn } from "./FormParts.tsx";
 import { stampPoolSig, poolAdd, poolGet, poolRemove, fileToAsset } from "../app/stamps.ts";
 import { isModern } from "../core/units.ts";
 import type { Asset, Edge, Ecotype, Landform, Meta, NoteMark } from "../core/types.ts";
-import { addTypeSig, brushEraseSig, canRedoSig, canUndoSig, climPaintSig, commitEdit, decorKindSig, deleteAssetAt, editSubSig, eraNewSig, eraSinceNow, erodePhaseSig, heightStepMSig, heightWipeSig, upliftPeakMSig, upliftModeSig, basinFloorMSig, isTacSig, linkFreeSig, linkFromSig, linkTypeSig, noteMarkSig,
-  mutateWorld, noteFormWarn, paintFactionSig, paintLayerSig, paintTerrainSig, pickAddType, pickEditSub, pickLinkType, redoWorld, selSig, setLinkFree, showToast, terrainAxisOf, terrainAxisSig, undoWorld, worldSig,
+import { addTypeSig, brushEraseSig, canRedoSig, canUndoSig, climPaintSig, commitEdit, decorKindSig, deleteAssetAt, editSubSig, eraNewSig, eraSinceNow, erodePhaseSig, heightStepMSig, heightWipeSig, upliftPeakMSig, upliftModeSig, basinFloorMSig, isTacSig, landedRuleField, linkFreeSig, linkFromSig, linkTypeSig, noteMarkSig,
+  mutateWorld, noteFormWarn, paintFactionSig, paintLayerSig, paintTerrainSig, pickAddType, pickEditSub, pickLinkType, redoWorld, selSig, setLinkFree, showToast, terrainAxisOf, terrainAxisSig, undoWorld, worldSig, yearSig,
   type EditSub } from "../app/state.ts";
 
 const SUBS: { s: EditSub; g: string; n: string }[] = [
@@ -94,14 +94,14 @@ function PaintCtx() {
                 </div>
               ))}
             </div>
-          ) : <div class="hint">（{f.名称 || f.id}尚无涂域——直接开涂即自动建层；仍按据点凸包显示）</div>}
+          ) : <div class="hint">还没有疆域：直接涂就行。没涂之前，范围按它的地点围出来</div>}
           {L && (
             <SpanOwn key={pf + ":" + li} id="pl_" name="时段层年代" span={L}
               onSet={v => commitEdit("faction", w => w.factions.find(x => x.id === f.id), wf => { const wl = wf.paint?.[li]; if (wl) putSpan(wl, v); })} />
           )}
         </>
       )}
-      <div class="hint">按住拖＝涂格疆域（战术图自动细密） · 橡皮＝反涂 · <kbd>[ ]</kbd>调大小 <kbd>E</kbd>切橡皮 · <kbd>Alt</kbd>+点＝取样已涂派系 · 时段层的止不含，留空年代＝全期有效</div>
+      <div class="hint">按住拖涂疆域，橡皮＝反涂。时段层的止不含，留空＝一直有效</div>
     </>
   );
 }
@@ -113,7 +113,6 @@ function TerrainCtx() {
   const meta = worldSig.value?.meta || {};
   const stepM = heightStepM(meta, heightStepMSig.value);   // 生效的每笔米数（0=自动档）
   const up = upliftOn(meta), pk = upliftPeakMSig.value, um = upliftModeSig.value, floor = um === "floor", fm = basinFloorMSig.value;
-  const mode = erodeMode(meta);
   const setLf = (id: Landform) => { paintTerrainSig.value = eco === "none" ? id : id + "/" + eco; };
   const setEco = (id: Ecotype) => { paintTerrainSig.value = id === "none" ? lf : lf + "/" + id; };
   return (
@@ -121,12 +120,12 @@ function TerrainCtx() {
       <div class="seg2">
         <button aria-pressed={axis === "lf"} title="只改地貌（平原/丘陵/山地…），生态保留；涂到之处的手雕高程一并复位" onClick={() => { terrainAxisSig.value = "lf"; }}>地貌</button>
         <button aria-pressed={axis === "eco"} title="只改生态：地面色调/寻路代价 + 随笔落下真实布景印章（可单独选中调整）" onClick={() => { terrainAxisSig.value = "eco"; }}>生态</button>
-        <button aria-pressed={axis === "height"} title={up ? "雕刻＝直接抬升 / 下切地势；造山、造盆地＝涂目标再点应用，山形与盆形由生成器的流程长出来" : "抬升/下切地势：等高线、读数与视域随之变，地貌与寻路不变"} onClick={() => { terrainAxisSig.value = "height"; }}>⛰ 高程</button>
+        <button aria-pressed={axis === "height"} title={up ? "雕刻＝直接抬升 / 下切地势；造山、造盆地＝涂目标再点应用，山形与盆形由生成器的流程长出来" : "抬升/下切地势：等高线、读数与视域随之变，地貌与寻路不变"} aria-label={worldSig.value?.upliftDraft ? "高程，有没应用的目标" : undefined} onClick={() => { terrainAxisSig.value = "height"; }}>⛰ 高程{worldSig.value?.upliftDraft && <span style={{ color: "var(--q-zhu)" }}> ●</span>}</button>
         {!tac && <button aria-pressed={axis === "clim"} title="把一片涂成某种气候：配色、林线与雪线随之变，地貌、生态与寻路不变" onClick={() => { terrainAxisSig.value = "clim"; }}>气候</button>}
       </div>
       {axis === "lf" ? (
         <>
-          <div class="sec" style={{ marginTop: "4px" }}>地貌<span class="mini">定高程/寻路 · 保留生态</span></div>
+          <div class="sec" style={{ marginTop: "4px" }}>地貌<span class="mini">定高低与行军代价</span></div>
           <div class="chips">
             {LANDFORM_ORDER.map(id => (
               <button key={id} class="ch tr" aria-pressed={lf === id} onClick={() => setLf(id)}>
@@ -134,7 +133,7 @@ function TerrainCtx() {
               </button>
             ))}
           </div>
-          <div class="hint">只涂地貌基底（平原/丘陵/山地/高山/水域/沿海），格内生态保留——如给森林格换地貌＝<b>森林覆盖的丘陵</b>；涂到之处的<b>手雕高程一并复位</b>（涂平原＝真的变平）。<kbd>E</kbd>切橡皮＝地貌擦回初稿（生态留着） · <kbd>Alt</kbd>+点取样该格</div>
+          <div class="hint">生态留着，涂过的地方手雕高程一并复位。河不跟着地形动，改了它脚下的地形要自己重画</div>
         </>
       ) : axis === "clim" ? (
         <>
@@ -146,11 +145,11 @@ function TerrainCtx() {
               </button>
             ))}
           </div>
-          <div class="hint">按住拖＝把这一片涂成所选气候：陆地配色、林线与雪线随之变，相邻气候之间渐变过渡；地貌、生态与寻路不变。未涂处取{isGen2(meta) ? <>生成器按纬度与干湿派生的初稿（图上浅色），再往下取</> : null}设置里的「气候」档。<kbd>E</kbd>切橡皮＝擦回未涂 · <kbd>Alt</kbd>+点取样 · <kbd>[ ]</kbd>调大小</div>
+          <div class="hint">按住拖涂成所选气候，橡皮擦回未涂。没涂的地方{isGen2(meta) ? "照推出来的初稿（图上浅色），再照" : "照"}设置里的「气候」</div>
         </>
       ) : axis === "eco" ? (
         <>
-          <div class="sec" style={{ marginTop: "4px" }}>生态<span class="mini">改地面 + 落真实印章</span></div>
+          <div class="sec" style={{ marginTop: "4px" }}>生态<span class="mini">改地面与行军代价</span></div>
           <div class="chips">
             {ECO_ORDER.map(id => (
               <button key={id} class="ch tr" aria-pressed={eco === id} onClick={() => setEco(id)}>
@@ -158,7 +157,7 @@ function TerrainCtx() {
               </button>
             ))}
           </div>
-          <div class="hint">涂生态＝改地面色调/寻路代价（保留地貌）+ 随笔<b>随机落下相应真实布景印章</b>（乔木/沼草/沙丘…，落后可在「选择」里单独点选、调整、删除）；选「无」＝清生态回纯地貌。<kbd>E</kbd>切橡皮＝生态擦回初稿（地貌留着）并擦附近印章 · <kbd>[ ]</kbd>调笔刷</div>
+          <div class="hint">地貌留着；随笔落下的印章可以单独点选、删除。选「无」＝清掉生态</div>
         </>
       ) : up ? (
         <>
@@ -167,7 +166,7 @@ function TerrainCtx() {
             <button aria-pressed={um === "peak"} title="涂出要长山的范围与目标峰高，点应用后长出来" onClick={() => { upliftModeSig.value = "peak"; }}>造山</button>
             <button aria-pressed={floor} title="涂出要压成盆地的范围与目标盆底，点应用后沉下去" onClick={() => { upliftModeSig.value = "floor"; }}>造盆地</button>
           </div>
-          {um === "sculpt" ? sculptRows(meta, stepM, mode) : floor ? (
+          {um === "sculpt" ? sculptRows(meta, stepM) : floor ? (
             <>
               <div class="sec" style={{ marginTop: "4px" }}>目标盆底<span class="mini">造盆地 · 可低于海面</span></div>
               <div class="chips">
@@ -181,7 +180,7 @@ function TerrainCtx() {
                   }} />
               </div>
               {applyRow()}
-              <div class="hint">按住拖动涂出要压成盆地的范围{brushEraseSig.value ? <>（现为 <b>橡皮</b>）</> : null}：涂的时候地形不动，图上以蓝色块标出、块心是目标盆底。点<b>应用</b>后沉下去并接着侵蚀（进度见顶栏），一步可撤销；<b>放弃</b>＝丢掉没应用的目标。每片连着的涂抹区里最低的那处压到所选盆底，可以低于海面；整片地面往下沉，盆心被泥沙填平，盆缘的山脊与谷照旧留着。盆里成外流湖、咸湖还是盐滩由水量定（应用后光标移到盆上读得到），与海之间没有高过海面的陆地隔着就被海灌进。同一处再涂＝改成新的盆底、不累加，涂在山的目标上＝改成盆地；<kbd>E</kbd> 切橡皮（已应用的也能擦，应用后才消失）、<kbd>[ ]</kbd> 调大小。</div>
+              <div class="hint">先涂出范围，点<b>应用</b>才沉下去：每一片最低的地方压到目标盆底。已应用的也能擦，擦完再应用</div>
             </>
           ) : (
             <>
@@ -197,11 +196,11 @@ function TerrainCtx() {
                   }} />
               </div>
               {applyRow()}
-              <div class="hint">按住拖动涂出要长山的范围{brushEraseSig.value ? <>（现为 <b>橡皮</b>）</> : null}：涂的时候地形不动，图上以橙色块标出、块心是目标峰高。点<b>应用</b>后长出来并接着侵蚀出沟谷（进度见顶栏），一步可撤销；<b>放弃</b>＝丢掉没应用的目标。每片连着的涂抹区里最高的那处长到所选峰高，山脊、支谷与山麓由生成器的流程长出来，山体宽窄随涂抹区。同一处再涂＝改成新的峰高、不累加；<kbd>E</kbd> 切橡皮（已应用的也能擦，应用后才消失）、<kbd>[ ]</kbd> 调大小。峰高指解出来的山顶；读数与标高点按格平滑，读到的数会比所选峰高略低，格子越粗低得越多。地貌按解出的高度重判（高处成山地、高山），寻路随之变；视野、火力与雷达圈按新地势重算。</div>
+              <div class="hint">先涂出范围，点<b>应用</b>才长出来：每一片最高的地方长到目标峰高（读数会略低一点）。已应用的也能擦，擦完再应用</div>
             </>
           )}
         </>
-      ) : sculptRows(meta, stepM, mode)}
+      ) : sculptRows(meta, stepM)}
       {axis !== "clim" && <ErodeCtx />}
     </>
   );
@@ -209,7 +208,7 @@ function TerrainCtx() {
 
 /* 幅度分档（2026-08-10 精度批，用户点单）：战术 1m 起精雕、战略 10m 起粗塑；米数经 elevUnitM 折成抽象 dh（pointer.terrainPath），
    档表按图种取＝换图自动换排。普通函数直接返回节点（旧式高程页与 v2 的「雕刻」态共用），不是组件 */
-function sculptRows(meta: Meta, stepM: number, mode: ErodeMode) {
+function sculptRows(meta: Meta, stepM: number) {
   const wipe = heightWipeSig.value, down = brushEraseSig.value;
   const dir = (d: boolean) => { heightWipeSig.value = false; brushEraseSig.value = d; };
   return (
@@ -225,8 +224,7 @@ function sculptRows(meta: Meta, stepM: number, mode: ErodeMode) {
           <button key={v} class="ch tr" aria-pressed={stepM === v} onClick={() => { heightStepMSig.value = v; }}>±{v}m</button>
         ))}
       </div>
-      <div class="hint">{wipe ? <>按住拖动<b>擦掉笔下的手雕高程</b>，那里回到没雕过的样子，地貌与生态不动；<kbd>[ ]</kbd> 调大小。</>
-        : <>按住拖动{down ? <b>▼ 下切</b> : <b>▲ 抬升</b>}地势：每次经过 ±{stepM}m，同一处来回涂会一直累加，本笔累计显示在画布上方的笔刷条里；<kbd>E</kbd> 换向、<kbd>[ ]</kbd> 调大小。山峰/棱线/凹路皆可雕。</>}开「等高线」图层看效果。地貌与寻路不变，视野、火力与雷达圈按新地势重算。水域恒平、陆地不跌成滩涂。{mode === "all" ? <>笔画即时可见；松笔后侵蚀计算约需一至三秒把草稿冲出沟谷（进度见顶栏），等高线与读数都取自计算后的地势。</> : <>笔落即最终，等高线与读数随笔即变。</>}</div>
+      <div class="hint">{wipe ? "按住拖，擦掉笔下的手雕高程，地貌与生态不动" : `每次经过 ±${stepM}m，来回涂会累加`}。河不跟着地形动，改了它脚下的地形要自己重画</div>
     </>
   );
 }
@@ -238,8 +236,9 @@ function applyRow() {
       <button type="button" class={"bt tr" + (draft ? " zhu" : "")} id="upliftApply" style={{ flex: 1 }} disabled={!draft || busy}
         title={busy ? "侵蚀计算中…" : draft ? "按涂好的目标长出山、压出盆地，并接着侵蚀（可撤销）" : "没有待应用的目标：先在图上涂"}
         onClick={() => {
+          const idle = idleBasins(worldSig.peek()!, yearSig.peek(), landedRuleField());
           mutateWorld(w => { applyUplift(w); }, { grid: true });
-          showToast("已应用，正在解出地形并侵蚀（进度见顶栏）", { undo: true });
+          showToast(`已应用，正在算地形（进度见顶栏）${idle ? `　⚠ 有 ${idle} 片盆地的目标不低于现在的地面，那里不会变` : ""}`, { undo: true });
         }}>应用</button>
       <button type="button" class="bt ghost tr" id="upliftDiscard" disabled={!draft} title="丢掉没应用的目标，已应用的不动"
         onClick={() => { mutateWorld(w => { discardUplift(w); }); showToast("已放弃没应用的目标", { undo: true }); }}>放弃</button>
@@ -253,8 +252,8 @@ function ErodeCtx() {
   const world = worldSig.value!, mode = erodeMode(world.meta);
   if (mode !== "base") return (
     <div class="hint">{mode === "all"
-      ? <>侵蚀计算为<b>自动</b>：每次涂改后整图重算，松笔后地形还会再变一下。要笔落即最终，在设置里把「侵蚀计算」改成<b>手动</b>。</>
-      : <>侵蚀计算已<b>关闭</b>：地形不细分、不刻沟谷，笔落即最终。可在设置里改。</>}</div>
+      ? <>侵蚀计算为<b>自动</b>：松笔后整图重算，地形还会再变一下。要笔落即最终，在设置里改成<b>手动</b></>
+      : <>侵蚀计算已<b>关闭</b>：不刻沟谷，笔落即最终。可在设置里改</>}</div>
   );
   const pend = erodePending(world), busy = erodePhaseSig.value === "work";
   return (
@@ -266,7 +265,7 @@ function ErodeCtx() {
           mutateWorld(w => { foldIntoErosion(w); }, { grid: true });
           showToast("已把涂改收进底图，整图重算侵蚀（进度见顶栏）", { undo: true });
         }}>⛰ 侵蚀</button>
-      <div class="hint">涂改叠在侵蚀过的地形上，画成什么样就是什么样，不会自己再变；新画的山与洼地没有沟谷。点<b>侵蚀</b>把现在的涂改收进底图、整图重算一遍（进度见顶栏，一步可撤销）；{pend ? "有涂改还没收进底图。" : "眼下没有未收进底图的涂改。"}</div>
+      <div class="hint">{pend ? "有涂改还没收进底图：" : "没有未收进底图的涂改。"}{pend && <>点<b>侵蚀</b>给它们刻出沟谷，整图重算一遍</>}</div>
     </>
   );
 }
@@ -319,7 +318,7 @@ function DecorCtx() {
           }))}
         </div>
       </>}
-      <div class="hint">点<b>印章</b>放置、点<b>橡皮</b>通用擦除 · 点放或按住播撒成林/成岭 · <kbd>[ ]</kbd>调大小 · <kbd>Alt</kbd>+点取样 · 右键删单个 · 自定义印章存进本图、随导出/分享</div>
+      <div class="hint">点一下放一个，按住播撒，右键删单个</div>
     </>
   );
 }
@@ -346,7 +345,7 @@ function AddCtx() {
   );
 }
 
-const RAIL_NOTE = " · 轨道只是标注，不影响行军";
+const RAIL_NOTE = "。轨道只是标注，不影响行军";
 /** 连线（线）：类型选择 + 起点状态（对齐旧 link 面板）。战术图不供商路（战场图上是战略语汇噪音;
     残留选中态由 boot 的守卫 effect 回落 road,与军工具非战术回落同规） */
 function LinkCtx() {
@@ -368,14 +367,14 @@ function LinkCtx() {
         <button type="button" class={"tbtn" + (linkFreeSig.value ? " on" : "")} aria-pressed={linkFreeSig.value} onClick={() => setLinkFree(true)}>手画折线</button>
       </div>}
       <div class="hint">{linkTypeSig.value === "river"
-        ? <>河流＝<b>自由画河</b>：图上按住<b>拖动</b>画出河道（不必锚地点）· 右键/Esc 取消 · 画完在检查器改名/水面宽/时段 · 改道＝删了重画</>
+        ? <>按住拖一笔画出河道，名字与水面宽在检查器里改；改道＝删了重画</>
         : linkTypeSig.value === "wall"
-        ? <>工事＝<b>自由画线</b>：图上按住<b>拖动</b>画出壁垒/长城/堑壕/岸线（不必锚地点）· 右键/Esc 取消 · 检查器改名/时段/翻转齿面 · 改线＝删了重画</>
+        ? <>按住拖一笔画出壁垒、长城、堑壕或岸线，齿朝哪边在检查器里翻；改线＝删了重画</>
         : linkFreeSig.value
-        ? <>按住<b>拖动</b>画出线路，起讫笔落在地点上会接到它的位置（之后挪动地点，线不跟着走）· 右键/Esc 取消 · 改线＝删了重画{linkTypeSig.value === "rail" && RAIL_NOTE}</>
+        ? <>按住拖一笔，起讫落在地点上会接到它的位置（之后挪动地点，线不跟着走）；改线＝删了重画{linkTypeSig.value === "rail" && RAIL_NOTE}</>
         : fromNode
-        ? <>起点：<b>{fromNode.名称 || fromNode.id}</b>——拖到/点击另一地点成线（右键或点空白取消）</>
-        : <>按住一个地点<b>拖到</b>另一地点，或依次点击两地；已有连线直接点击可查看/编辑属性{linkTypeSig.value === "rail" && RAIL_NOTE}</>}</div>
+        ? <>起点：<b>{fromNode.名称 || fromNode.id}</b>。拖到或点击另一个地点成线，右键取消</>
+        : <>按住一个地点拖到另一个，或依次点两个{linkTypeSig.value === "rail" && RAIL_NOTE}</>}</div>
     </>
   );
 }
@@ -427,16 +426,10 @@ export function DrawPane() {
           </button>
         ))}
       </div>
-      <div class="hint" id="draw-tip">
-        {sub === "select" && <><b>默认＝选择</b>：点击选中 · 空白拖＝框选（Shift+拖＝强制框选）· 按住对象拖＝移动 · 方向键微调 · <kbd>Delete</kbd> 删除 · 点作战线＝选中开悬浮框（再点子工具可切换）</>}
-        {sub === "add" && <>先选类型、点空白落点（缺省城市）；改名/归属/沿革在检查器表单；事件点在同一排里选，标注走「注」子工具</>}
-        {sub === "label" && <>点空白＝落自由文本标注（钟点/风向/兵力/争议注记…），检查器改 多行文本/字号/派系色/屏幕角固定，可配 ⏳时段分相位显示{isTacSig.value && <>；也可落一个<b>战场记号</b>（起火 / 沉没 / 阵亡{isModern(worldSig.value?.meta) ? " / 轰炸" : ""}）</>}</>}
-        {sub === "unit" && <>兵棋部队：军面板<b>「＋ 新增部队」</b>先入列表（未入场），按住列表项<b>拖入地图放置</b>；按住图上部队<b>拖动＝记录当日位置</b>（先把时间轴拖到目标日）；同日重拖＝改写航点；<b>Shift+拖</b>＝框选；<kbd>Delete</kbd>＝删部队</>}
-        {sub === "terrain" && <>各页分开涂：🗺地貌／🌿生态（随笔落布景印章）／⛰高程＝抬升·下切（<kbd>E</kbd> 换向）{isTacSig.value ? null : <>／气候（只改配色、林线与雪线）</>}</>}
-        {sub === "link" && <>选类型：河流/工事＝自由画线（拖动，不必锚地点）· 道路/轨道/商路＝地点连地点，或手画折线</>}
-        {sub === "paint" && <>笔刷直涂派系疆域（优先于据点凸包）· 橡皮＝反涂 · 开涂自动建层</>}
-        {sub === "decor" && <>9 印章 · 点放或按住播撒 · 右键删单个 · <kbd>Alt</kbd>+点取样</>}
-      </div>
+      {(sub === "select" || sub === "label") && <div class="hint">{sub === "select"
+        ? "点选；拖着移动；空白处拖＝框选；方向键微调，Delete 删除"
+        : isTacSig.value ? "点空白处落一条文字，或选一种记号，记留在地上的事。两军之间的线在「军」里画，跟着部队走的状态在部队的「动向」里"
+        : "点空白处落一条文字，内容与字号在检查器里改"}</div>}
       {sub === "add" && <AddCtx />}
       {sub === "paint" && <PaintCtx />}
       {sub === "terrain" && <TerrainCtx />}
@@ -452,7 +445,7 @@ export function DrawPane() {
       {["add", "link", "terrain", "decor", "label"].includes(sub)
         && !(sub === "add" && addTypeSig.value === "event")   // 事件点按年份定位；气候分区不带时段
         && !(sub === "terrain" && terrainAxisOf(terrainAxisSig.value, isTacSig.value) === "clim") && <EraCtx />}
-      <div class="hint">改动<b>自动保存</b>到浏览器存档；「导出」才写回 JSON 文件</div>
+      <div class="hint">改动自动保存</div>
     </>
   );
 }

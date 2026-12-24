@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createHistory, terrKey, UNDO_MAX } from "../src/app/history.ts";
 import { createAutosave } from "../src/data/autosave.ts";
-import { applyEra, applyFactionForm, applyUplift, putSpan, discardUplift, foldIntoErosion, muteGenRiver, regenRivers, saveEdgeForm, setErodeMode, syncGenRivers, meanderLevelOf, setMeanderLevel } from "../src/app/editops.ts";
+import { applyEra, applyFactionForm, applyUplift, putSpan, discardUplift, foldIntoErosion, idleBasins, muteGenRiver, regenRivers, saveEdgeForm, setErodeMode, syncGenRivers, meanderLevelOf, setMeanderLevel } from "../src/app/editops.ts";
 import { erodeBasis, erodePending } from "../src/core/erode.ts";
 import { validateWorld } from "../src/core/validate.ts";
 import { addEdge, addFreeEdge, addRiver, addAsset, addDecor, removeAsset, addEventNear, addLabel, addNode, addOwner, addPhaseAt, applyEdgeForm, applyNodeForm, applyUnitForm, addUnit, addUnitUnplaced, changeNodeType, dataLon, deleteUnitWaypoint, draftOfRange, moveNode, paintHeightAt, paintHeightPath, paintTerrainPath, paintUpliftPath, removeEdgeAt, removeNode, removeOwner, removePhaseAt, removeUnit, renamePhase, outsideCount, pullIntoFrame, setNodeRangeKm, setNodeVision, setUnitFacing, setUnitRing, setUnitWaypoint, setUnitWaypointAt, setUnitWaypointFacing, setUnitWaypointNum, setUnitWaypointStatus, updateOwner } from "../src/app/editops.ts";
@@ -548,6 +548,21 @@ describe("编辑操作内核", () => {
     assert.deepStrictEqual(lab("floor"), [-300], "上下相连的两格盆地取最低的");
     assert.strictEqual(m.labels.filter(x => x.kind === "erase").length, 1);
     assert.strictEqual(upliftDraftMarks({ ...M, mapKind: "tactical" } as never, applied, draft, g, 0), null, "不生效的图不画");
+  });
+  it("待应用的盆地里，目标不低于现在地面的有几片（idleBasins）：按连着的一片算，海里的格与已应用过的不算", () => {
+    const M = { worldModel: "sphere", terrain: "auto", genVer: 2, genSeed: 1, genStyle: "mono", gridN: 8, elevUnitM: 1000, bbox: { lonMin: 100, lonMax: 108, latMin: 30, latMax: 38 } } as never as Meta;
+    const S = (c: number, r: number, floorM: number) => ({ lon: 100.5 + c, lat: 30.5 + r, step: 1, floorM });
+    /* 西半 200 m、东半 1000 m，最北一行是海 */
+    const data = Float32Array.from({ length: 64 }, (_, i) => i >= 56 ? -0.5 : i % 8 < 4 ? 0.2 : 1);
+    const f = { bb: M.bbox!, step: 1, cols: 8, rows: 8, data, eroded: false, src: "coarse" as const };
+    const n = (draft: object[] | undefined, applied?: object[]) => idleBasins({ ...mkWorld(), meta: M, upliftDraft: draft, upliftOverrides: applied } as never as World, 0, f);
+    assert.strictEqual(n([S(1, 1, 300), S(1, 2, 300)]), 1, "地面 200 m、目标 300 m：不会变，两格是一片");
+    assert.strictEqual(n([S(1, 1, 100), S(6, 1, 300)]), 0, "都在地面以下");
+    assert.strictEqual(n([S(1, 1, 300), S(6, 6, 2000), S(6, 1, 300)]), 2);
+    assert.strictEqual(n([S(1, 7, 300)]), 0, "海里本来就不沉");
+    assert.strictEqual(n([S(1, 1, 300), S(6, 1, 300)], [S(1, 1, 300)]), 0, "早就应用过的那片不再说");
+    assert.strictEqual(n(undefined), 0);
+    assert.strictEqual(idleBasins({ ...mkWorld(), meta: M, upliftDraft: [S(1, 1, 300)] } as never as World, 0, null), 0, "还没有高程可比");
   });
   it("paintHeightAt：同格图章加性合并、下切、累加≈0 自动清除", () => {
     const M = { worldModel: "sphere", terrain: "plain", gridN: 4, bbox: { lonMin: 100, lonMax: 104, latMin: 30, latMax: 34 } } as never as import("../src/core/types.ts").Meta;   // 4 列＝1°/格

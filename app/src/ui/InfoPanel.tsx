@@ -3,8 +3,8 @@
    「编辑」随时开表单（inspEditSig；编辑模式恒开＝旧语义保留），表单替换卡片视图；
    数据语义与 v0.14 卡一致（对齐旧 renderInfo 系列），航点动向沿旧行内编辑（战役复原工作流）。 */
 import { useRef, useState } from "preact/hooks";
-import { ARM_NAME, ARR_L, ARR_W, CERTAINTY, DECOR, EDGE_STYLE, EVENT_TYPES, NODE_STYLE, NOTE_MARKS, nodeTitle, UNIT_STATUS } from "../core/constants.ts";
-import { TAC_DIA_KM, TAC_DIA_TIP } from "../core/tactical.ts";
+import { ARM_NAME, ARR_L, ARR_W, CERTAINTY, DECOR, EDGE_STYLE, EVENT_TYPES, hasTacMap, NODE_STYLE, NOTE_MARKS, nodeTitle, UNIT_STATUS } from "../core/constants.ts";
+import { TAC_CARRY_TIP, TAC_DIA_KM, TAC_DIA_TIP } from "../core/tactical.ts";
 import { edgeLenKm, polylineKm } from "../core/geometry.ts";
 import { calOf, fmtT, fmtWhen, fmtWhenForm } from "../core/calendar.ts";
 import { arrowMul, fmtStrength, isModern, arcDegOf, nodeEyeM, nodeVisionKm, rangeDirect, unitAltAt, unitArm, unitEyeM, type TrackKey, unitFacingAt, unitFireDirect, unitFireKm, unitFootKm, unitInheritedAt, unitKind, unitMoraleAt, unitPos, radarKmOf, radarMOf, radarTgtMOf, unitSpeedAt, unitStateAt, unitStrengthAt, unitOrg, unitFactionAt, unitOrgAt, unitFireKmAt, unitVisionKmAt, unitRadarKmAt, unitFootKmAt, unitInheritedText, marchStamped } from "../core/units.ts";
@@ -12,6 +12,7 @@ import { activeAt, fmtPeriod, ownerAt, paintLayersAt } from "../core/time.ts";
 import { fmtKm, inkOn, tget } from "../core/util.ts";
 import type { Decor, Edge, Faction, TrackPt, Unit, World, WorldNode } from "../core/types.ts";
 import { detectedBy, type VisMask } from "../core/viewshed.ts";
+import { rangeNodes } from "../render/factions.ts";
 import type { SightRes } from "../worker/routeProto.ts";
 import { clearOpSel, commitEdit, parseWhenInput, pickFaction, readOnlySig, deleteDecorAt, deleteEdgeIdx, deleteFactionAt, deleteNodeAt, deleteUnitAt, inspEditSig, isTacSig, modeSig, mutateWorld, routePtsSig, routeResSig, selectOp, selDecor, selEdge, selFaction, selMulti, selMultiDecor, selNode, selSig, selTurnSig, selUnit, setMode, showToast, noteFormWarn, tacReqSig, unitLegsSig, visMaskSig, detectSig, visFailSig, worldSig, yearSig } from "../app/state.ts";
 import { inFrame, mapFrame } from "../core/frame.ts";
@@ -138,6 +139,7 @@ function NodeCard({ n, world }: { n: WorldNode; world: World }) {
           ? <span class="tg" style={chip(f.color)}>{f.名称 || f.id}</span>
           : <span class="tg" style={{ background: "var(--tg-neutral)" }}>中立</span>)}
         {certLabel(n.certainty) && <span class="tg" style={{ background: "var(--tg-neutral)" }}>{certLabel(n.certainty)}</span>}
+        {hasTacMap(n) && <span class="tg" style={{ background: "var(--tg-neutral)" }}>已有战术图</span>}
       </div>
       <div class="kv2">
         {isEv && n.year != null && <><b>发生</b><span class="num">{fmtWhen(cal, tac, n.year, true)}</span></>}
@@ -184,17 +186,18 @@ function NodeCard({ n, world }: { n: WorldNode; world: World }) {
         {isEv && n.year != null && y !== n.year && (
           <button class="bt gold tr" onClick={() => { yearSig.value = n.year as number; }}>⇢ 跳到{tac ? "当日" : "当年"} {fmtWhen(cal, tac, n.year)}</button>
         )}
-        {isEv && n.tacmap && canWrite() && (
-          <button class="bt tr" title="打开这场战役的战术图（当前图自动保存）" onClick={() => { tacReqSig.value = { type: "open", evId: n.id }; }}>⚔ 打开战术图 {n.tacmap.name ? `· ${n.tacmap.name}` : ""}</button>
+        {hasTacMap(n) && canWrite() && (
+          <button class="bt tr" title="打开这场战役的战术图（当前图自动保存）" onClick={() => { tacReqSig.value = { type: "open", evId: n.id }; }}>⚔ 打开战术图 {n.tacmap!.name ? `· ${n.tacmap!.name}` : ""}</button>
         )}
         {isBattle && !n.tacmap && !tac && canWrite() && (
           <span style={{ display: "inline-flex", flexWrap: "wrap", gap: "5px", alignItems: "center" }}>
-            <button class="bt tr" title="以此事件为中心生成小范围战场图（地形/地点/派系按当年快照继承）" onClick={() => {
+            <button class="bt tr" title="以此事件为中心，生成一张小范围的战场图" onClick={() => {
               tacReqSig.value = { type: "gen", evId: n.id, dia: Math.max(1, +(diaRef.current?.value ?? "") || 60), erode: readTacErode(erodeRef.current) };
             }}>⚔ 生成战术图</button>
             <input ref={diaRef} class="fld" type="number" min={TAC_DIA_KM[0]} max={TAC_DIA_KM[1]} step={10} defaultValue="60" style={{ width: "6em" }} title={TAC_DIA_TIP} aria-label="战场直径 km" />
             <span class="sub">km</span>
             <TacErodeSelect meta={world.meta} sref={erodeRef} />
+            <span class="sub" style={{ flexBasis: "100%" }}>{TAC_CARRY_TIP}</span>
           </span>
         )}
         {canWrite() && <button class="bt tr" onClick={() => { inspEditSig.value = true; }}>编辑{isEv ? "事件" : isLabel ? "标注" : "地点"}</button>}
@@ -213,11 +216,7 @@ function FactionCard({ f, world }: { f: Faction; world: World }) {
   if (editingNow()) {
     return <><CardHead title={`编辑 · ${f.名称 || f.id}`} /><FactionForm key={f.id} f={f} /></>;
   }
-  const byId = (id: string) => world.nodes.find(n => n.id === id);
-  const ns = (f.territory
-    ? f.territory.map(byId).filter((n): n is WorldNode => !!n)
-    : world.nodes.filter(n => n.type !== "event" && ownerAt(n, y) === f.id)
-  ).filter(n => activeAt(n, y));
+  const ns = rangeNodes(world, f, y);
   const nb = paintLayersAt(f, y).length;
   const del = () => deleteFactionAt(f.id);
   return (
@@ -231,10 +230,10 @@ function FactionCard({ f, world }: { f: Faction; world: World }) {
         <b>据点（{fmtWhen(cal, tac, y)}）</b><span>{ns.length ? ns.map(n => n.名称 || n.id).join("、") : "—"}</span>
       </div>
       {nb > 0
-        ? <div class="hint">涂绘疆域 {nb} 层生效（绘 → 域 可改）</div>
+        ? <div class="hint">疆域 {nb} 层生效{canWrite() ? "，在「绘 → 涂域」里改" : ""}</div>
         : (f.territory
-          ? <div class="hint">范围为显式指定（territory）——地下网络/影响范围（虚线），非领土</div>
-          : <div class="hint">范围为据点凸包近似；可在 绘 → 域 用笔刷涂出精确疆域</div>)}
+          ? <div class="hint">虚线框是影响范围，不是领土</div>
+          : <div class="hint">范围按它的地点围出来{canWrite() ? "，要精确的疆域到「绘 → 涂域」里涂" : ""}</div>)}
       {typeof f.note === "string" && f.note && <div class="sub" style={{ lineHeight: 1.7 }}>{f.note}</div>}
       <LinkRow target={f.link} />
       <div class="in-actions">
@@ -380,7 +379,7 @@ function TrackList({ u, editable }: { u: Unit; editable: boolean }) {
   const full = editable && tac;
   const body = (
     <div {...form} data-own="" style={{ display: "contents" }}>
-      {track.length === 0 && <div class="sub">（尚无航点——拖动部队即记录{tac ? "当日" : "当年"}位置）</div>}
+      {track.length === 0 && <div class="sub">{canWrite() ? "还没放到图上：在「军」面板里把它那一行拖到地图上" : "没有航点"}</div>}
       {track.map((q, i) => {
         const L = legs.find(g => g.i === i), nth = `航点 ${i + 1} · `;
         return (
@@ -446,7 +445,7 @@ function TrackList({ u, editable }: { u: Unit; editable: boolean }) {
       })}
     </div>
   );
-  return editable ? <Fold name="动向" cnt={`${track.length} 航点`}>{body}</Fold>
+  return editable ? <Fold name="动向" cnt={`${track.length} 航点`}>{tac && <div class="sub">状态跟着部队走。留在地上的事在「绘 → 标注」里标，两军之间的线在「军」里画</div>}{body}</Fold>
     : <><div class="sec" style={{ marginTop: "4px" }}>动向<span class="cnt">{track.length} 航点</span></div>{body}</>;
 }
 
@@ -501,11 +500,11 @@ function UnitCard({ u, world }: { u: Unit; world: World }) {
           ? <><b>{isModern(world.meta) ? "防区" : "阵形"}</b><span class="num">正面 {+ft.front.toFixed(2)} × 纵深 {+ft.depth.toFixed(2)} km{(() => { const f = unitFacingAt(world.meta, u, T); return f != null ? ` · 朝向 ${Math.round(f)}°` : ""; })()}</span></>
           : null; })()}
       </div>
-      {bad.length > 0 && <div class="err">⚠ {bad.length} 段行程超出速度上限——拉长间隔天数、绕开险地或调整速度（超速段在图上标红）</div>}
+      {bad.length > 0 && <div class="err">⚠ {bad.length} 段行程超出速度上限（图上标红）{canWrite() ? "：拉长间隔、绕开险地或调整速度" : ""}</div>}
       {forced > 0 && <div class="hint" style={FORCED_BAR}>{forced} 段行程要强行军才赶得到（图上标黄）</div>}
       <TrackList key={u.id} u={u} editable={false} />
       {typeof u.note === "string" && u.note && <div class="sub" style={{ lineHeight: 1.7 }}>{u.note}</div>}
-      {tac && <div class="hint">切到「军」工具（4）后，图上拖<b>右手柄</b>调火力圈、<b>左手柄</b>调视野圈（一次拖动＝一步撤销）。视野圈与雷达只填<b>视线可达</b>的格，火力圈直射按视线、曲射按<b>射角弹道</b>裁，圈线是名义半径；看得见不等于打得到，各圈按自己的半径判</div>}
+      {tac && canWrite() && <div class="hint">「军」工具下选中它：拖圈右边的方块改火力，左边的改视野，拖箭头尖改朝向</div>}
       <div class="in-actions">
         {canWrite() && <button class="bt tr" onClick={() => { inspEditSig.value = true; }}>编辑部队</button>}
         {canWrite() && <button class="bt danger-ghost tr" onClick={del}>删除部队</button>}
@@ -549,7 +548,6 @@ function DecorCard({ d, world }: { d: Decor; world: World }) {
                 onChange={e => patch({ size: +(e.currentTarget as HTMLInputElement).value })} />
               <span class="num">×{size.toFixed(1)}</span>
             </div>
-            <div class="hint">图上按住可拖移 · <kbd>Delete</kbd> 删除 · 与生态笔刷落下的印章完全一致</div>
           </>
         : <div class="kv2"><b>大小</b><span class="num">×{size.toFixed(1)}</span></div>}
       <div class="in-actions">
@@ -609,7 +607,7 @@ function MultiCard({ nodes, units, decors, world }: { nodes: WorldNode[]; units:
           );
         })}
       </div>
-      <div class="hint">点名称查看单个对象 · <kbd>Delete</kbd> 批量删除 · 按住框选成员可整体拖移（部队＝改写当前时刻航点）</div>
+      {canWrite() && <div class="hint">绘制时拖其中一个，整组一起挪；部队记成当前时刻的位置</div>}
       <div class="in-actions">
         <button class="bt ghost tr" onClick={() => { selSig.value = null; }}>清除选择</button>
         {canWrite() && <button class="bt danger-ghost tr" onClick={del}>删除全部 (Del)</button>}

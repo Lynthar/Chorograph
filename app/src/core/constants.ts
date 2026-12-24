@@ -256,6 +256,8 @@ export const noteMarkChoices = (modern: boolean, cur?: string | null): [NoteMark
   (Object.keys(NOTE_MARKS) as NoteMark[]).filter(k => !NOTE_MARKS[k].modern || modern || k === cur).map(k => [k, NOTE_MARKS[k].名]);
 /** 地点在卡片、搜索与提示里的称呼：没写字的战场记号报记号名 */
 export const nodeTitle = (n: WorldNode): string => n.名称 || tget(NOTE_MARKS, n.mark)?.名 || n.id;
+/** 事件点已经有自己的战术图：记号上的角标、卡片与表单同读 */
+export const hasTacMap = (n: WorldNode): boolean => n.type === "event" && !!n.tacmap;
 /** 部队记号的形状名（含义由用户在设置里约定，存 meta.markNames） */
 export const MARK_SHAPES: Record<MarkShape, string> = { sq: "方块", ci: "圆", tri: "三角" };
 /** 手动的记号大小（直径 px）可取的范围 */

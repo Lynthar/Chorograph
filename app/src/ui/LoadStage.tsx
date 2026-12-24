@@ -1,7 +1,7 @@
 /* 图库开图 · 整屏加载舞台：山河印 + 图名 + 金细进度 + 步骤行。
    语法：进行中一律金、印章朱（品牌位；印分白文/朱文两态随主题，symbol 在 index.html）。
    library.ts 开图流程置 loadStageSig 步进
-   0 读取存档 → 1 侵蚀计算(·渲染器) → 2 时段过滤 → 3 泥金落款；置 null 后本组件淡出再卸载。
+   0 读取存档 → 1 侵蚀计算 → 2 显示；置 null 后本组件淡出再卸载。
    第 1 步停到地形全部算完、渲染器也到手（host.settled）：下面一行报走到哪（erodeProgSig），进度条按它走；
    只剩渲染器没好（冷缓存首开在后台编着色器）报「正在准备地形渲染…」。
    ⚠「侵蚀计算」是这一过程的**唯一用户面词**（顶栏胶囊/设置项/帮助条目同词；2026-09-22 自「地势定形」改，原「地形烘焙」
@@ -10,7 +10,7 @@ import { Fragment } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { erodeProgSig, loadStageSig, rendererSig, type LoadStageState } from "../app/state.ts";
 
-const STEP_W = [10, 20, 82, 94];   // 各步骤进度条宽 %；第 1 步内按侵蚀计算的进度从 20 走到 78
+const STEP_W = [10, 20, 94];   // 各步骤进度条宽 %；第 1 步内按侵蚀计算的进度从 20 走到 78
 const SUB = { meso: "正在算地势…", work: "正在刻沟谷…", detail: "正在补细节" } as const;
 
 export function LoadStage() {
@@ -25,7 +25,7 @@ export function LoadStage() {
     return () => clearTimeout(t);
   }, [st]);
   if (!shown) return null;
-  const steps = [shown.first || "读取存档", "侵蚀计算" + (rk ? " · " + rk : ""), "时段过滤", "泥金落款"];
+  const steps = [shown.first || "读取存档", "侵蚀计算", "显示"];
   const step = Math.min(steps.length - 1, shown.step);
   const sub = step !== 1 ? "" : pg ? SUB[pg.step] + (pg.step === "detail" ? (pg.total ? " " + pg.done + " / " + pg.total : "…") : "") : rk ? "" : "正在准备地形渲染…";
   const w = step === 1 && pg ? (pg.step === "meso" ? 26 : pg.step === "work" ? 36 : 42 + 36 * (pg.total ? pg.done / pg.total : 0.5)) : STEP_W[step];

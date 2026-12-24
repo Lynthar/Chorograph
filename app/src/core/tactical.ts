@@ -37,6 +37,9 @@ export const TAC_DIA_KM: readonly [number, number] = [20, 1000];
 export const tacDiaClamp = (d: number): number => Math.max(TAC_DIA_KM[0], Math.min(TAC_DIA_KM[1], d || 60));
 /** 生成战术图的直径框上的说明（检查器与事件表单两处同文） */
 export const TAC_DIA_TIP = `战场直径 km——生成范围（默认 60，${TAC_DIA_KM[0]}~${TAC_DIA_KM[1]}）。约 160 km 以内格边 100 m，再大格边随边长放粗`;
+/** 生成战术图带什么、不带什么（入口两处与生成后的回执同文；与 createTacticalWorld 的取舍一致） */
+export const TAC_CARRY = "当年的地形、地点、连线、派系与布景";
+export const TAC_CARRY_TIP = `带过去：${TAC_CARRY}。不带：部队、事件点、作战线与显示设置`;
 /** 战场模板只给到这个边长（km）：模板按会战尺度定形，生成耗时与河的条数随边长涨得快（140 km 十秒上下、300 km 二十多秒七百条河） */
 export const TPL_DIA_MAX_KM = 140;
 /** 战术平面世界的缺省每度里程（地球级密度＝真史战役坐标读感与文档一致） */

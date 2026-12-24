@@ -31,7 +31,7 @@ import type { Meta, Op, World, WorldNode } from "../core/types.ts";
 /* 门面再导出（拆层不改调用点）：绘制单线 drawOp 供画线预览（frame），拾取全家（pointer） */
 export { drawOp } from "./edges.ts";
 export { pickEdge, pickOp, pickNode, nodesInBox } from "./pick.ts";
-export { pinnedStackH } from "./nodes.ts";   // 出图图例让开 se 屏幕角标注（library.composeFrame）
+export { noteMeasure, pinnedStackH } from "./nodes.ts";   // 出图图例让开 se 屏幕角标注（library.composeFrame）
 export type { NodeGateOpts } from "./nodes.ts";
 export type { LoopBudget } from "./factions.ts";
 
@@ -136,9 +136,10 @@ export function drawOverlay(
     drawNeatline(ctx, cam, rects);
     if (ticks) labelTicks(ctx, cam, ticks, rects);
     const box = opts.chrome || { x0: 0, y0: 0, x1: cam.w, y1: cam.h };
-    if (on("notes")) drawPinnedNotes(ctx, cam, world, yearNow, opts, fcolor, box);   // 屏幕角标注（帧标题/图注块）
+    const title = titleOf(meta, yearNow);
+    if (on("notes")) { ctx.font = TITLE_FONT; drawPinnedNotes(ctx, world, yearNow, opts, fcolor, box, ctx.measureText(title).width); }   // 屏幕角标注（帧标题/图注块）
     drawScaleBar(ctx, cam, meta, box);                     // 图形比例尺（左下，随 PNG 导出）
-    drawTitle(ctx, meta, yearNow, box);                    // 图名 + 纪年（左上，随 PNG 导出）
+    drawTitle(ctx, title, box);                    // 图名 + 纪年（左上，随 PNG 导出）
   } finally {
     ctx.restore();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -282,13 +283,15 @@ function drawScaleBar(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta | u
   ctx.restore();
 }
 
-/* 图名 + 纪年（对齐旧 drawTitle：左上角楷体描白，随 PNG 导出，方便贴进笔记） */
-function drawTitle(ctx: CanvasRenderingContext2D, meta: Meta | undefined, yearNow: number, box: FrameRect) {
+/* 图名 + 纪年（左上角楷体描白，随 PNG 导出，方便贴进笔记） */
+const TITLE_FONT = "bold 17px KaiTi,楷体,serif";
+function titleOf(meta: Meta | undefined, yearNow: number): string {
   const m = meta || {};
-  const cursor = m.mapKind === "tactical" ? fmtT(calOf(m.calendar), yearNow) : fmtYear(calOf(m.calendar), yearNow, true);
-  const t = `${m.名称 || "舆图"} · ${cursor}`;
+  return `${m.名称 || "舆图"} · ${m.mapKind === "tactical" ? fmtT(calOf(m.calendar), yearNow) : fmtYear(calOf(m.calendar), yearNow, true)}`;
+}
+function drawTitle(ctx: CanvasRenderingContext2D, t: string, box: FrameRect) {
   ctx.save();
-  ctx.font = "bold 17px KaiTi,楷体,serif";
+  ctx.font = TITLE_FONT;
   ctx.lineWidth = 4; ctx.strokeStyle = "rgba(255,255,255,.82)"; ctx.strokeText(t, box.x0 + 14, box.y0 + 28);
   ctx.fillStyle = "#3a2f1d"; ctx.fillText(t, box.x0 + 14, box.y0 + 28);
   ctx.restore();
