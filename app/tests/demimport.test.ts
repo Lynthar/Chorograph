@@ -86,10 +86,10 @@ describe("core/demimport：导入高程栅格", () => {
     assert.ok(terrainProps(lk.t).lf === "water" && Math.abs(lk.ws - 380) < 0.5 && lk.e < lk.ws, JSON.stringify(lk));
     assert.ok(s.at(11.5, 41.65).e >= 380 - 0.5, "湖岸低过了湖面");
   });
-  it("湖上样点有深浅（栅格带湖底）：床面照存（屏上不浅于类型深度），湖面由岸定", () => {
+  it("湖上样点有深浅（栅格带湖底）：床面照存、屏上就是它，湖面由岸定", () => {
     const { st, w } = build((lon, lat) => 200 + 900 * Math.hypot(lon - 11.5, lat - 41.5)), s = screen(w), lk = s.at(11.5, 41.5);
     assert.ok(st.lakesBed === 1 && st.lakesSurface === 0, JSON.stringify(st));
-    assert.ok(lk.e <= 200 + 1 && lk.ws > 300, JSON.stringify(lk));
+    assert.ok(Math.abs(lk.e - 200) < 40 && lk.ws > 300, JSON.stringify(lk));
   });
   it("不给水体：没有湖，平的那片是陆地", () => {
     const { w, st } = build(() => 380, false), lk = screen(w).at(11.5, 41.5);

@@ -123,6 +123,8 @@ export interface ErodeInput {
   /** 快照里河道的谷底格（粗格，抽象单位；Infinity＝不是谷底；core/elev.snapChan）：这些格是侵蚀的基准面、钉在谷底高程上——不钉，
       粗级与细级把谷底重新刻乱，河又不在谷底、河面在宽度上也不平。只在有它时进 erodeKey */
   chan?: Float32Array;
+  /** 水格的基底是导入的真床面（第四版快照）：岸上那层快照增量不许往水里插——插进来，岸边半格宽的水会比床面深出上百米。只在有它时进 erodeKey */
+  bedded?: true;
 }
 /** 粗级切割量（侵蚀后 − 侵蚀前，水域 0）与它的网格几何：只由参照细格定，同一份图的各档、各窗口共用 */
 export interface CoarseCarve { data: Float32Array; geo: FieldGeom }
@@ -275,6 +277,7 @@ export function erodeKey(inp: ErodeInput): string {
   if (inp.lfRel) mixA(new Uint32Array(inp.lfRel.buffer, inp.lfRel.byteOffset, inp.lfRel.length));   // 同理只在涂改换了地貌的中尺度单上追加
   if (!inp.nest && inp.hovGrid.some(v => v < -DH_EPS)) mixA(new Uint32Array([HOV_EALGO]));   // 同理只在带负高程涂改的细级侵蚀单上追加
   for (const a of [inp.snapEnv, inp.hovUser, inp.chan]) if (a) mixA(new Uint32Array(a.buffer, a.byteOffset, a.length));   // 同理只在母图快照的单上追加
+  if (inp.bedded) mixA(new Uint32Array([1]));   // 同理只在第四版快照的单上追加
   return ERODE_VER + "-" + (a >>> 0).toString(36) + "-" + (b >>> 0).toString(36);
 }
 
@@ -340,7 +343,7 @@ export function erodeInput(meta: Meta | undefined, hov: HeightOverride[] | undef
   if (sc && hovU) { chan = new Float32Array(sc.length); for (let i = 0; i < sc.length; i++) chan[i] = sc[i] + hovU[i]; }
   return { bb, step, cols, rows, elev0, water, wsurf, amp, seed: reliefSeedOf(m), sphere: m.worldModel !== "flat", kmx, kmy, hovGrid,
     cap, axisMax: 8, acrit: ACRIT_CELLS, bandS: 1, unitM: elevUnitM(m), ...(menv ? { mesoEnv: menv } : {}), ...(bas ? { basin: bas } : {}), ...(lfd ? { lfDelta: lfd } : {}), ...(rel ? { lfRel: rel } : {}),
-    ...(sd ? { snapEnv: baseMountainness(m, grid) } : {}), ...(hovU ? { hovUser: hovU } : {}), ...(chan ? { chan } : {}) };
+    ...(sd ? { snapEnv: baseMountainness(m, grid) } : {}), ...(hovU ? { hovUser: hovU } : {}), ...(chan ? { chan } : {}), ...(sd && grid.snap!.bed ? { bedded: true } : {}) };
 }
 
 /* 按 Grid 实例记忆（同一 Grid 只配一份 meta，同 core/elev 的派生场）：高程笔每笔复用 Grid＝不重算 */
@@ -691,7 +694,7 @@ function erodeSetup(inp: ErodeInput) {
   const initInto = (dstB: Float32Array, dstH: Float32Array, i: number, lon: number, lat: number, isWater: boolean, ws: number, relief: ReliefSampler,
     dstT: Uint8Array | null, dstHb: Float32Array | null, dstLf: Float32Array | null): void => {
     const b = !isWater ? landBase(lon, lat, dstLf, i) : Math.min(elevBilinear(elev0, geo, lon, lat), ws + SHORE_E);   // 水格：双线性会把岸上的陆地值插进来
-    const hb = noHov ? 0 : elevBilinear(inp.hovGrid, geo, lon, lat);
+    const hv = isWater && inp.bedded ? hovU : inp.hovGrid, hb = noHov || !hv ? 0 : elevBilinear(hv, geo, lon, lat);
     if (dstHb) dstHb[i] = isWater ? 0 : hb;   // 水格侵蚀时站在判据线上，不带涂改
     let e = b + hb;
     if (!isWater) {

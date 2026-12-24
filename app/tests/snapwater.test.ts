@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { buildGridCells, gridGeom, type Grid } from "../src/core/grid.ts";
 import { baseElev, buildSurface, elevUnitM } from "../src/core/elev.ts";
+import { erodeField, erodeInput } from "../src/core/erode.ts";
 import { packSnap, snapField, snapFillBase, snapOk } from "../src/core/snap.ts";
 import type { Meta, TerrainOverride, TerrainSnap } from "../src/core/types.ts";
 
@@ -120,7 +121,7 @@ describe("母图快照第四版：水样点存床面", () => {
     for (let i = 0; i < N * N; i++) if (!cls[i]) assert.ok(Math.abs(f.m[i] - hm[i]) < 1e-3, `陆格 ${i}：${f.m[i]} 对样点 ${hm[i]}`);
     assert.ok(f3.m[at(9, 4)] > hm[at(9, 4)] + 20, "第三版的读法变了");
   });
-  it("屏上：陆地落在样点上、湖面是岸上最低的 90 m；海底落在床面上，湖底不浅于快照里离湖面的 30 m", () => {
+  it("屏上：陆地落在样点上、湖面是岸上最低的 90 m；海底落在床面上；湖只有 30 m 深，按水陆判据要的 60 m 给", () => {
     const a = buildSurface(M, [], gridOf(s4), 0);
     for (let i = 0; i < N * N; i++) if (!cls[i]) assert.ok(Math.abs(a.field[i] * U - hm[i]) < 0.05, `陆格 ${i}：${(a.field[i] * U).toFixed(2)} 对 ${hm[i]} m`);
     for (let r = 3; r <= 6; r++) for (let c = 3; c <= 6; c++) assert.ok(Math.abs(a.wsurf[at(c, r)] * U - 90) < 0.05, `湖面 (${c},${r}) ${(a.wsurf[at(c, r)] * U).toFixed(2)} m`);
@@ -130,7 +131,23 @@ describe("母图快照第四版：水样点存床面", () => {
     }
     for (let r = 3; r <= 6; r++) for (let c = 3; c <= 6; c++) {
       const d = (a.wsurf[at(c, r)] - a.field[at(c, r)]) * U;
-      assert.ok(d >= 30 - 1e-3, `湖 (${c},${r}) 只深 ${d.toFixed(1)} m`);
+      assert.ok(Math.abs(d - 60) < 0.05, `湖 (${c},${r}) 深 ${d.toFixed(1)} m`);
     }
+  });
+  it("浅海与浅湖不再被类型床面盖掉（粗格场与侵蚀落地都是），陆地一格不动", () => {
+    const deepen = (d: number): TerrainSnap => ({ ...packSnap(BB, G.step, N, N, ["plain", "water", "water"], 1, cls, G.step, N, N, bedHm.map((v, i) => cls[i] === 1 ? -d : cls[i] === 2 ? 90 - d : v)), v: 4, src: "import" });
+    const land: Float32Array[] = [];
+    for (const [d, want] of [[5, 60], [60, 60], [200, 200], [900, 900]]) {
+      const g = gridOf(deepen(d)), a = buildSurface(M, [], g, 0), f = erodeField(erodeInput(M, [], g, 0)!), k = f.cols / N;
+      for (let i = 0; i < N * N; i++) if (cls[i]) assert.ok(Math.abs((a.wsurf[i] - a.field[i]) * U - want) < 0.1, `床面 ${d} m：第 ${i} 格深 ${((a.wsurf[i] - a.field[i]) * U).toFixed(1)}`);
+      for (let j = 0; j < f.data.length; j++) {
+        const i = Math.floor(Math.floor(j / f.cols) / k) * N + Math.floor((j % f.cols) / k);
+        if (!cls[i]) continue;
+        const z = (a.wsurf[i] - f.data[j]) * U;
+        assert.ok(z >= 59.9 && z <= want + 0.1, `床面 ${d} m：侵蚀后细格 ${j} 深 ${z.toFixed(1)}`);
+      }
+      land.push(a.field.filter((_, i) => !cls[i]));
+    }
+    for (const l of land) assert.deepStrictEqual(l, land[0]);
   });
 });

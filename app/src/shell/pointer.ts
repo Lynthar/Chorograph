@@ -701,9 +701,10 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
             const ws = ctx.wsurf && cell && terrainProps(cell).lf === "water" && k < 0 ? ctx.wsurf[gi] : null;
             if (ws == null) hTxt = ` ｜ 高程≈${Math.round(e * U)}m`;
             else {   // 水上报水面；湖底与海底是数据给的（v2 生成、第四版快照存了床面、高程涂改）才报水深，类型表推出来的不报
-              const w = worldSig.peek(), bed = g.snap && g.snap.bed;
-              const data = isGen2(ctx.meta) || !!(bed && bed[gi] === bed[gi]) || !!(w && hovCover(ctx.meta, w.heightOverrides, g, yearSig.peek())?.[gi]);
-              hTxt = ` ｜ 水面 ${Math.round(ws * U)}m${data && e < ws ? ` ｜ 水深≈${Math.round((ws - e) * U)}m` : ""}`;
+              const w = worldSig.peek(), sn = g.snap, dug = !!(w && hovCover(ctx.meta, w.heightOverrides, g, yearSig.peek())?.[gi]);
+              const real = sn && sn.bed && sn.wl && !dug ? sn.wl[gi] - sn.bed[gi] : NaN;   // 场里的水不浅于 60 m（渲染端判水要这么深），浅水的真数只在快照里
+              const d = real === real ? real : isGen2(ctx.meta) || dug ? (ws - e) * U : 0;
+              hTxt = ` ｜ 水面 ${Math.round(ws * U)}m${d > 0 ? ` ｜ 水深≈${d < 10 ? +d.toFixed(1) : Math.round(d)}m` : ""}`;
             }
           }
           /* 光标处的地貌·生态（2026-08-19 用户点单，接在高程之后）：读**网格现值**＝初稿叠涂改，与画布
