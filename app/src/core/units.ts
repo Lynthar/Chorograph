@@ -4,7 +4,7 @@
 import { ALL_KINDS, ARC_DEG, ARR_L, ARR_W, EYE_M, EYE_M_KIND, EYE_M_NODE, FIRE_DIRECT_KIND, RADAR_M, RADAR_TGT_M, VANTAGE_M } from "./constants.ts";
 import { tget } from "./util.ts";
 import { distKm, kmPerDeg, lonCos, toRad } from "./geo.ts";
-import { astar, endToEnd } from "./route.ts";
+import { astar, effortRoute, endToEnd, type RouteVia } from "./route.ts";
 import type { Grid } from "./grid.ts";
 import type { Arm, MarkShape, Meta, NodeRange, TrackPt, Unit, WorldNode } from "./types.ts";
 
@@ -355,4 +355,53 @@ export function unitLegs(meta: Meta | undefined, grid: Grid, roads: Set<string> 
     legs.push({ i, a, b, km, days, need, ok: days > 0 && need <= days + 1e-9, route });
   }
   return legs;
+}
+
+/* ── 新口径的行程账：耗时按折合里程（core/route.effortRoute），陆行多一档强行军 ── */
+
+/** 行程账的版本章（meta.marchVer）：新图出生时盖，读端只认这个值；缺键与别的值＝没盖章的旧图，照旧口径（unitLegs）算。
+    盖了章的图按 marchLegs 算；它的算法再改要换新的值，否则已有的图标红跟着变 */
+export const MARCH_STAMP = 2;
+/** 这张图的行程账按不按新口径，判据只此一处 */
+export function marchStamped(meta: Meta | undefined): boolean { return (meta || {}).marchVer === MARCH_STAMP; }
+
+/** 一天行军多久，按本历法的时计（可以是小数）：恒是三分之一日，与一日分成几时无关。日行程 ÷ 它＝行军时速 */
+export function marchDayH(hpd: number): number { return hpd * MARCH_H / 24; }
+
+/** 折合 eff km 要多久（日），v＝日行程（km/日）。陆行每天从动身起走满三分之一日就歇；
+    水行与飞行的判法同 unitLegs：满一个日行程按日配额，不足按行军时速 */
+export function marchNeed(eff: number, v: number, arm: Arm): number {
+  if (arm !== "land") return eff > v ? eff / v : eff / (v * 24 / MARCH_H);
+  const days = eff / v, full = Math.max(0, Math.ceil(days - 1e-9) - 1);   // 走满又歇过的整天；到的那天走完就到，不算歇
+  return full + (days - full) * MARCH_H / 24;
+}
+
+/** 新口径的一段行程。km＝取中的那条路线的里程；ok＝没超速（强行军也算），route＝走得通 */
+export interface MarchLeg extends Leg {
+  via: RouteVia;
+  /** 折合里程 km */
+  eff: number;
+  /** 不歇要多久（日）；水行与飞行没有强行军一档，同 need */
+  rush: number;
+  /** ok 照平日的走法赶得到 · forced 强行军，当天得多走几小时 · over 超速，不歇也到不了 */
+  pace: "ok" | "forced" | "over";
+}
+
+/** 逐段行程账（新口径，只在战术图上成立：航点时刻是日戳）。速度取出发航点当时生效的值，同 unitLegs */
+export function marchLegs(meta: Meta | undefined, grid: Grid, roads: Set<string> | undefined, u: Unit): MarchLeg[] {
+  const tr = u.track || [], arm = unitArm(u), base = unitSpeed(u);
+  return tr.slice(1).map((b, j) => {
+    const a = tr[j], days = b.t - a.t, v = trackNum(u, j, "speed") ?? base;
+    const { via, dist: km, eff } = effortRoute(meta, grid, roads, [a.lon, a.lat], [b.lon, b.lat], arm);
+    const need = marchNeed(eff, v, arm), rush = arm === "land" ? eff / v * MARCH_H / 24 : need;
+    const fits = (d: number): boolean => days > 0 && d <= days + 1e-9;
+    const pace = fits(need) ? "ok" : fits(rush) ? "forced" : "over";
+    return { i: j + 1, a, b, km, days, need, ok: pace !== "over", route: via !== "none", via, eff, rush, pace };
+  });
+}
+
+/** 强行军的一段一天得走几小时：每天从动身起先走这么多再歇，最后不满一天的零头里能走多少算多少 */
+export function forcedDayH(L: Pick<MarchLeg, "rush" | "days">, hpd: number): number {
+  const h = L.rush * hpd, n = Math.floor(L.days), rest = (L.days - n) * hpd;
+  return Math.min(hpd, h <= rest * (n + 1) ? h / (n + 1) : (h - rest) / n);
 }

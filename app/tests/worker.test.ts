@@ -4,8 +4,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { buildGridCells, gridGeom, overrideDiff, roadCellSet, type Grid } from "../src/core/grid.ts";
-import { astar, cellCenter, cellCost, computeRoute, lonlatToCell, measureLegs, routeReport } from "../src/core/route.ts";
-import { DEPTH_RATIO, bearingDeg, footCornersLL, setUnitPoint, unitFacingAt, unitFootKm, unitLegs, unitPos } from "../src/core/units.ts";
+import { astar, cellCenter, cellCost, computeMarch, computeRoute, lonlatToCell, measureLegs, routeReport } from "../src/core/route.ts";
+import { DEPTH_RATIO, bearingDeg, footCornersLL, marchLegs, setUnitPoint, unitFacingAt, unitFootKm, unitLegs, unitPos } from "../src/core/units.ts";
 import { pickUnit, unitSpots } from "../src/render/unitlayout.ts";
 import { project, type Camera } from "../src/core/projection.ts";
 import { yearRangeOf } from "../src/core/time.ts";
@@ -392,6 +392,10 @@ describe("寻路 Worker 协议", () => {
       { t: "route", id: 1, res: null });
     assert.deepStrictEqual(handleRouteMsg(st, { t: "legs", id: 2, unit: { id: "u", kind: "inf", track: [] } }),
       { t: "legs", id: 2, legs: null });
+    assert.deepStrictEqual(handleRouteMsg(st, { t: "marchRoute", id: 3, A: { lon: 100.5, lat: 30.5 }, B: { lon: 104.5, lat: 30.5 }, arm: "land" }),
+      { t: "marchRoute", id: 3, res: null });
+    assert.deepStrictEqual(handleRouteMsg(st, { t: "march", id: 4, unit: { id: "u", kind: "inf", track: [] } }),
+      { t: "march", id: 4, legs: null });
   });
   it("ctx 后 route/legs 与直调 core 一致；roads 数组形式自动还原 Set", () => {
     const st: RouteCtx = {};
@@ -403,6 +407,11 @@ describe("寻路 Worker 协议", () => {
     const u: Unit = { id: "u", kind: "cav", track: [{ t: 0, lon: 100.5, lat: 30.5 }, { t: 3, lon: 104.5, lat: 30.5 }] };
     assert.deepStrictEqual(handleRouteMsg(st, { t: "legs", id: 8, unit: u }),
       { t: "legs", id: 8, legs: unitLegs(META, grid, roads, u) });
+    assert.deepStrictEqual(handleRouteMsg(st, { t: "marchRoute", id: 9, A, B, arm: "land" }),
+      { t: "marchRoute", id: 9, res: computeMarch(META, grid, roads, world, 3100, A, B, "land") });
+    const march = handleRouteMsg(st, { t: "march", id: 10, unit: u });
+    assert.deepStrictEqual(march, { t: "march", id: 10, legs: marchLegs(META, grid, roads, u) });
+    assert.deepStrictEqual(structuredClone(march), march, "回执过得了 postMessage 的克隆");
   });
   it("不带 grid 的 ctx 沿用上一份网格，官道格与世界按本条换新", () => {
     const st: RouteCtx = {};

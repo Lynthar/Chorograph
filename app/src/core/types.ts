@@ -73,6 +73,7 @@ export interface Meta {
   climate?: Climate;          // 气候档：陆地配色、林线与雪线，球面图再随纬度在图幅内变化（缺键=出厂配色、2050 m 雪线、无林线，旧图观感不变）
   erode?: "base" | "none";    // 侵蚀计算档（core/erode.erodeMode）：缺键＝自动（涂改后自动重算，旧图逐位不变）；base＝手动（只侵蚀 world.baseOverrides 记的那份，之后的涂改叠在其上）；none＝不侵蚀
   erodeVer?: number;          // 侵蚀的版本章（core/constants.ERODE_STAMP，建图时盖）：缺键＝没盖章的旧图，侵蚀逐位照旧
+  marchVer?: number;          // 行程账的版本章（core/units.MARCH_STAMP，建图时盖）：缺键＝没盖章的旧图，行程照旧口径算
   calendar?: CalendarCfg;     // 战术图历法（默认 12 月 × 30 日）
   parent?: TacParent;
   lonRef?: LonRef;            // 战术图的经度压过（导入高程、从球面母图生成）：读数与键入的经度按它换回真实经度；缺键＝没压过

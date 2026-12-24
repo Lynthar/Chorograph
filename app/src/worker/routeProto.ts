@@ -1,11 +1,11 @@
 /* 寻路 Worker 协议（纯函数）：ctx=一次性上下文（网格重建与每次编辑后重发；grid 缺席＝沿用上一份），
-   route/legs=按 id 应答；erode=侵蚀重铸（自带全部输入、不依赖 ctx——纯函数直测；带 nest 的单（块单、v2 图的工作档单）走 core/nested 的嵌套解，
+   route/legs=按 id 应答，marchRoute/march 是它们按折合里程算的那份（口径由发单的一方按 meta.marchVer 挑，这里不看）；erode=侵蚀重铸（自带全部输入、不依赖 ctx——纯函数直测；带 nest 的单（块单、v2 图的工作档单）走 core/nested 的嵌套解，
    且程序化预览无 world 时照样可算）；carve=只算粗级切割量（分块精修各块共用）；vfield=视线判定用的规则场（规则场落定时推送一次，
    viewshed 单只带观察者，sight 单带观察者 × 飞行目标，peaks 单算这份场的标高点峰表）；meso＝v2 图的中尺度稳态（带缓存的解就只派生），uplift＝在它上面解画抬升；
    tpl＝按战场模板生成一张战术图的地形底稿与河（建图时一次，自带输入）。
    协议层不碰 Worker API——node:test 直接测；入口(routeWorker.ts)与客户端(routeClient.ts)只做消息搬运。 */
-import { computeRoute, type ComputedRoute, type RoutePoint } from "../core/route.ts";
-import { unitLegs, type Leg } from "../core/units.ts";
+import { computeMarch, computeRoute, type ComputedRoute, type MarchRoute, type RoutePoint } from "../core/route.ts";
+import { marchLegs, unitLegs, type Leg, type MarchLeg } from "../core/units.ts";
 import { erodeCarve, erodeField, type CoarseCarve, type ErodeInput } from "../core/erode.ts";
 import { sightTo, viewshed, type Observer, type SightHit, type ViewField, type VisMask } from "../core/viewshed.ts";
 import { peakTable, type PeakTable } from "../core/spots.ts";
@@ -34,6 +34,8 @@ export type RouteRequest =
   | { t: "ctx"; meta: Meta | undefined; grid?: Grid; roads: Set<string> | string[]; world: Pick<World, "nodes">; yearNow: number }
   | { t: "route"; id: number; A: RoutePoint; B: RoutePoint; arm: Arm }
   | { t: "legs"; id: number; unit: Unit }
+  | { t: "marchRoute"; id: number; A: RoutePoint; B: RoutePoint; arm: Arm }
+  | { t: "march"; id: number; unit: Unit }
   | ({ t: "erode"; id: number } & ErodeInput)
   | ({ t: "carve"; id: number } & ErodeInput)
   | { t: "vfield"; field: ViewField }
@@ -53,6 +55,8 @@ export interface UpliftReply { base: Float32Array; env: Float32Array; cls: Uint8
 export type RouteReply =
   | { t: "route"; id: number; res: ComputedRoute | null }
   | { t: "legs"; id: number; legs: Leg[] | null }
+  | { t: "marchRoute"; id: number; res: MarchRoute | null }
+  | { t: "march"; id: number; legs: MarchLeg[] | null }
   | { t: "erode"; id: number; f: ElevField }
   | { t: "carve"; id: number; carve: CoarseCarve | null }
   | { t: "viewshed"; id: number; res: VisRes[] | null }
@@ -98,10 +102,14 @@ export function handleRouteMsg(st: RouteCtx, msg: RouteRequest): RouteReply | nu
   }
   if (msg.t === "tpl") { const r = templateTerrain(msg.meta, msg.geom); return { t: "tpl", id: msg.id, snap: r ? r.snap : null, edges: r ? r.edges : [] }; }
   if (!st.grid || !st.world) {
-    return msg.t === "route" ? { t: "route", id: msg.id, res: null } : { t: "legs", id: msg.id, legs: null };
+    return msg.t === "route" || msg.t === "marchRoute" ? { t: msg.t, id: msg.id, res: null } : { t: msg.t, id: msg.id, legs: null };
   }
   if (msg.t === "route") {
     return { t: "route", id: msg.id, res: computeRoute(st.meta, st.grid, st.roads, st.world, st.yearNow ?? 0, msg.A, msg.B, msg.arm) };
   }
+  if (msg.t === "marchRoute") {
+    return { t: "marchRoute", id: msg.id, res: computeMarch(st.meta, st.grid, st.roads, st.world, st.yearNow ?? 0, msg.A, msg.B, msg.arm) };
+  }
+  if (msg.t === "march") return { t: "march", id: msg.id, legs: marchLegs(st.meta, st.grid, st.roads, msg.unit) };
   return { t: "legs", id: msg.id, legs: unitLegs(st.meta, st.grid, st.roads, msg.unit) };
 }

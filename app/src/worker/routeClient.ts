@@ -4,8 +4,8 @@
 import RouteWorker from "./routeWorker.ts?worker&inline";
 import { createLane } from "./lane.ts";
 import { handleRouteMsg, type MesoReply, type UpliftReply, type RouteCtx, type RouteReply, type RouteRequest, type SightReq, type SightRes, type VisReq, type VisRes } from "./routeProto.ts";
-import type { ComputedRoute, RoutePoint } from "../core/route.ts";
-import type { Leg } from "../core/units.ts";
+import type { ComputedRoute, MarchRoute, RoutePoint } from "../core/route.ts";
+import type { Leg, MarchLeg } from "../core/units.ts";
 import type { Grid } from "../core/grid.ts";
 import type { CoarseCarve, ErodeInput } from "../core/erode.ts";
 import type { ElevField, FieldGeom } from "../core/elev.ts";
@@ -21,6 +21,9 @@ export interface RouteClient {
   setContext(ctx: RouteContext): void;
   route(A: RoutePoint, B: RoutePoint, arm: Arm): Promise<ComputedRoute | null>;
   legs(unit: Unit): Promise<Leg[] | null>;
+  /** 按折合里程算的行军与行程账（盖了 meta.marchVer 的图用这两样）；车道、上下文与收场同 route / legs */
+  marchRoute(A: RoutePoint, B: RoutePoint, arm: Arm): Promise<MarchRoute | null>;
+  march(unit: Unit): Promise<MarchLeg[] | null>;
   /** 侵蚀重铸（自带输入不依赖 setContext；Worker 挂掉时返 null——调用方保持粗格） */
   erode(input: ErodeInput): Promise<ElevField | null>;
   /** 精修档（第三车道，懒建）：几十秒的精修单不许挤占工作档侵蚀车道。车道崩了这一单返 null，下一单懒建新的。
@@ -97,7 +100,7 @@ export function createRouteClient(): RouteClient {
   /* 上下文惰性推送（2026-08-13 规模引擎批）：rebuild 每笔都 setContext,而 postMessage 要
      结构化克隆整个 grid.cells——196 万格字符串数组一次克隆上百 ms,连笔＝每 move 白扔一次。
      故 setContext 只同步镜像到回退态（存引用,零克隆）并**记下待送件**,真正 postMessage 推迟到
-     下一个 route/legs 请求之前（flushCtx）——查询永远先于自己看到最新上下文（同信道保序），
+     下一个寻路或行程账请求之前（flushCtx）——查询永远先于自己看到最新上下文（同信道保序），
      没有查询的连笔一次都不用克隆。视域、标高点这些单只读规则场，不为它们送上下文：
      规则场每笔落定的图上标高点每个 move 要一单，跟着送＝每个 move 克隆一遍。
      世界只送 Worker 读的那一点（路线报告读地点）：整个世界带着全部涂改，几十万条时克隆一次几十毫秒。
@@ -105,7 +108,7 @@ export function createRouteClient(): RouteClient {
   let ctxMsg: (RouteRequest & { t: "ctx" }) | null = null, vfMsg: RouteRequest | null = null, vfCur: ViewField | null = null;
   let sentGrid: Grid | undefined;
   const flushCtx = (w: Worker, t: RouteRequest["t"]) => {
-    if (ctxMsg && (t === "route" || t === "legs")) {
+    if (ctxMsg && (t === "route" || t === "legs" || t === "marchRoute" || t === "march")) {
       const { grid, ...rest } = ctxMsg;
       w.postMessage(grid === sentGrid ? rest : ctxMsg);
       sentGrid = grid; ctxMsg = null;
@@ -129,6 +132,12 @@ export function createRouteClient(): RouteClient {
     },
     async legs(unit) {
       return as(await ask({ t: "legs", id: ++seq, unit }), "legs")?.legs ?? null;
+    },
+    async marchRoute(A, B, arm) {
+      return as(await ask({ t: "marchRoute", id: ++seq, A, B, arm }), "marchRoute")?.res ?? null;
+    },
+    async march(unit) {
+      return as(await ask({ t: "march", id: ++seq, unit }), "march")?.legs ?? null;
     },
     setViewField(field) {
       if (vfCur && vfCur.data === field.data && vfCur.wsurf === field.wsurf && vfCur.unitM === field.unitM

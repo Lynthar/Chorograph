@@ -4,7 +4,7 @@
 import { ALL_KINDS, ARR_L, ARR_W, LEGACY_KIND, LEGACY_TYPE, ERODE_STAMP, EVENT_TYPES, MARK_PX, MARK_SHAPES, MZ_MAX, UNIT_KINDS } from "./constants.ts";
 import { autoGridN, gridGeom } from "./grid.ts";
 import { gen2Params, gen2Rivers, isGen2, type GenRiver } from "./gen2.ts";
-import { parseStrength } from "./units.ts";
+import { MARCH_STAMP, parseStrength } from "./units.ts";
 import { spanOk } from "./time.ts";
 import { HEX6, hexRGB, tget } from "./util.ts";
 import { DEFAULT_BBOX, type BBox, type CalendarCfg, type Climate, type Edge, type GenStyle, type Meta, type TerrainMode, type World, type WorldModel } from "./types.ts";
@@ -45,6 +45,7 @@ export function normalizeWorld(w: unknown): World {
   }
   // 侵蚀的版本章只收认得的值：别的删键＝按没盖章的旧图处理
   if (o.meta.erodeVer != null && o.meta.erodeVer !== ERODE_STAMP) delete o.meta.erodeVer;
+  if (o.meta.marchVer != null && o.meta.marchVer !== MARCH_STAMP) delete o.meta.marchVer;   // 行程账的版本章同理
   // heightOverrides / upliftOverrides 保持「缺键不落盘」（旧档形状不变）：仅当存在时清理，非数组则删键
   for (const k of ["heightOverrides", "upliftOverrides", "upliftDraft"]) if (o[k] != null) {
     if (Array.isArray(o[k])) o[k] = o[k].filter(isRec);
@@ -276,6 +277,7 @@ export function blankWorld(s: BlankWorldSpec, today: string): World {
      此后只影响新图。⚠ 对黄金基准属 sanctioned 附加键：parity 比对时剥掉此键另断言其值。 */
   w.meta.gridN = autoGridN(w.meta);
   w.meta.erodeVer = ERODE_STAMP;   // 侵蚀的版本章：新图用现行的填洼
+  w.meta.marchVer = MARCH_STAMP;   // 行程账的版本章：新图的行程按折合里程算
   w.meta.erode = "base";   // 新图出生即手动档：涂改叠在侵蚀之后、笔落即最终；缺键的旧图仍是自动档，不许改缺省
   w.edges = genRiverEdges(w.meta);   // 网格几何要等 gridN 盖章
   return w as World;

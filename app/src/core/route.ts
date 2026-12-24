@@ -7,7 +7,7 @@
 import { terrainProps, flattenTerrain } from "./constants.ts";
 import { distKm } from "./geo.ts";
 import { activeAt } from "./time.ts";
-import type { Grid } from "./grid.ts";
+import { roadCellSet, type Grid } from "./grid.ts";
 import type { Arm, Meta, World, WorldNode } from "./types.ts";
 
 export type LL = [number, number];
@@ -153,6 +153,66 @@ export function endToEnd(meta: Meta | undefined, res: RouteResult, A: LL, B: LL)
   return { path, dist };
 }
 
+/* ── 折合里程：平原上不走路 1 km 记 1 km，别处乘选路用的那份代价（cellCost，官道减半）——选路与耗时同一个量 ── */
+
+/** 折线的折合里程（km）：每一小段的长度 × 两端格代价的均值，与 astar 的步代价同式 */
+export function pathEffort(meta: Meta | undefined, grid: Grid, roads: Set<string> | undefined, path: LL[], arm: Arm): number {
+  let eff = 0;
+  for (let i = 1; i < path.length; i++) {
+    const [p, q] = [path[i - 1], path[i]], [r1, c1] = lonlatToCell(grid, p[0], p[1]), [r2, c2] = lonlatToCell(grid, q[0], q[1]);
+    eff += distKm(meta, p[0], p[1], q[0], q[1]) * (cellCost(grid, roads, r1, c1, arm) + cellCost(grid, roads, r2, c2, arm)) / 2;
+  }
+  return eff;
+}
+
+/** a 到 b 的直线在每条格线处切开，相邻两点之间恰在一格里（图幅外的部分并进进出图幅的那一格）。
+    走格借官道标格那一套：roadCellSet 返回的集合按走到的先后排，相邻两格隔着的那条格线就是切点 */
+function cutLine(grid: Grid, a: LL, b: LL): LL[] {
+  const { bb, step } = grid, dx = b[0] - a[0], dy = b[1] - a[1], eps = 1e-9 * step / Math.hypot(dx, dy);
+  const out: LL[] = [a];
+  let last = 0, p: number[] | null = null;
+  for (const key of roadCellSet([], [{ type: "road", pts: [a, b] }], 0, grid)) {
+    const q = key.split(",").map(Number);
+    if (p) {
+      const k = q[1] !== p[1] ? (bb.lonMin + Math.max(q[1], p[1]) * step - a[0]) / dx : (bb.latMin + Math.max(q[0], p[0]) * step - a[1]) / dy;
+      if (k > last + eps && k < 1 - eps) { out.push([a[0] + dx * k, a[1] + dy * k]); last = k; }   // 只擦着格角的格不单独成段：它走不了也不算挡路
+    }
+    p = q;
+  }
+  out.push(b);
+  return out;
+}
+
+/** 切开的直线（cutLine）的折合里程（km）：逐段长度 × 所在那一格的代价；压到走不了的格＝∞ */
+function lineEffort(meta: Meta | undefined, grid: Grid, roads: Set<string> | undefined, line: LL[], arm: Arm): number {
+  let eff = 0;
+  for (let i = 1; i < line.length; i++) {
+    const [p, q] = [line[i - 1], line[i]], [r, c] = lonlatToCell(grid, (p[0] + q[0]) / 2, (p[1] + q[1]) / 2);
+    eff += distKm(meta, p[0], p[1], q[0], q[1]) * cellCost(grid, roads, r, c, arm);
+  }
+  return eff;
+}
+
+/** 取的哪条：line 图上那条直线 · road 沿路 · detour 绕行 · none 两条都走不通，按直线里程记 */
+export type RouteVia = "line" | "road" | "detour" | "none";
+/** 行程账取的那条路线：path 折线、dist 它的里程、eff 折合里程（km；飞行与走不通＝里程） */
+export interface EffortRoute extends RouteResult { via: RouteVia; eff: number }
+
+/** 图上的直线与寻路折线各算折合里程，取小的，平手取直线——平地上账面里程就是图上量得到的那一段。
+    折线赢过直线的那部分多半省在官道减半上＝沿路，否则＝绕行（绕开水面或难走的地） */
+export function effortRoute(meta: Meta | undefined, grid: Grid, roads: Set<string> | undefined, a: LL, b: LL, arm: Arm): EffortRoute {
+  const km = distKm(meta, a[0], a[1], b[0], b[1]);
+  if (arm === "air" || km === 0) return { via: "line", path: [a, b], dist: km, eff: km };   // 原地不动没有路可走：停在走不了的格上也不算走不通
+  const line = cutLine(grid, a, b), lineEff = lineEffort(meta, grid, roads, line, arm);
+  const found = astar(meta, grid, roads, a, b, arm), full = found && endToEnd(meta, found, a, b);
+  const eff = full ? pathEffort(meta, grid, roads, full.path, arm) : Infinity;
+  if (full && eff < lineEff * (1 - 1e-9)) {   // 只差浮点零头的算平手，否则平地上沿格心走的一段会记成绕行
+    const byRoad = pathEffort(meta, grid, undefined, full.path, arm) - eff;
+    return { ...full, eff, via: 2 * byRoad >= lineEff - eff ? "road" : "detour" };
+  }
+  return isFinite(lineEff) ? { via: "line", path: line, dist: km, eff: lineEff } : { via: "none", path: [a, b], dist: km, eff: km };
+}
+
 export interface RouteReport { terr: Record<string, number>; via: WorldNode[] }
 
 /** 行军沿途报告：地形分段里程 + 途经地点（endIds=起讫点自身，不列入途经；只列当年存在的地点） */
@@ -218,4 +278,18 @@ export function computeRoute(meta: Meta | undefined, grid: Grid, roads: Set<stri
     return { ...full, straight, arm, report: routeReport(meta, grid, world.nodes, yearNow, full, endIds) };
   }
   return { path: null, dist: null, straight, arm, fail: true };
+}
+
+/** 量距面板「行军」按折合里程算的那份：path 为 null＝飞行或走不通（同 computeRoute） */
+export interface MarchRoute extends ComputedRoute { via: RouteVia; eff: number }
+
+/** 新口径的行军计算：路线取法与行程账同一处（effortRoute），附沿途报告 */
+export function computeMarch(meta: Meta | undefined, grid: Grid, roads: Set<string> | undefined,
+  world: Pick<World, "nodes">, yearNow: number, A: RoutePoint, B: RoutePoint, arm: Arm): MarchRoute {
+  const { via, path, dist, eff } = effortRoute(meta, grid, roads, [A.lon, A.lat], [B.lon, B.lat], arm);
+  const straight = distKm(meta, A.lon, A.lat, B.lon, B.lat);
+  if (via === "none") return { path: null, dist: null, straight, arm, fail: true, via, eff };
+  if (arm === "air") return { path: null, dist, straight, arm, via, eff };
+  const endIds = new Set([A, B].flatMap(p => p.node ? [p.node.id] : []));
+  return { path, dist, straight, arm, via, eff, report: routeReport(meta, grid, world.nodes, yearNow, { path, dist }, endIds) };
 }

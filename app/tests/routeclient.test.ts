@@ -7,7 +7,7 @@ import { erodeField, erodeInput, type ErodeInput } from "../src/core/erode.ts";
 import type { UpliftCells } from "../src/core/gen2.ts";
 import { handleRouteMsg, type RouteReply, type RouteRequest } from "../src/worker/routeProto.ts";
 import type { RouteClient } from "../src/worker/routeClient.ts";
-import type { Meta, World } from "../src/core/types.ts";
+import type { Meta, Unit, World } from "../src/core/types.ts";
 
 class FakeWorker {
   static all: FakeWorker[] = [];
@@ -154,6 +154,24 @@ describe("车道崩了或建不出来，各自怎么收场", LIMIT, () => {
     assert.ok(r && r.path && r.path.length > 2, "同步回退没算出路");
     ew.onerror!();
     assert.deepStrictEqual((await c.erode(INP))!.data, erodeField(INP).data);
+  });
+  it("按折合里程算的行军与行程账：发单之前先送上下文，车道没了同步算出同一份", async () => {
+    const world = { meta: META, factions: [], nodes: [], edges: [], decor: [], terrainOverrides: [] } as unknown as World;
+    const A = { lon: 100.01, lat: 30.01 }, B = { lon: 100.05, lat: 30.05 }, u = { id: "u", kind: "linf", track: [{ t: 0, ...A }, { t: 1, ...B }] } as unknown as Unit;
+    for (const [send, field] of [[(c: RouteClient) => c.marchRoute(A, B, "land"), "res"], [(c: RouteClient) => c.march(u), "legs"]] as const) {
+      FakeWorker.all = [];
+      const c = createRouteClient(), [main] = FakeWorker.all;
+      c.setContext({ meta: META, grid: GRID, roads: roadCellSet([], [], 0, GRID), world, yearNow: 0 });
+      const p = send(c), msg = main.sent[1];
+      assert.strictEqual(main.sent[0].t, "ctx", "没先送上下文，Worker 手里没有网格");
+      const st = {}; handleRouteMsg(st, main.sent[0]);
+      const r = handleRouteMsg(st, msg)! as unknown as Record<string, unknown>;
+      main.reply(r);
+      assert.deepStrictEqual(await p, r[field]);
+      assert.ok(r[field]);
+      main.onerror!();
+      assert.deepStrictEqual(await send(c), r[field], "同步回退");
+    }
   });
   it("战场模板：另起一条用完即收的车道；崩了返 null；建不出来就同步算", async () => {
     const c = createRouteClient(), m: Meta = { ...META, terrain: "snapshot", tpl: "hills", tplSeed: 1 }, snap = { v: 3 };

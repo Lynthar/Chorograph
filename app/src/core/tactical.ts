@@ -26,6 +26,7 @@ import { erodeMode, upscaleOf, type ErodeInput, type ErodeMode } from "./erode.t
 import { nestWindow, tileAcrit } from "./tiles.ts";
 import type { NestSrc } from "./nested.ts";
 import { reliefSeedOf } from "./relief.ts";
+import { MARCH_STAMP } from "./units.ts";
 import type { BaseOverrides, BBox, CalendarCfg, Edge, GenStyle, HeightOverride, Meta, PaintLayer, TerrainMode, TerrainOverride, TerrainSnap, Timed, TplKind, World, WorldNode } from "./types.ts";
 
 const clone = <T>(o: T): T => JSON.parse(JSON.stringify(o));
@@ -101,6 +102,7 @@ export function blankTacticalWorld(s: BlankTacSpec, today: string): World {
   if (s.lonRef) meta.lonRef = frameLonRef(bbox);
   meta.gridN = autoGridN(meta);   // 尺度身份盖章（创建时定形）：此后法则常数演进不动旧图
   meta.erodeVer = ERODE_STAMP;    // 侵蚀的版本章（同 blankWorld）
+  meta.marchVer = MARCH_STAMP;    // 行程账的版本章（同上）
   meta.erode = "base";            // 同 blankWorld：新图出生即手动档
   return { meta, factions: [], nodes: [], edges: [], decor: [], terrainOverrides: [], units: [] };
 }
@@ -482,6 +484,7 @@ export function createTacticalWorld(src: World, ev: WorldNode, dia: number, opts
   if (m.vault) meta.vault = m.vault;
   meta.gridN = autoGridN(meta);   // 尺度身份盖章（同 blankTacticalWorld）
   meta.erodeVer = ERODE_STAMP;    // 侵蚀的版本章：子图是新图，不跟母图走
+  meta.marchVer = MARCH_STAMP;    // 行程账的版本章：同上
 
   /* 母图的涂改换成子图格网上的章：先按母图的读法落到母图的格上，再取格心落在这些格里的子图格、拼成对齐子图格网的方章。
      照抄原章会错格：同尺度的章在格边附近两笔进一格、旁边漏一格；球面母图的章经向宽了 1/cosφ、相邻两块压住一条——高程相加，压住处成双倍 */
