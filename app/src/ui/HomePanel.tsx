@@ -26,7 +26,7 @@ export function HomePanel() {
           <button type="button" class="hm-new" onClick={() => openSettings("create")}>🆕 新建地图</button>
           <button type="button" class="tbtn" title="把舆图导出的 .json 存档作为新图加入，或导入 GeoJSON 地理数据" onClick={() => { importOpenSig.value = true; }}>📥 导入</button>
           <button type="button" class="tbtn" title="自定义架空历法（月名/月长/每日时数）并命名存下，新建地图时可直接选用" onClick={() => { calOverlaySig.value = true; }}>📅 历法</button>
-          <button type="button" class="tbtn" title="主题、密度、山影深浅与出图清晰度、取景（本机偏好，不入存档）" onClick={() => { prefsOpenSig.value = true; }}>⚙ 界面偏好</button>
+          <button type="button" class="tbtn" title="主题、密度、山影深浅（本机偏好，不入存档）" onClick={() => { prefsOpenSig.value = true; }}>⚙ 界面偏好</button>
           {v.fsSupported && v.source !== "folder" && (
             <button type="button" class="tbtn" title="链接一个本地文件夹作为图库，直接读写其中的 .json（需浏览器支持读写本地文件夹，如 Edge / Chrome）" onClick={() => acts?.linkFolder()}>📁 链接文件夹</button>
           )}
@@ -84,7 +84,7 @@ export function HomePanel() {
               </div>)}
         </div>
         <div class="hm-foot">默认图库存在<b>此浏览器的本地存储</b>里（每张独立自动存档，打开即回到上次视角与纪年）；也可<b>「📁 链接文件夹」</b>把地图当作真正的 <b>.json 文件</b>直接读写、随其它软件/网盘管理。
-          浏览器存档在换电脑/清数据前请用 ⚙ 设置「💾 导出 JSON」逐图备份；删除不可恢复。</div>
+          浏览器存档在换电脑/清数据前请用 ⚙ 设置「💾 导出 JSON」逐图备份；磁盘吃紧时浏览器也可能清掉它，图内 ⚙ 设置最下面可以申请持久存储。删除不可恢复。</div>
       </div>
     </div>
   );

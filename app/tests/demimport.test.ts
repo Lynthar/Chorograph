@@ -1,7 +1,7 @@
 /* 导入高程栅格（core/demimport）：合成的栅格块直接喂累加器，建图、展开成快照、看屏上的场 */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { coverAcc, coverAdd, coverGroup, demAcc, demAdd, demAutoKind, demBlankWorld, demFinish, demGrid, demLandform, demTacSide, lakeMask, type DemGrid, type LevelGeo } from "../src/core/demimport.ts";
+import { coverAcc, coverAdd, coverGroup, demAcc, demAdd, demAutoKind, demBlankWorld, demFinish, demGrid, demLandform, demLonIssue, demTacSide, lakeMask, type DemGrid, type LevelGeo } from "../src/core/demimport.ts";
 import { createTacticalWorld, TAC_DIA_KM } from "../src/core/tactical.ts";
 import { GEO_CAPS } from "../src/core/geojson.ts";
 import { buildGridCells, gridGeom } from "../src/core/grid.ts";
@@ -51,6 +51,14 @@ describe("core/demimport：导入高程栅格", () => {
     assert.ok(Math.abs(side - 111.195 * Math.cos(47.5 * Math.PI / 180)) < 1, `边长 ${side.toFixed(1)} km，该是东西那条较短边`);
     const s = demBlankWorld(EXT, "strategic", "s", "2026-11-29").meta;
     assert.ok(s.worldModel === "sphere" && s.terrain === "snapshot" && s.erode === "none" && s.bbox!.lonMin === 10 && s.bbox!.latMax === 42);
+  });
+  it("战略图不收跨 180° 经线的栅格（会被切掉一半）；两头各多半个像素的全球栅格照收；战术图不受限", () => {
+    const at = (lonMin: number, lonMax: number): BBox => ({ lonMin, lonMax, latMin: -20, latMax: 20 });
+    for (const b of [at(170, 200), at(-200, -170), at(0, 360)]) {
+      assert.match(demLonIssue(b, "strategic")!, /180° 经线.*不支持/);
+      assert.strictEqual(demLonIssue(b, "tactical"), null);
+    }
+    for (const b of [at(-180, 180), at(-180.25, 179.75), at(100, 180)]) assert.strictEqual(demLonIssue(b, "strategic"), null);
   });
   it("战术图的边长：较短边不到下限时图幅放大到下限并报出来；够长就是较短边本身；与建出来的图同一个数", () => {
     const tiny: BBox = { lonMin: 8, lonMax: 8.1, latMin: 47, latMax: 47.2 }, a = demTacSide(tiny);   // 约 7.6 × 22 km

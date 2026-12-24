@@ -32,11 +32,13 @@ function fakeCanvas(): HTMLCanvasElement {
   const g = new Proxy(store, { get: (o, k) => typeof k === "string" ? (k in o ? o[k] : noop) : undefined, set: (o, k, v) => { o[k as string] = v; return true; } });
   return { width: 800, height: 600, style: {}, getContext: () => g, toBlob: (cb: (b: null) => void) => cb(null), toDataURL: () => "data:," } as unknown as HTMLCanvasElement;
 }
+/** 造过的画布，按次序：出图合成用的那张排在最后 */
+let made: HTMLCanvasElement[] = [];
 const els: Record<string, unknown> = {};
 const G = globalThis as Record<string, unknown>;
 G.document = {
   getElementById: (id: string) => (els[id] ||= { dataset: {}, textContent: "", title: "", style: {}, clientWidth: 800, clientHeight: 600, classList: { toggle: noop } }),
-  createElement: () => fakeCanvas(), addEventListener: noop
+  createElement: (tag: string) => { const c = tag === "a" ? { click: noop } : fakeCanvas(); if (tag !== "a") made.push(c as HTMLCanvasElement); return c; }, addEventListener: noop
 };
 G.requestAnimationFrame = () => 1; G.addEventListener = noop; G.BroadcastChannel = undefined;
 
@@ -134,5 +136,49 @@ describe("出图的等高距与屏上是同一档", () => {
     S.ruleFieldSig.value = ctx.ruleField = ramp(0.1);
     const whole = async (degPerPx: number): Promise<number> => { host.setView({ lon0: 0.32, lat0: 0.08, degPerPx }); paint(); await exportPng(true, 1); return Math.round(steps[0]); };
     assert.equal(await whole(0.0001), await whole(0.0008));
+  });
+});
+
+describe("出图面板预告的像素数就是出来的那张图", () => {
+  const plan = (whole: boolean, exportScale: 1 | 2 | 3 | 4) => { S.uiPrefsSig.value = { ...S.uiPrefsSig.peek(), exportFrame: whole, exportScale }; return S.libActionsSig.peek()!.exportPlan()!; };
+  const size = async (whole: boolean, k: 1 | 2 | 3 | 4): Promise<[number, number]> => { made = []; await exportPng(whole, k); const c = made[made.length - 1]; return [c.width, c.height]; };
+  /** 出图合成的那一刻浏览器给没给出图片 */
+  const blobs = (b: Blob | null): void => { G.document = { ...(G.document as object), createElement: (tag: string) => { const c = tag === "a" ? { click: noop } : { ...fakeCanvas(), toBlob: (cb: (x: Blob | null) => void) => cb(b) }; if (tag !== "a") made.push(c as HTMLCanvasElement); return c; } }; };
+
+  it("当前视野与整幅、各档清晰度；看一眼不动屏上的视角", async () => {
+    S.ruleFieldSig.value = ctx.ruleField = ramp(0.05);
+    Object.assign(ctx.view, { lon0: 0.2, lat0: 0.03, degPerPx: 0.0001 });
+    for (const whole of [false, true]) for (const k of [1, 2, 3, 4] as const) {
+      const v = { ...ctx.view }, p = plan(whole, k);
+      assert.deepEqual(ctx.view, v);
+      assert.deepEqual([p.want, p.k, p.whole], [k, k, whole]);
+      assert.deepEqual([p.w, p.h], await size(whole, k), `${whole ? "整幅" : "当前视野"} ×${k}`);
+    }
+    assert.deepEqual([plan(false, 2).w, plan(false, 2).h], [1600, 1200]);
+  });
+  it("超出画布上限：预告实得的倍数与像素数", async () => {
+    ctx.R = { ...ctx.R!, maxDim: () => 1200 };
+    const p = plan(false, 4);
+    assert.deepEqual([p.want, p.k, p.w, p.h], [4, 1.5, 1200, 900]);
+    assert.deepEqual([1200, 900], await size(false, 4));
+  });
+  it("地形渲染还没到手：没有预告", () => { ctx.R = null; assert.equal(plan(false, 1), null); });
+  it("回执报用了哪一档；没合成出来就说没成功", async () => {
+    S.ruleFieldSig.value = ctx.ruleField = ramp(0.05);
+    const url = globalThis.URL as unknown as { createObjectURL: unknown; revokeObjectURL: unknown }, was = [url.createObjectURL, url.revokeObjectURL], doc = G.document;
+    url.createObjectURL = () => "blob:"; url.revokeObjectURL = noop;
+    const warn = console.warn; console.warn = noop;   // 空图片标不上物理密度，照出
+    try {
+      blobs(new Blob([]));
+      await exportPng(false, 2);
+      assert.equal(S.toastSig.peek()!.text, "已导出 PNG：清晰度 ×2 · 当前视野 · 1600 × 1200 像素");
+      ctx.R = { ...ctx.R!, maxDim: () => 1200 };
+      await exportPng(false, 4);
+      assert.equal(S.toastSig.peek()!.text, "已导出 PNG：清晰度 ×1.5（超出本机画布上限，没到 ×4） · 当前视野 · 1200 × 900 像素");
+      blobs(null);
+      await exportPng(false, 1);
+      assert.match(S.toastSig.peek()!.text, /^出图没有成功/);
+      assert.equal(S.toastSig.peek()!.err, true);
+    } finally { [url.createObjectURL, url.revokeObjectURL] = was; G.document = doc; console.warn = warn; }
   });
 });

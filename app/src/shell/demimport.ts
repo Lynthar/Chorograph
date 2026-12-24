@@ -1,7 +1,7 @@
 /* 导入高程栅格的编排：读文件（按块、流式）、挑概览层、把块喂给 core/demimport 累加、报进度、可取消。
    不碰图库与信号——入库、开图与回执由调用方给（shell/library 经 demActions 接上）。 */
 import { openTiff, readBlock, type GeoTiff, type TiffImage, type TiffInflate, type TiffRead } from "../core/tiff.ts";
-import { blocksIn, COVER_MIN_PX, coverAcc, coverAdd, demAcc, demAdd, demAutoKind, demBlankWorld, demFinish, demGrid, DEM_MIN_PX, demTacSide, extKm, lakeMask, lakeMaskOk,
+import { blocksIn, COVER_MIN_PX, coverAcc, coverAdd, demAcc, demAdd, demAutoKind, demBlankWorld, demFinish, demGrid, demLonIssue, DEM_MIN_PX, demTacSide, extKm, lakeMask, lakeMaskOk,
   levelGeo, pickLevel, rasterExt, type DemEstimate, type DemFileInfo, type DemGrid, type DemImportReq, type DemKind, type DemProgress, type DemStats } from "../core/demimport.ts";
 import { GEO_CAPS, scanGeoJSON } from "../core/geojson.ts";
 import type { BBox, World } from "../core/types.ts";
@@ -65,6 +65,8 @@ async function eachBlock(src: DemSource, plan: ReadPlan, fn: (v: Float64Array, L
  */
 export async function runImport(opts: { dem: DemSource; cover?: DemSource | null; water?: unknown; waterName?: string; kind: DemKind; name: string; today: string },
                                 onProgress: (p: DemProgress) => void, signal?: AbortSignal): Promise<{ world: World; stats: DemStats; notes: string[] }> {
+  const bad = demLonIssue(opts.dem.ext, opts.kind);
+  if (bad) throw new Error(bad);
   const { world, grid } = planImport(opts.dem, opts.kind, opts.name, opts.today), notes: string[] = [];
   if (opts.dem.tiff.guessed) notes.push("高程栅格没写坐标系，按经纬度读了");
   const tac = demTacSide(opts.dem.ext);

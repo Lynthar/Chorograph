@@ -1,11 +1,10 @@
 /* 导入高程栅格弹层（图库页「📥 导入」第三张卡）：高程必选，水体与地类可选。选好就报栅格摘要与要读多少，
-   图种按范围给缺省、可改；导入时报进度、可取消（关弹层也取消）。读文件与建图都在外壳（LibActions 的 dem 几项）。 */
+   图种按范围给缺省、可改；导入时报进度，只有「取消导入」能停下它（弹层这时关不掉）。读文件与建图都在外壳（LibActions 的 dem 几项）。 */
 import { useEffect, useRef, useState } from "preact/hooks";
-import { useModalFocus } from "./modal.ts";
-import { demImportSig, libActionsSig } from "../app/state.ts";
-import { demTacSide, type DemFileInfo, type DemKind, type DemProgress } from "../core/demimport.ts";
+import { scrimProps, useModalFocus } from "./modal.ts";
+import { closeDemImport, demBusySig, demImportSig, libActionsSig } from "../app/state.ts";
+import { demLonIssue, demTacSide, type DemFileInfo, type DemKind, type DemProgress } from "../core/demimport.ts";
 
-const close = (): void => { demImportSig.value = false; };
 const STAGE: Record<DemProgress["stage"], string> = { water: "画水体", dem: "读高程", cover: "读地类", build: "打包" };
 /** 块数过这么多就提醒可能读很久 */
 const SLOW_BLOCKS = 20000;
@@ -47,9 +46,12 @@ function DemCard() {
   const [kindSet, setKind] = useState<DemKind | null>(null), [name, setName] = useState("");
   const [prog, setProg] = useState<DemProgress | null>(null), [runErr, setRunErr] = useState("");
   const ctrl = useRef<AbortController | null>(null), lastPct = useRef(-1);
-  useEffect(() => () => ctrl.current?.abort(), []);   // 关弹层＝取消导入
-  const busy = prog !== null, kind: DemKind = kindSet || (dem ? dem.v.auto : "strategic");
-  const est = dem && acts ? acts.demEstimate(dem.f, cover ? cover.f : null, kind) : null;
+  useEffect(() => () => ctrl.current?.abort(), []);   // 弹层被卸掉（出错换掉这一栏）＝导入也停
+  const busy = prog !== null;
+  useEffect(() => { demBusySig.value = busy; return () => { demBusySig.value = false; }; }, [busy]);
+  const kind: DemKind = kindSet || (dem ? dem.v.auto : "strategic");
+  const lonBad = dem ? demLonIssue(dem.v.ext, kind) : null;
+  const est = dem && acts && !lonBad ? acts.demEstimate(dem.f, cover ? cover.f : null, kind) : null;
 
   const pickTiff = (f: File, set: (p: Picked<DemFileInfo> | null) => void, setErr: (s: string) => void, isDem: boolean): void => {
     setErr("");
@@ -68,7 +70,7 @@ function DemCard() {
         const pct = Math.floor(p.done * 100 / Math.max(1, p.total)) + (p.stage === "dem" ? 0 : p.stage === "cover" ? 1000 : 2000);
         if (pct !== lastPct.current) { lastPct.current = pct; setProg(p); }
       }, c.signal)
-      .then(ok => { if (ok) close(); else setProg(null); })
+      .then(ok => { setProg(null); if (ok) demImportSig.value = false; })
       .catch(e => { setProg(null); setRunErr(c.signal.aborted ? "已取消" : errMsg(e)); });
   };
 
@@ -79,7 +81,7 @@ function DemCard() {
       <div class="mo-head">
         <span class="t" id="demTitle">⛰ 导入高程栅格</span>
         <span class="s">GeoTIFF → 一张新图</span>
-        <button class="x tr" aria-label="关闭" onClick={close}>✕</button>
+        <button class="x tr" aria-label="关闭" disabled={busy} onClick={closeDemImport}>✕</button>
       </div>
       <div class="mo-body">
         <div class="mo-sec">文件</div>
@@ -117,6 +119,7 @@ function DemCard() {
               {kind === dem.v.auto ? "（按范围的缺省）" : ""}
             </span>
           </div>
+          {lonBad && <div class="hint">⚠ {lonBad}</div>}
           {est && <div class="setrow">
             <label>读取</label>
             <span class="sub">
@@ -136,11 +139,11 @@ function DemCard() {
         <div class="hint">文件只在本机读取与转换，不会上传。只认经纬度坐标（EPSG:4326）的单波段 GeoTIFF，投影坐标的先用 GDAL 转。导入的图侵蚀计算关闭；数据的许可与署名请自己核对。</div>
       </div>
       <div class="mo-foot">
-        <button class="bt ghost tr" onClick={close}>关闭</button>
+        <button class="bt ghost tr" disabled={busy} onClick={closeDemImport}>关闭</button>
         <span class="sp" />
         {busy
           ? <button class="bt tr" onClick={() => ctrl.current?.abort()}>取消导入</button>
-          : <button class="bt zhu tr" disabled={!dem} onClick={run}>✔ 导入</button>}
+          : <button class="bt zhu tr" disabled={!dem || !!lonBad} onClick={run}>✔ 导入</button>}
       </div>
     </div>
   );
@@ -149,7 +152,7 @@ function DemCard() {
 export function DemImportOverlay() {
   if (!demImportSig.value) return null;   // 真卸载：useModalFocus 的清理与取消导入靠它跑
   return (
-    <div id="demimport" class="scrim open" onClick={e => { if (e.target === e.currentTarget) close(); }}>
+    <div id="demimport" class="scrim open" {...scrimProps(closeDemImport)}>
       <DemCard />
     </div>
   );

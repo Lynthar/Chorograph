@@ -748,6 +748,37 @@ describe("规则场只认工作档，精修档只进画面（host 高程场记�
     isEq(m, 0, "侵蚀门关着的图：粗格就是终态，没有东西要等");
   });
 
+  it("换地形初稿、换生成参数（开着的图整张底图换了）：几何没变也报给外壳盖加载页，算完才落定；撤销回手里还有的那份当场换上、不报", async () => {
+    const { ctx, seen } = mkCtx();
+    let n = 0;
+    ctx.onReframe = () => { n++; };
+    const host = createHost(ctx), settle = async (): Promise<void> => { await flush(); await tick(240, 6); await tick(6000); };
+    /** 换掉几个键并重建；返回这一次报了几回 */
+    const change = (m: Partial<Meta>): number => { const was = n; mutateWorld(w => { Object.assign(w.meta, m); }, { grid: "ifChanged" }); host.rebuildIfNeeded(); return n - was; };
+    const undo = (): number => { const was = n; undoWorld(); ctx.meta = worldSig.peek()!.meta; host.rebuildIfNeeded(); return n - was; };
+    landWorld(ctx, W({ terrain: "auto", genStyle: "continent", genSeed: 1 }), "t1", 3050);
+    host.rebuildIfNeeded();
+    await settle();
+    isEq(n, 0, "开图不报");
+    for (const [name, m] of [["地势起伏", { relief: 1 }], ["图幅外", { outside: "land" }], ["气候", { climate: "arid" }]] as [string, Partial<Meta>][]) { isEq(change(m), 0, name + "：底图没换，不报"); await settle(); }
+    seen.holdUltra = true;
+    isEq(change({ genSeed: 2 }), 1, "换种子：报一次");
+    let done = false;
+    void host.settled().then(() => { done = true; });
+    await tick(100);
+    isEq(done, false, "精修还没到：加载页不该撤");
+    seen.release!(fakeField(seen.lastUInp!, 4)); seen.release = undefined; seen.holdUltra = false;
+    await flush();
+    isEq(done, true, "到齐换上才算完");
+    const prev = ctx.elevField;
+    isEq(undo(), 0, "撤销回刚才那份：同一次重建里就换上了，不盖加载页");
+    done = false; void host.settled().then(() => { done = true; });
+    await flush();
+    assert.ok(done && ctx.elevField !== prev);
+    for (const m of [{ genStyle: "archipelago" }, { terrain: "plain" }, { terrain: "auto", genSeed: 3 }, { genSeed: 4 }, { genSeed: 5 }] as Partial<Meta>[]) { isEq(change(m), 1, JSON.stringify(m)); await settle(); }
+    for (let i = 0; i < 4; i++) { undo(); await settle(); }
+    isEq(undo(), 1, "撤销回早就不在手里的那份：要重新算，照样报");
+  });
   it("分块的战略图拨年跨过带时段的地貌涂改：新时段的工作档与全图的块到齐之前，地形与块层都不上传；到齐一次换上", async () => {
     const { ctx, seen } = mkCtx();
     const held: (() => void)[] = [];

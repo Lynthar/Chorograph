@@ -172,6 +172,9 @@ export function createHost(ctx: ShellCtx): Host {
   let sentCells: string[][] | null = null;   // 上次随寻路上下文发出的类型格（换了就递增 cellsVerSig）
   let ehRef: HeightOverride[] | undefined, ehSig = "";   // 高程涂改的指纹按数组引用记（手动档才算）：涂改的数组只换不改
   let lastBuiltKey = "";   // 上次重建的几何键（换几何＝免防抖立即发单）
+  let lastDraft = "";      // 上次重建的底图键
+  /** 底图从哪来：地形初稿与生成参数。它换了＝整张地形换了，屏上的旧解叠增量只会叠出一张谁也不是的图 */
+  const draftKey = (m: Meta): string => JSON.stringify([m.terrain, m.genSeed, m.genStyle, m.genVer, m.genLand, m.genMtn, m.genIsl]);
   let builtYear = NaN;   // 上次重建的年份（离散换场查最近落地只在年份没变时）
   let builtTag = "";     // 上次重建的「图 id @ 地形版本」：没变而年份变了＝这一次只拨了年
   /* 拨年跨过带时段的涂改、新地形又不在手里：屏上先不动，这一轮到齐（commit）或算不出（giveUp）才换，期间不传过渡合成。
@@ -608,8 +611,10 @@ export function createHost(ctx: ShellCtx): Host {
     setSettled(!(gate || mesoHold));
     setProg(mesoHold ? "meso" : gate ? "work" : null);
     if (holding && !gate && !mesoHold) endHold();   // 没有东西要算：粗格就是终态，当场换
-    /* 改图幅：旧几何的场留不到新图幅上，屏上只能先换成粗格。开图有开图流程自己的加载页（builtFor 为空），这里只报开着的图 */
-    if (ctx.builtFor !== null && lastBuiltKey && key !== lastBuiltKey && (gate || mesoHold)) ctx.onReframe?.();
+    /* 改图幅、换底图：算完之前屏上没有能看的东西，报给外壳盖加载页。开图有开图流程自己的加载页（builtFor 为空），这里只报开着的图；
+       撤销当场换得上最近那份的（下面 back 一支）不报 */
+    const draft = draftKey(ctx.meta), reframe = ctx.builtFor !== null && !!lastBuiltKey && (key !== lastBuiltKey || draft !== lastDraft) && (gate || mesoHold);
+    lastDraft = draft;
     const back = (recallOk || solved) && (sameYear || cross) && gate && !mesoHold && key === lastBuiltKey ? recall(r) : null;
     if (back) {   // 内容对上＝这就是该换上的工作档，不发单；精修沿用或取缓存、块全在内存时本调用内换上（撤销、重做同一帧见效）
       clearTimeout(erodeTimer);
@@ -617,6 +622,7 @@ export function createHost(ctx: ShellCtx): Host {
       stage(r, r.job!, back, false);
       if (!pend) return;
     }
+    if (reframe) ctx.onReframe?.();
     /* 等待窗显示：屏上那份解在手＝叠粗格增量（远处纹丝不动、笔下即时起落）；否则粗格场（开图、门关的旧契约路径、换图 / 改图幅）。 */
     compose();
     ruleFieldSig.value = gate ? null : ctx.ruleField;   // 门开＝换上之前是过渡合成，规则消费者沿用上一份；门关＝粗格即终态

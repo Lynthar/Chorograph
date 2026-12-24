@@ -123,6 +123,8 @@ export interface LibView {
   entries: LibEntry[];
 }
 export const libViewSig = signal<LibView>({ error: null, open: false, source: "browser", folderName: null, fsSupported: false, mapId: null, entries: [] });
+/** 出图会得到什么：want＝选的倍数，k＝按本机画布上限钳过的实得倍数，whole＝整幅取景，w / h＝像素尺寸 */
+export interface ExportPlan { want: number; k: number; whole: boolean; w: number; h: number }
 export interface LibActions {
   toggle(): void; open(id: string): void; remove(id: string): void;
   importFiles(files: File[]): void; exportCurrent(): void; newFromSample(kind?: SampleKind): void;
@@ -135,6 +137,7 @@ export interface LibActions {
   createWorld(w: World): void;                          // 设置弹层「创建此地图」→ 入库并打开
   replaceCurrent(json: unknown, srcName: string): void; // 设置弹层「导入 JSON」→ 替换当前图内容（可撤销）
   exportPng(): void;                                    // 设置弹层「出图 PNG」
+  exportPlan(): ExportPlan | null;                      // 按现在的清晰度与取景偏好出图会得到什么；渲染器还没到手＝null
   exportFrames(): void;                                 // 时间轴「相位」浮层的「分帧出图」：逐相位各一张 PNG（战术图）
   resetToSample(): void;                                // 设置弹层「重置为内置示例」
   copyShareLink(): void;                                // 设置弹层「复制只读链接」：整张图压进 hash
@@ -194,6 +197,8 @@ export const helpOpenSig = signal(false);
 /* 历法弹层与本机模板（2026-08-19）：模板是建图时的模具，存 localStorage，见 data/calstore 头注 */
 export const calOverlaySig = signal(false);
 export const calTemplatesSig = signal<CalTemplate[]>([]);
+/** 历法弹层刚存下的那一份（每存一次换一个对象）：新建面板据此选上它 */
+export const calSavedSig = signal<{ id: string } | null>(null);
 /** 启动时把本机模板灌进信号（boot 调用一次） */
 export function initCalTemplates(): void { calTemplatesSig.value = loadTemplates(); }
 /** 界面偏好弹层（本机偏好，图库页与图内设置两处进）与图库页的导入弹层 */
@@ -201,6 +206,10 @@ export const prefsOpenSig = signal(false);
 export const importOpenSig = signal(false);
 /** 导入高程栅格弹层（图库页「📥 导入」的第三张卡） */
 export const demImportSig = signal(false);
+/** 高程正在导入（弹层写）：这时关弹层＝丢掉几分钟的活，只认弹层里的「取消导入」 */
+export const demBusySig = signal(false);
+/** 关高程导入弹层（✕、关闭、点遮罩、Esc 都走它）；导入中不关 */
+export function closeDemImport(): void { if (!demBusySig.peek()) demImportSig.value = false; }
 /* GeoJSON 导入弹层：扫描结果与字段映射在弹层里定，转换与入库全留外壳。
    外部历史地理数据多禁再分发——只在本机转换，一个字节都不进仓库。 */
 export interface GeoImportReq {
@@ -683,7 +692,7 @@ export function linkFreeNow(): boolean { const t = linkTypeSig.value; return t =
    material.shadeGain 之上；屏幕与出图同用）。本机 localStorage 持久化、不入存档；
    boot 读写存储并把 data-theme/data-den 落到 #app。 —— */
 export const RELIEF_STEPS = [0.5, 1, 1.5, 2] as const;
-/** exportFrame＝出图取景：false 屏上所见、true 整幅（临时取景到恰好装下图廓，图名、比例尺与图例跟着图廓走） */
+/** exportFrame＝出图取景：false 当前视野、true 整幅（临时取景到恰好装下图廓，图名、比例尺与图例跟着图廓走） */
 export interface UiPrefs { theme: "light" | "dark"; den: "loose" | "tight"; legend: boolean; exportScale: number; relief: number; exportFrame: boolean }
 export const uiPrefsSig = signal<UiPrefs>({ theme: "light", den: "loose", legend: true, exportScale: 1, relief: 1, exportFrame: false });
 export function setUiPrefs(p: Partial<UiPrefs>): void { uiPrefsSig.value = { ...uiPrefsSig.peek(), ...p }; }

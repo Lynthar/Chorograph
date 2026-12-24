@@ -82,7 +82,7 @@ describe("常量与旧实现深度一致", () => {
       assert.strictEqual(C.PRESETS[k].vision, ["军事", "战术", "全部"].includes(k) ? 1 : undefined, `预设「${k}」vision 白名单`);
       assert.strictEqual(C.PRESETS[k].wall, ["军事", "战术", "全部"].includes(k) ? 1 : undefined, `预设「${k}」wall 白名单（柱B）`);
       assert.strictEqual(C.PRESETS[k].rail, C.PRESETS[k].road, `预设「${k}」轨道随道路一起开关`);
-      assert.strictEqual(C.PRESETS[k].radar, ["军事", "战术"].includes(k) ? 1 : undefined, `预设「${k}」radar 白名单（视域第二批）`);
+      assert.strictEqual(C.PRESETS[k].radar, ["全部", "军事", "战术"].includes(k) ? 1 : undefined, `预设「${k}」radar 白名单（视域第二批）`);
       assert.strictEqual(C.PRESETS[k].spots, ["地理", "战术", "全部"].includes(k) ? 1 : undefined, `预设「${k}」spots 白名单（标高点随等高线走）`);
     }
     assert.strictEqual(C.PRESETS.战术.contour, 1, "战术预设应含等高线（白名单成员须真在,防豁免空转）");

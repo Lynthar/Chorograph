@@ -59,6 +59,11 @@ export function demTacSide(b: BBox): { side: number; short: number; grown: boole
   return { side: Math.max(TAC_DIA_KM[0], Math.min(TAC_DIA_KM[1], short)), short, grown: short < TAC_DIA_KM[0] };
 }
 
+/** 战略图是球面，图幅收在 ±180° 之内（core/world.clampWorldBBox）：栅格越过去的那一半会被悄悄切掉，所以不给导，说该怎么办。
+    全球栅格按像素中心配准时两头各多出半个像素，不算越过。没有问题＝null */
+export const demLonIssue = (b: BBox, kind: DemKind): string | null => kind === "strategic" && (b.lonMin < -180.5 || b.lonMax > 180.5)
+  ? "栅格的范围跨过了 180° 经线，战略图不支持。先用 GDAL 把经度换成 -180 ~ 180，或裁成 180° 经线一侧的一块再导入；范围不大的可以选战术图" : null;
+
 /**
  * 按栅格范围建一张空白图（地形初稿＝快照、侵蚀关闭、没有起伏）。战术图以范围中心为中心、边长取较短边（钳进战术图的边长范围），
  * 方图整个落在数据里，较长方向两头不进图；

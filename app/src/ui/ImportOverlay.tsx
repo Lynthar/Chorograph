@@ -1,7 +1,7 @@
 /* 导入弹层（图库页「📥 导入」）：舆图存档 .json 作为新图加入图库，GeoJSON 进字段映射弹层，高程栅格进它自己的弹层。
    前两张卡的标题沿用旧入口名，与图内设置的同名入口对得上。 */
 import { useRef } from "preact/hooks";
-import { useModalFocus } from "./modal.ts";
+import { scrimProps, useModalFocus } from "./modal.ts";
 import { demImportSig, importOpenSig, libActionsSig } from "../app/state.ts";
 
 const close = (): void => { importOpenSig.value = false; };
@@ -68,7 +68,7 @@ function ImportCard() {
 export function ImportOverlay() {
   if (!importOpenSig.value) return null;   // 真卸载：useModalFocus 的清理靠它跑
   return (
-    <div id="importer" class="scrim open" onClick={e => { if (e.target === e.currentTarget) close(); }}>
+    <div id="importer" class="scrim open" {...scrimProps(close)}>
       <ImportCard />
     </div>
   );

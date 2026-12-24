@@ -57,3 +57,10 @@ export function useEscClose(close: () => void): void {
     return () => removeEventListener("keydown", onKey, true);
   }, []);
 }
+let onScrim = false;   // 最近一次按下是不是落在遮罩上
+/** 点遮罩关弹层：挂在 .scrim 上，按下的那一下就在遮罩上才算。
+    从输入框往外拖选文字、在遮罩上松手，click 也落在遮罩上（两头的共同祖先），只看 click 会把弹层连同填的内容一起关掉 */
+export const scrimProps = (close: () => void) => ({
+  onPointerDown: (e: Event): void => { onScrim = e.target === e.currentTarget; },
+  onClick: (e: Event): void => { if (onScrim && e.target === e.currentTarget) close(); }
+});

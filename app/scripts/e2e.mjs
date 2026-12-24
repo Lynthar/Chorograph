@@ -297,9 +297,7 @@ const view0 = await evalJs(VIEW), vp = await evalJs(`(r => [Math.round(r.width *
 const pngView = await exportOnce("屏上所见");
 if (pngView.w !== vp[0] || pngView.h !== vp[1]) errors.push(`屏上所见出图 ${pngView.w}×${pngView.h}，可见区 ${vp[0]}×${vp[1]}`);
 await evalJs(`document.getElementById('btnSettings').click()`);
-await until("设置弹层（改取景）", `!!document.getElementById('sw_prefs')`);
-await evalJs(`document.getElementById('sw_prefs').click()`);
-await until("界面偏好弹层（取景）", `document.querySelectorAll('[aria-labelledby="sw_frame_lab"] button').length === 2`);
+await until("设置弹层（改取景）", `document.querySelectorAll('[aria-labelledby="sw_frame_lab"] button').length === 2`);
 await evalJs(`[...document.querySelectorAll('[aria-labelledby="sw_frame_lab"] button')].find(b => b.textContent === '整幅').click()`);
 await evalJs(`document.querySelector('.x[aria-label="关闭"]')?.click()`);
 const pngWhole = await exportOnce("整幅");

@@ -7,36 +7,51 @@
    · create＝从图库新建（隐藏数据区与应用钮）；带**实时尺度读数**（格边/最小笔刷/档数——
      物理在创建那一刻可见、可谈、然后定死，与「地势定形」同一个可读性哲学）。
    卡片以 token 为 key 整体重挂=每次打开重灌表单。 */
-import { useEffect, useRef, useState } from "preact/hooks";
-import { blankWorld, clampWorldBBox, genRiverKey, genTerrKey, WORLD_KM_PER_DEG, WORLD_RADIUS_KM, type BlankWorldSpec } from "../core/world.ts";
-import { blankTacticalWorld, lonRefLock, TAC_DIA_KM, TAC_KM_PER_DEG, TPL_DIA_MAX_KM, type BlankTacSpec } from "../core/tactical.ts";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { appForm, applyForm, carriedMeta, createForm, gen2Offered, newTerrain, newWorld, riverCount, sizeMeta, sizeReadout, snapBox, v2Style, type CreateCtx, type Form, type FormKey } from "../app/settingsform.ts";
+import { WORLD_KM_PER_DEG, WORLD_RADIUS_KM } from "../core/world.ts";
+import { lonRefLock, TAC_DIA_KM, tacDiaClamp, TPL_DIA_MAX_KM } from "../core/tactical.ts";
 import { TPL_NAME, TPL_ORDER, tplOf } from "../core/battlefield.ts";
 import { GEN_SEED_MAX } from "../core/terrain.ts";
 import { GEN2_SEED_MAX, isGen2, LAND_RANGE, landFrac, type Gen2Style } from "../core/gen2.ts";
-
-import { calOf, parseYearForm } from "../core/calendar.ts";
+import { calOf } from "../core/calendar.ts";
 import { DEFAULT_BBOX } from "../core/types.ts";
-import type { CalendarCfg, Climate, GenStyle, MarkShape, Meta, TerrainMode, TplKind, WorldModel } from "../core/types.ts";
+import type { MarkShape, Meta } from "../core/types.ts";
 import { CLIMATE, CLIMATE_ORDER, MARK_PX, MARK_SHAPES, PERIOD_NAME } from "../core/constants.ts";
 import { SNOW_M, exagFor, exagSetOf } from "../render/material.ts";
-import { errText, tget } from "../core/util.ts";
+import { errText } from "../core/util.ts";
 import { gridGeom, gridStepDeg } from "../core/grid.ts";
 import { frameLonRef, kmPerDeg, flatKmPerDeg, lonRefOf } from "../core/geo.ts";
-import { brushRadiusCells, brushActualKm, fmtBrushKm, BRUSH_NOTCHES } from "../core/brush.ts";
-import { calOverlaySig, calTemplatesSig, closeSettings, edgeSeaSig, libActionsSig, mutateWorld, prefsOpenSig, selSig, settingsSig, showToast, worldSig, readOnlySig, type SettingsMode } from "../app/state.ts";
-import { regenRivers, setErodeMode, setLonRef } from "../app/editops.ts";
-import { calendarOf, pickCalendarCfg } from "../data/calstore.ts";
+import { fmtBrushKm } from "../core/brush.ts";
+import { calOverlaySig, calSavedSig, calTemplatesSig, closeSettings, edgeSeaSig, isTacSig, libActionsSig, prefsOpenSig, rendererSig, setUiPrefs, settingsSig, showToast, uiPrefsSig, worldSig, readOnlySig, type SettingsMode } from "../app/state.ts";
+import { pickCalendarCfg } from "../data/calstore.ts";
 import { fmtBytes, requestPersist, storageState, type StorageState } from "../data/persist.ts";
-import { useModalFocus } from "./modal.ts";
+import { scrimProps, useModalFocus } from "./modal.ts";
 import { snapNumInput } from "./numfield.ts";
 import { calendarOptions } from "./calendarOptions.tsx";
 import { ERODE_MODES, erodeMode, workScaleOf, type ErodeMode } from "../core/erode.ts";
 
 const randSeed = (v2: boolean) => Math.floor(Math.random() * (v2 ? GEN2_SEED_MAX : GEN_SEED_MAX)) + 1;
-/** 风格值归一：v2 只认三档（v1 的「群岛」带过来记作群岛、其余记作单块大陆），v1 只认旧两档 */
-const v2Style = (st: unknown): Gen2Style => st === "multi" || st === "isles" ? st : st === "archipelago" ? "isles" : "mono";
-const v1Style = (st: unknown): GenStyle => st === "archipelago" ? "archipelago" : "continent";
 const GEN2_STYLES: [Gen2Style, string][] = [["mono", "单块大陆"], ["multi", "多块大陆"], ["isles", "群岛"]];
+
+/** 表单的每一项在哪个控件上（单选组取选中的那一个）。某一刻没渲染的行读出来就没有这一项，落值那边当「不动」 */
+const CTRL: Record<FormKey, string> = {
+  名称: "#sw_name", vault: "#sw_vault", terrain: "[name=sw_terr]:checked", genStyle: "#sw_genstyle", genSeed: "#sw_genseed",
+  genLand: "#sw_genland", genMtn: "#sw_genmtn", genIsl: "#sw_genisl", genRiv: "#sw_genriv", genWater: "#sw_genwater",
+  relief: "#sw_relief", climate: "#sw_climate", contourM: "#sw_contourm", period: "[name=sw_period]:checked", lonRef: "#sw_lonref",
+  outside: "[name=sw_out]:checked", exag: "#sw_exag", erode: "[name=sw_erode]:checked", mark: "[name=sw_mark]:checked", markPx: "#sw_markpx",
+  mn_sq: "#sw_mn_sq", mn_ci: "#sw_mn_ci", mn_tri: "#sw_mn_tri", era: "#sw_era_app",
+  model: "[name=sw_model]:checked", radius: "#sw_radius", kmdeg: "#sw_kmdeg", lonMin: "#sw_lonmin", lonMax: "#sw_lonmax", latMin: "#sw_latmin", latMax: "#sw_latmax",
+  clon: "#sw_clon", clat: "#sw_clat", dia: "#sw_dia", byear: "#sw_byear", tpl: "#sw_tpl", tplSeed: "#sw_tplseed", cal: "#sw_calkind"
+};
+function readForm(box: HTMLElement | null): Form {
+  const v: Form = {};
+  if (box) for (const k of Object.keys(CTRL) as FormKey[]) {
+    const el = box.querySelector<HTMLInputElement | HTMLSelectElement>(CTRL[k]);
+    if (el) v[k] = el.type === "checkbox" ? ((el as HTMLInputElement).checked ? "1" : "") : el.value;
+  }
+  return v;
+}
 
 /** 「晕渲夸张」下拉的档（倍）；档外的存档值另立「（自定义）」一项 */
 const EXAG_CHOICES = [1, 2, 4, 8, 16, 32, 64, 128];
@@ -81,7 +96,7 @@ function ErodeRow({ cur }: { cur: ErodeMode }) {
   return (
     <div class="setrow" role="group" aria-labelledby="sw_erode_lab"><label id="sw_erode_lab">侵蚀计算</label>
       {(Object.keys(ERODE_MODES) as ErodeMode[]).map(k => <label key={k}><input type="radio" name="sw_erode" value={k} defaultChecked={cur === k} /> {ERODE_MODES[k].名}</label>)}
-      <span class="sub" title="自动＝每次涂改后整图重算，松笔后算完落地换成刻出沟谷的真形；手动＝笔落即最终，涂改叠在侵蚀过的地形上，在地形工具里点「侵蚀」才把它们收进底图重算；关闭＝不侵蚀，没有细分与沟谷（DEM 导入或纯手工雕刻用）。从自动改成手动，已有的地形不变">手动＝笔落即最终，点「侵蚀」才重算；随时可改</span>
+      <span class="sub" title="自动＝每次涂改后整图重算，松笔后算完落地换成刻出沟谷的真形；手动＝笔落即最终，涂改叠在侵蚀过的地形上，在地形工具里点「侵蚀」才把它们收进底图重算；关闭＝不侵蚀，没有细分与沟谷（导入的高程或纯手工雕刻用）。从自动改成手动，已有的地形不变">手动＝笔落即最终，点「侵蚀」才重算；随时可改</span>
     </div>
   );
 }
@@ -100,14 +115,6 @@ function LonRefRow({ on, lock, kmLon, create }: { on: boolean; lock: boolean; km
   );
 }
 
-/** 一份 meta 的笔刷兑现读数（创建面板实时行与 app 摘要共用）：格边/最小档实得/互异档数 */
-function brushReadout(mm: Meta): { cellKm: number; minKm: number; distinct: number } {
-  const cellKm = gridStepDeg(mm) * kmPerDeg(mm);
-  const rs = new Set<number>();
-  for (let n = 1; n <= BRUSH_NOTCHES; n++) rs.add(brushRadiusCells(mm, "terrain", n));
-  return { cellKm, minKm: brushActualKm(mm, "terrain", brushRadiusCells(mm, "terrain", 1)), distinct: rs.size };
-}
-
 function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
   const create = mode === "create";
   const world = worldSig.value;
@@ -121,127 +128,69 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
   const geoRef = useRef<HTMLInputElement>(null);
   /* 新建的图种（柱B）：战略图（世界/疆域，按年）／战术战场（一战，按日与时，**恒平面**） */
   const [tacNew, setTacNew] = useState(create && !!base && base.mapKind === "tactical");
-  /* 地形初稿联动（对齐旧 syncTerrDraftUI）：仅 auto 显示生成参数行；旧初稿只有正用时显形。
-     ⚠ 未知/旧 id（如改名前的示例大陆）一律归 "sample"＝与 seedTerrain 的兜底分派同判——
-     否则四个单选无一命中，readSettings 落回 "auto"，「打开设置只调起伏点应用」就把整块大陆
-     静默换成随机种子的程序化地形（真实存档踩到，同 sw_relief 首项抹值之症） */
-  // 纯新建的缺省随图种：战术战场取空白平原（自动生成按图幅取形，任何战场都是一座环海孤岛）
-  const terrOf = (tac: boolean): string => {
-    if (!base) return tac ? "plain" : "auto";
-    const t = ["auto", "plain", "island", "sample", "snapshot"].includes(base.terrain as string) ? base.terrain as string : "sample";
-    /* 新建的图拿不到别的图的底稿：模板图照同一个模板重新生成（只战术战场有），母图快照退回空白平原 */
-    return create && t === "snapshot" ? (tac && tplOf(base) ? "tpl" : "plain") : t;
-  };
-  const [terr, setTerr] = useState<string>(() => terrOf(tacNew));
-  const pickKind = (tac: boolean): void => { setTacNew(tac); setTerr(terrOf(tac)); };
-  /* 生成器版本：战略图新建、既有战略图这次才切到自动生成，一律第二版（三档 + 两个滑杆）；
-     已是 v1 自动生成的图与战术图仍给旧两档——v1 图永远按 v1 打开，两版风格不混排 */
-  const gen2On = create ? !tacNew : m.mapKind !== "tactical" && (m.terrain !== "auto" || m.genVer === 2);
+  const gen2On = create ? !tacNew : gen2Offered(m);
   /* 缺省种子每次打开只抽一次：种子框非受控、没动过时显示值跟着 defaultValue 走，每次重绘重抽＝拖滑杆种子跟着变 */
   const [seed0] = useState(() => randSeed(gen2On));
-  /* 纪年历法（双轨）：create 可选 架空自定义/真实地球；既有图锁定（改 kind/月长会错位已存日戳），纪元前缀可改 */
-  /* 历法自 2026-08-19 改「选模板」：下拉值＝earth / default（内置 12×30，缺省不落盘）/ 模板 id。
-     架空历法的细节在图库页「📅 历法」里编，那里才有月名、逐月月长、一日的时与分这些。 */
-  /* ⚠ 「以此参数新建」带进来的历法必须有个自己的选项：档外值在下拉里无一命中＝浏览器选首项，
-     于是「以此参数新建」会把原图的历法静默换成默认 12×30（同 sw_relief 抹值那一类坑，见表单坑位）。 */
+  /** 各控件的预填 */
+  const shown: Form = create ? createForm(base, tacNew, seed0, String((world?.meta || {}).vault || "")) : appForm(m, seed0);
+  /* 打开那一刻从控件读到的值：「应用」只写与它不同的项。取控件上的而不是 shown——滑杆会把档外值吸到最近一格 */
+  const was = useRef<Form>({});
+  useLayoutEffect(() => { was.current = readForm(box.current); }, []);
+  /* 地形初稿：选中哪一项是受控的（生成参数那几行、模板那一行随它出没）；底稿类的几项（示例、环岛、底稿）按存着的那一项出，选走了还点得回来 */
+  const [terr, setTerr] = useState<string>(shown.terrain!);
+  const pickKind = (tac: boolean): void => { setTacNew(tac); setTerr(newTerrain(base, tac)); };
+  /* 纪年历法：下拉值＝earth / default（内置 12×30，缺省不落盘）/ 模板 id / keep（「以此参数新建」带进来的）。
+     ⚠ 带进来的历法必须有自己的选项：档外值在下拉里无一命中＝浏览器选首项，原图的历法就静默换成默认的 */
   const baseCalKeep = create && base && base.calendar && (base.calendar.kind !== "earth")
     && Object.keys(pickCalendarCfg(base.calendar)).length > 0;
   const [calSel, setCalSel] = useState<string>(
     create && base && (base.calendar || {}).kind === "earth" ? "earth" : (baseCalKeep ? "keep" : "default"));
   const calKind = calSel === "earth" ? "earth" : "custom";
+  /* 从这里开历法弹层存下的那一份，回来就选上它 */
+  useEffect(() => { calSavedSig.value = null; return calSavedSig.subscribe(s => { if (s) setCalSel(s.id); }); }, []);
   /* 实时尺度读数的重算扳机（表单非受控,onInput 冒泡到卡片容器时 bump 一下） */
   const [, setRoTick] = useState(0);
   const bumpRo = () => setRoTick(t => t + 1);
-  /* —— 数值框离焦即钳并**说出来**（2026-08-19 用户实报「直径仍能填很大的数，没有任何提示和限制，
-     还能输入数字之外的字符」）——
-     ⚠ HTML 的 `min/max` 只管校验与微调按钮，**拦不住键入**；而 `type=number` 打不进合法值时
-     `.value` 恒是空串（判据只能是 `validity.badInput`，同「数值字段的静默变形要报回执」之规）。
-     此前两条都只在建图那一刻由 core 的钳兜住＝用户填 9999 却拿到 140，全程零反馈。
-     现在：change（离焦/回车）即把合法值写回输入框，并在尺度读数下方留一句 ⚠ 回执。
-     ⚠ 挂 change 不挂 input——逐键钳会让「140」在敲到「1」时就跳成 20。 */
-  const [numWarn, setNumWarn] = useState("");
-  /* 世界形态改受控（2026-08-20）：形态决定哪一行出现，非受控 radio 拿不到「刚切过去」那一帧。
-     战术分支恒平面，故有效形态＝tacNew ? flat : model。 */
-  const [model, setModel] = useState<WorldModel>((base?.worldModel === "flat" ? "flat" : "sphere") as WorldModel);
-  const snapNum = (lo: number, hi: number, dflt: number, 名: string, unit = "") =>
-    (e: Event): void => { setNumWarn(snapNumInput(e.currentTarget as HTMLInputElement, lo, hi, dflt, 名, unit)); bumpRo(); };
-  /** 经纬四框是**一体**的（跨度红线管的是两两之差），故一处改动即整框过 clampWorldBBox 再写回 */
-  const snapBox = (): void => {
-    const el = box.current;
-    if (!el) return;
-    const g = (id: string, dflt: number): number => {
-      const i = el.querySelector<HTMLInputElement>("#" + id)!;
-      const v = parseFloat(i.value);
-      return i.validity.badInput || !isFinite(v) ? dflt : v;
-    };
-    const model = ((el.querySelector('[name=sw_model]:checked') as HTMLInputElement | null)?.value || "sphere") as WorldModel;
-    const raw = { lonMin: g("sw_lonmin", +d.lonMin), lonMax: g("sw_lonmax", +d.lonMax), latMin: g("sw_latmin", +d.latMin), latMax: g("sw_latmax", +d.latMax) };
-    const c = clampWorldBBox(model, raw);
-    let changed = false;
-    for (const k of ["lonMin", "lonMax", "latMin", "latMax"] as const) {
-      const i = el.querySelector<HTMLInputElement>("#sw_" + k.toLowerCase())!;
-      if (+i.value !== c[k] || i.validity.badInput) changed = true;
-      i.value = String(c[k]);
-    }
-    setNumWarn(changed ? `经纬范围已钳到 ${model === "flat" ? "平面上限（经跨 3600、纬跨 1700，与导入闸同线）" : "球面物理域（纬 ±90、经跨 ≤360）"}` : "");
+  /* 数值框离焦即钳并说出来：min/max 拦不住键入，打不进合法值时 .value 恒是空串。
+     ⚠ 挂 change 不挂 input——逐键钳会让「140」在敲到「1」时就跳成 20 */
+  const [numWarn, setNumWarn] = useState(() => create && base && base.bbox && !tacNew ? snapBox({ model: base.worldModel }, { lonMin: String(base.bbox.lonMin), lonMax: String(base.bbox.lonMax), latMin: String(base.bbox.latMin), latMax: String(base.bbox.latMax) }).note : "");
+  const snapNum = (lo: number, hi: number, k: FormKey, 名: string, unit = "") =>
+    (e: Event): void => { setNumWarn(snapNumInput(e.currentTarget as HTMLInputElement, lo, hi, +shown[k]!, 名, unit)); bumpRo(); };
+  /* 世界形态受控：它决定半径与每度里程哪一行出现。战术分支恒平面 */
+  const [model, setModel] = useState<string>(shown.model || "sphere");
+  /** 经纬四框一起收、写回框里、说出为什么（一处改动或换了形态都整框过一遍） */
+  const snapBoxes = (mdl: string): void => {
+    const { box: b, note } = snapBox({ ...readForm(box.current), model: mdl }, shown);
+    for (const k of ["lonMin", "lonMax", "latMin", "latMax"] as const) q<HTMLInputElement>(CTRL[k]).value = String(b[k]);
+    setNumWarn(note);
     bumpRo();
   };
+  const pickModel = (mdl: string): void => { setModel(mdl); snapBoxes(mdl); };
   const curCal = calOf(m.calendar);
-  /* 地势起伏的当前档：纯新建缺省 0.7、带预填/既有图取存档值（缺键=0=无）——档位落在 option 的 selected 上 */
-  const relCur = create ? (base ? (base.relief != null ? +base.relief : 0) : 0.7) : (m.relief != null ? +m.relief : 0);
   /* v2 自动生成不给「无」：起伏为 0 且无高程涂改时侵蚀整个不跑，山体只剩宏观网插值的光滑面。
      存档里已是 0 的 v2 图照列一项（悄悄换档＝点应用就换了观感），其余落在 0 上的改取自然 */
-  const v2Auto = gen2On && terr === "auto";
+  const relCur = +shown.relief!, v2Auto = gen2On && terr === "auto";
   /* 新建战术战场选了战场模板：同样不给「无」——底稿四百米一个样点，山坡上的细节全靠起伏与侵蚀补 */
   const tplOn = create && tacNew && terr === "tpl";
   const [relPick, setRelPick] = useState<number | null>(null);   // 本次在下拉里选的档：这一行随图种挪位会重挂，靠它留住
   const relWant = relPick ?? relCur, relKeep0 = !create && isGen2(m) && relCur === 0;
   const relShown = (v2Auto || tplOn) && relWant === 0 && !relKeep0 ? 0.7 : relWant;
-  const bb = (base && base.bbox) || { lonMin: 82, lonMax: 130, latMin: 22, latMax: 54 };
-  const d = base
-    ? { 名称: base.名称 || "新地图", model: base.worldModel || "sphere", radius: base.planetRadiusKm != null ? base.planetRadiusKm : 10000,
-        kmdeg: base.kmPerDeg != null ? String(base.kmPerDeg) : "", lonMin: bb.lonMin, lonMax: bb.lonMax, latMin: bb.latMin, latMax: bb.latMax,
-        genStyle: gen2On ? v2Style(base.genStyle) : v1Style(base.genStyle), genSeed: (base.genSeed as number | 0) || seed0,
-        genLand: base.genVer === 2 && base.genLand != null ? +base.genLand : 0.5, genMtn: base.genVer === 2 && base.genMtn != null ? +base.genMtn : 0.5,
-        genIsl: base.genVer === 2 && base.genIsl != null ? +base.genIsl : 0.5,
-        genRiv: base.genVer === 2 && base.genRiv != null ? +base.genRiv : 0.5, genWater: base.genVer === 2 && base.genWater != null ? +base.genWater : 0.5, vault: base.vault || "" }
-    : { 名称: "新地图", model: "sphere", radius: 10000, kmdeg: "", lonMin: 82, lonMax: 130, latMin: 22, latMax: 54,
-        genStyle: gen2On ? "mono" : "continent", genSeed: seed0, genLand: 0.5, genMtn: 0.5, genIsl: 0.5, genRiv: 0.5, genWater: 0.5, vault: String((worldSig.value?.meta || {}).vault || "") };
-  /* 战场模板：tplNow＝既有图是不是模板图；新建面板的预填取「以此参数新建」带来的那张图的模板与种子，没有就是河谷 */
-  const tplNow = create ? null : tplOf(m), impNow = !create && !tplNow && world?.terrainSnap?.src === "import", tplPre: TplKind = (base && tplOf(base)) || "valley";
+  /** 面板现在的值（首帧还没挂上时就是预填）；受控的两项取状态，控件要等这一帧画完才跟上 */
+  const now: Form = { ...shown, ...readForm(box.current), terrain: terr, model };
+  const ctx: CreateCtx = { tac: tacNew, from: base, shown, templates: calTemplatesSig.value };
+  const size = create ? sizeMeta(now, ctx) : m;
+  const tplNow = create ? null : tplOf(m), impNow = !create && !tplNow && world?.terrainSnap?.src === "import";   // 既有图的底稿是哪一种
+  const leftSnap = !create && shown.terrain === "snapshot" && terr !== "snapshot", rivers = leftSnap && world ? riverCount(world) : 0;
   const lonLock = !create && world ? lonRefLock(world) : false;   // 经度换算：锁在关的图（战略图、从平面母图生成的）不出这一行
-  const tplSeedPre = base && tplOf(base) && +(base.tplSeed as number) > 0 ? +(base.tplSeed as number) : seed0;
-  /* 战术分支预填（「以此参数新建」自战术图进来）：中心=图幅中心、直径=纬跨×每度里程 */
-  const tacPre = base && base.mapKind === "tactical" && base.bbox
-    ? { clon: +((base.bbox.lonMin + base.bbox.lonMax) / 2).toFixed(3), clat: +((base.bbox.latMin + base.bbox.latMax) / 2).toFixed(3),
-        dia: Math.max(TAC_DIA_KM[0], Math.min(TAC_DIA_KM[1], Math.round((base.bbox.latMax - base.bbox.latMin) * kmPerDeg(base)))) }
-    : { clon: 114, clat: 38, dia: 20 };
-  /* 平面世界的每度里程预填与留空兜底：既有档带了就用它，否则按预填半径换算——这正是原先
-     「留空＝按半径换算 2πR/360」那条**隐藏**兜底，半径行在平面下不再出现，故把它显式摆出来。 */
-  const flatKmDefault = +(2 * Math.PI * (+d.radius || 10000) / 360).toFixed(2);
-  const kmdegPre = d.kmdeg || String(flatKmDefault);
+  const tacDia = tacDiaClamp(parseFloat(now.dia!) || +shown.dia!);
   const bboxTip = model === "sphere"
-    ? "决定地形网格的边界，创建后锁定。整颗星球：经度 -180 ~ 180、纬度 -90 ~ 90；一块大陆大约跨 40° × 30°（缺省 82 ~ 130°E、22 ~ 54°N）。图幅越大地形格越粗：半径 10000 km 的星球上，缺省图幅约 7 km 一格，整球约 36 km 一格。自动生成暂不把东西两边接起来，整球图的经线接缝和南北两极会各留一圈海。球面钳在纬 ±90、经跨 ≤360"
-    : "决定地形网格的边界，创建后锁定。平面的度只是标尺：跨度 × 每度里程就是图幅的宽高，如 40° × 111 km ≈ 4400 km。图幅越大地形格越粗。钳在导入闸的红线上（经跨 3600、纬跨 1700）";
-
-  const inland = !!(base && base.outside === "land");
-  /* 气候档当前值：create 取预填、app 取本图；档外/缺键一律空串＝「未设定」（旧图观感不变） */
-  const climSrc = create ? base : m, climCur = climSrc && tget(CLIMATE, climSrc.climate as string) ? (climSrc.climate as string) : "";
+    ? "决定地形网格的边界，创建后锁定。整颗星球：经度 -180 ~ 180、纬度 -90 ~ 90；一块大陆大约跨 40° × 30°（缺省 82 ~ 130°E、22 ~ 54°N）。图幅越大地形格越粗：半径 10000 km 的星球上，缺省图幅约 7 km 一格，整球约 36 km 一格。自动生成暂不把东西两边接起来，整球图的经线接缝和南北两极会各留一圈海。跨 180° 经线的图幅不支持"
+    : "决定地形网格的边界，创建后锁定。平面的度只是标尺：跨度 × 每度里程就是图幅的宽高，如 40° × 111 km ≈ 4400 km。图幅越大地形格越粗。经跨最多 3600、纬跨最多 1700";
   const q = <T extends HTMLElement>(sel: string) => box.current!.querySelector<T>(sel)!;
-  /** 生成参数（新建 / 应用 / 换一换三处共用）：第二版带版本与五个滑杆，v1 只有旧两档 */
-  const readGen = (): Pick<Meta, "genStyle" | "genVer" | "genLand" | "genMtn" | "genIsl" | "genRiv" | "genWater"> => {
-    const st = q<HTMLSelectElement>("#sw_genstyle").value;
-    if (!gen2On) return { genStyle: v1Style(st) };
-    const sl = (id: string) => { const v = parseFloat(q<HTMLInputElement>("#" + id).value); return isFinite(v) ? Math.max(0, Math.min(1, v)) : 0.5; };
-    return { genStyle: v2Style(st), genVer: 2, genLand: sl("sw_genland"), genMtn: sl("sw_genmtn"), genIsl: sl("sw_genisl"), genRiv: sl("sw_genriv"), genWater: sl("sw_genwater") };
-  };
-  /** 风格下拉的当前值（非受控，卡片 onInput 重绘时现读）：群岛不读「近岸岛多少」，那一行随之收起 */
-  const styleNow = () => v2Style(box.current?.querySelector<HTMLSelectElement>("#sw_genstyle")?.value ?? d.genStyle);
   /** 「陆地占比」滑杆的实得读数（滑杆是档内位置，读数换算成本档的陆地占比） */
   const landPct = (): string => {
-    const el = box.current?.querySelector<HTMLInputElement>("#sw_genland"), st = box.current?.querySelector<HTMLSelectElement>("#sw_genstyle")?.value;
-    const sty = v2Style(st ?? d.genStyle), [lo, , hi] = LAND_RANGE[sty], t = el ? +el.value : d.genLand;
-    return `约 ${Math.round(100 * landFrac(sty, t))}%（${GEN2_STYLES.find(([v]) => v === v2Style(st ?? d.genStyle))![1]}一档在 ${Math.round(lo * 100)}%～${Math.round(hi * 100)}% 之间）`;
+    const sty = v2Style(now.genStyle), [lo, , hi] = LAND_RANGE[sty];
+    return `约 ${Math.round(100 * landFrac(sty, +now.genLand!))}%（${GEN2_STYLES.find(([v]) => v === sty)![1]}一档在 ${Math.round(lo * 100)}%～${Math.round(hi * 100)}% 之间）`;
   };
   /** 「地势起伏」一行：自动生成（v2）排在三个滑杆下、不给「无」，其余图排在最细等高距上方。普通函数返回节点，不是组件 */
   const reliefRow = () => {
@@ -251,13 +200,12 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
     const oddV = opts.some(([v]) => v === relCur) || (relCur === 0 && !relKeep0) ? null : relCur;
     /* 工作档 1 倍的自动生成图：中尺度已解出两格以上的山，起伏只许补两格以下的带，而这一档的防混叠门只放两格以上的——
        规则场里起伏恒为零，只有放大后的块层跟着变（读数、等高线不变），说明照实写 */
-    const mm = create ? formMeta() : m, gg = gridGeom(mm);
-    const relFlat = v2Auto && workScaleOf(mm, gg.cols, gg.rows) === 1;
+    const gg = gridGeom(size), relFlat = v2Auto && workScaleOf(size, gg.cols, gg.rows) === 1;
     const tip = (v2Auto ? "山脉多少与高低由上面的「山地多少」定，这里只管山里的细节。" : tplOn ? "山有多高由模板和种子定，这里只管山里的细节。" : "")
       + "在地形原有的高度上给山地加细碎起伏，越高越崎岖；侵蚀顺着起伏刻出沟谷，起伏越大沟谷越深。"
       + (v2Auto ? "自动生成的图没有「无」：不加起伏就不跑侵蚀，山体只剩一片光滑。" : tplOn ? "按模板生成的图不给「无」：模板的底稿四百米一个样点，更细的全靠起伏与侵蚀补。" : "选「无」不加起伏，图上没有高程涂改时也不跑侵蚀。")
       + (relFlat
-        ? `这张图格数多（${Math.round(gg.cols * gg.rows / 1e4)} 万格），侵蚀按原网格算、不再细分，两格（${fmtBrushKm(2 * gridStepDeg(mm) * kmPerDeg(mm))}）以上的山与谷已由生成器算好，这一档只改放大之后山坡上的细节：光标读数、等高线、标高点、视域都不跟着变。`
+        ? `这张图格数多（${Math.round(gg.cols * gg.rows / 1e4)} 万格），侵蚀按原网格算、不再细分，两格（${fmtBrushKm(2 * gridStepDeg(size) * kmPerDeg(size))}）以上的山与谷已由生成器算好，这一档只改放大之后山坡上的细节：光标读数、等高线、标高点、视域都不跟着变。`
         : "光标读数、等高线、标高点、视域都按改后的高程算；")
       + "你画的地形与高程涂改不受影响。只想让画面更立体，改界面偏好里的「山影深浅」";
     return (
@@ -272,220 +220,30 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
       </div>
     );
   };
-  /* readSettings 只在 create 模式调用（app 模式的尺度行是只读文本,q() 会因行不渲染而崩——
-     旧「display:none 僵尸输入」的续命法随冻结一起退役） */
-  const readSettings = (): BlankWorldSpec => {
-    /* ⚠ 行可能没渲染（形态互斥的那半边、战术分支的经纬四框）：一律「不在就退回预填值」，
-       不再靠 display:none 的僵尸输入撑住 querySelector!。 */
-    const num = (id: string, dflt: number) => {
-      const el = box.current!.querySelector<HTMLInputElement>("#" + id);
-      const v = el ? parseFloat(el.value) : NaN;
-      return isFinite(v) ? v : dflt;
-    };
-    let lonMin = num("sw_lonmin", +d.lonMin), lonMax = num("sw_lonmax", +d.lonMax),
-      latMin = num("sw_latmin", +d.latMin), latMax = num("sw_latmax", +d.latMax);
-    if (lonMax <= lonMin) lonMax = lonMin + 10;   // 倒置＝当没填（钳只保底不猜意图）
-    if (latMax <= latMin) latMax = latMin + 10;
-    const mdl: WorldModel = tacNew ? "flat" : model;          // 战场恒平面
-    const kmdegEl = box.current!.querySelector<HTMLInputElement>("#sw_kmdeg");
-    const kmdegRaw = kmdegEl ? kmdegEl.value.trim() : "";
-    const cm = num("sw_contourm", 0);   // 行只在战略新建 / 既有图渲染，不在＝退回 0＝不落盘
-    const spec: BlankWorldSpec = {
-      名称: q<HTMLInputElement>("#sw_name").value.trim() || "未命名世界",
-      contourM: cm > 0 ? cm : undefined,
-      worldModel: mdl,
-      /* 形态互斥＝只落该形态真读的那一项：球面只落半径（kmPerDeg 全仓一处不读）、平面只落每度里程。
-         ⚠ 战术分支不渲染每度里程行，取预填 d.kmdeg——「以此参数新建」自战场进来时要把 111.19 带过去；
-         预填为空即 null＝blankTacticalWorld 用它自己的缺省。 */
-      planetRadiusKm: mdl === "sphere" ? Math.max(100, num("sw_radius", +d.radius)) : undefined,
-      kmPerDeg: mdl === "sphere" ? null
-        : kmdegEl ? (kmdegRaw === "" ? flatKmDefault : Math.max(1, parseFloat(kmdegRaw) || flatKmDefault))
-          : (d.kmdeg ? Math.max(1, parseFloat(d.kmdeg) || 111) : null),
-      /* 尺寸硬上限走 core.clampWorldBBox 单一真源（blankWorld 里还会再钳一道＝幂等）：
-         此处先钳，是为了让下面那行实时尺度读数报的就是**真会建出来的**那张图 */
-      bbox: clampWorldBBox(mdl, { lonMin, lonMax, latMin, latMax }),
-      terrain: (((box.current!.querySelector('[name=sw_terr]:checked') as HTMLInputElement | null)?.value) || "auto") as TerrainMode,
-      ...readGen(),
-      genSeed: Math.max(1, parseInt(q<HTMLInputElement>("#sw_genseed").value, 10) || randSeed(gen2On)),
-      vault: q<HTMLInputElement>("#sw_vault").value.trim() || undefined
-    };
-    /* 地势起伏：0=无（不落盘）；两模式都有选择器 */
-    const relEl = box.current!.querySelector<HTMLSelectElement>("#sw_relief");
-    if (relEl) spec.relief = parseFloat(relEl.value) || 0;
-    const climEl = box.current!.querySelector<HTMLSelectElement>("#sw_climate");
-    if (climEl && tget(CLIMATE, climEl.value)) spec.climate = climEl.value as Climate;   // 「未设定」不落盘
-    /* 历法（仅 create 模式有选择器）：全默认（custom·SE·12×30）不落盘，保持旧档形状 */
-    const kindEl = box.current!.querySelector<HTMLSelectElement>("#sw_calkind");
-    if (kindEl) {
-      const c = kindEl.value === "keep" ? pickCalendarCfg((base && base.calendar) || {}) : calendarOf(kindEl.value, calTemplatesSig.peek());
-      if (c && Object.keys(c).length) spec.calendar = c;
-    }
-    return spec;
-  };
-  /* 应用到当前世界（app 模式）：只写**未冻结**的参数——名称/地形初稿/起伏/纪元前缀/库名。
-     尺度（形态/半径/每度里程/范围）创建后锁定,此处一律不读不写；旧「改范围→拆分涂改→视图
-     回中」链随之退役（splitOverridesToStep 已删）。 */
-  const apply = () => {
-    let riv = "" as "" | "new" | "gone";   // 写在 mutateWorld 的回调里：as 免得被收窄成字面量
-    let lonNote = "";
-    mutateWorld(w => {
-      const mm = w.meta, rk = genRiverKey(mm), tk = genTerrKey(mm);
-      mm.名称 = q<HTMLInputElement>("#sw_name").value.trim() || "未命名世界";
-      mm.terrain = (((box.current!.querySelector('[name=sw_terr]:checked') as HTMLInputElement | null)?.value) || "auto") as TerrainMode;
-      if (mm.terrain !== "snapshot") { delete w.terrainSnap; delete mm.tpl; delete mm.tplSeed; }   // 改选别的地形初稿＝不要这份底稿了（撤销能拿回来）
-      if (mm.terrain === "auto") {
-        mm.genSeed = Math.max(1, parseInt(q<HTMLInputElement>("#sw_genseed").value, 10) || randSeed(gen2On));
-        const g = readGen();
-        mm.genStyle = g.genStyle;
-        if (g.genVer === 2) { mm.genVer = 2; mm.genLand = g.genLand; mm.genMtn = g.genMtn; mm.genIsl = g.genIsl; mm.genRiv = g.genRiv; mm.genWater = g.genWater; }
-      } else {
-        if (mm.genSeed && mm.reliefSeed == null) mm.reliefSeed = mm.genSeed;   // 离开自动生成时留住起伏种子：不留＝落回种子 1，山整体换一套
-        delete mm.genSeed; delete mm.genStyle; delete mm.genVer; delete mm.genLand; delete mm.genMtn; delete mm.genIsl; delete mm.genRiv; delete mm.genWater;
-      }
-      const vault = q<HTMLInputElement>("#sw_vault").value.trim();
-      if (vault) mm.vault = vault; else delete mm.vault;
-      const relEl = box.current!.querySelector<HTMLSelectElement>("#sw_relief");
-      if (relEl) { const r = parseFloat(relEl.value) || 0; if (r > 0) mm.relief = r; else delete mm.relief; }   // 地势起伏（渲染层，可随时改）
-      const outEl = box.current!.querySelector<HTMLInputElement>("[name=sw_out]:checked");
-      if (outEl) { if (outEl.value === "land") mm.outside = "land"; else delete mm.outside; }   // 图幅外（缺键=海）
-      const climEl = box.current!.querySelector<HTMLSelectElement>("#sw_climate");
-      if (climEl) { if (tget(CLIMATE, climEl.value)) mm.climate = climEl.value as Climate; else delete mm.climate; }   // 气候档（缺键=出厂雪线）
-      const exEl = box.current!.querySelector<HTMLSelectElement>("#sw_exag");
-      if (exEl) { const v = parseFloat(exEl.value); if (v > 0) mm.exag = v; else delete mm.exag; }   // 晕渲夸张（缺键＝按格边自动；只动观感）
-      const cmEl = box.current!.querySelector<HTMLInputElement>("#sw_contourm");
-      if (cmEl) { const v = parseFloat(cmEl.value); if (v > 0) mm.contourM = v; else delete mm.contourM; }   // 最细等高距（缺键=10；只动观感）
-      const perEl = periodEl();
-      if (perEl) { if (perEl.value === "modern") mm.period = "modern"; else delete mm.period; }   // 时代（缺键=古代；改回古代只收起表单行，数据不动）
-      const mkEl = box.current!.querySelector<HTMLInputElement>("[name=sw_mark]:checked");
-      if (mkEl) {   // 记号大小（缺键＝自动）与形状含义（空的不落盘）
-        const v = Math.round(+(box.current!.querySelector<HTMLInputElement>("#sw_markpx")?.value ?? NaN));
-        if (mkEl.value === "hand" && isFinite(v)) mm.markPx = Math.min(MARK_PX[1], Math.max(MARK_PX[0], v)); else delete mm.markPx;
-        const mn: Partial<Record<MarkShape, string>> = {};
-        for (const k of Object.keys(MARK_SHAPES) as MarkShape[]) { const t = box.current!.querySelector<HTMLInputElement>("#sw_mn_" + k)?.value.trim(); if (t) mn[k] = t; }
-        if (Object.keys(mn).length) mm.markNames = mn; else delete mm.markNames;
-      }
-      const lrEl = box.current!.querySelector<HTMLInputElement>("#sw_lonref");
-      if (lrEl && setLonRef(w, lrEl.checked)) lonNote = lrEl.checked ? "；经度改按真实经度读写，已放的对象没有挪" : "；经度不再换算，已放的对象没有挪";
-      const erEl = box.current!.querySelector<HTMLInputElement>("[name=sw_erode]:checked");
-      if (erEl) setErodeMode(w, erEl.value === "base" || erEl.value === "none" ? erEl.value : "all");   // 侵蚀计算档（缺键＝自动）；换档连带侵蚀底图的记录
-      /* 纪元前缀（custom 既有图可改，纯显示层；kind/月长锁定不动）。默认 SE 不落盘 */
-      const eraEl = box.current!.querySelector<HTMLInputElement>("#sw_era_app");
-      if (eraEl) {
-        const ev = eraEl.value.trim();
-        const cc = { ...(mm.calendar || {}) } as CalendarCfg;
-        if (ev && ev !== "SE") cc.era = ev; else delete cc.era;
-        if (Object.keys(cc).length) mm.calendar = cc; else delete mm.calendar;
-      }
-      /* 河的参数变了才重画（没变就不动）：地形换了先用宏观河顶上、删改记录作废；只挪了两个河流滑杆，地形不变，host 按新滑杆重抽 */
-      if (genRiverKey(mm) !== rk) {
-        if (genTerrKey(mm) !== tk) { const r = regenRivers(w, true); riv = r.added ? "new" : r.removed ? "gone" : ""; }
-        else riv = "new";
-      }
-    }, { grid: "ifChanged" });
-    if (riv && selSig.peek()?.kind === "edge") selSig.value = null;   // 连线按下标选中，换河之后下标指向别的线
-    closeSettings();
-    showToast((!riv ? "已应用到当前世界" : riv === "new" ? "已应用到当前世界，河流按新参数重画" : "已应用到当前世界，自动生成的河一并撤下") + lonNote, { undo: true });
-  };
-  /* 战术战场参数（仅 create + 战术分支）：中心经纬 + 直径 + 战役年份 + 等高距。
-     ⚠ 战场恒平面：不再收世界形态/星球半径;每度里程缺省 111.19（core 兜底） */
-  const readTacSettings = (): BlankTacSpec => {
-    const s = readSettings();
-    const num = (id: string, dflt: number) => { const v = parseFloat(q<HTMLInputElement>("#" + id).value); return isFinite(v) ? v : dflt; };
-    const cal = calOf(s.calendar);
-    const yr = parseYearForm(cal, q<HTMLInputElement>("#sw_byear").value);
-    const cm = num("sw_contourm", 0);
-    /* 战场模板：单选项的值不是一种 TerrainMode，换成模板键交给 blankTacticalWorld（它把地形初稿记成 snapshot） */
-    const tplEl = box.current!.querySelector<HTMLSelectElement>("#sw_tpl");
-    const tk = (s.terrain as string) === "tpl" && tplEl && tget(TPL_NAME, tplEl.value) ? tplEl.value as TplKind : undefined;
-    return {
-      名称: s.名称, kmPerDeg: s.kmPerDeg,
-      lon: num("sw_clon", 114), lat: num("sw_clat", 38),
-      diaKm: num("sw_dia", 20),
-      battleYear: yr == null ? 0 : yr,
-      calendar: s.calendar, terrain: tk || (s.terrain as string) === "tpl" ? "plain" : s.terrain, genSeed: s.genSeed, genStyle: s.genStyle,
-      tpl: tk, tplSeed: tk ? Math.max(1, parseInt(q<HTMLInputElement>("#sw_tplseed").value, 10) || seed0) : undefined,
-      relief: s.relief, contourM: cm > 0 ? cm : undefined, vault: s.vault,
-      period: periodEl()?.value === "modern" ? "modern" : undefined,
-      lonRef: !!box.current!.querySelector<HTMLInputElement>("#sw_lonref")?.checked
-    };
-  };
-  /** 时代单选（战术图才渲染；不在＝古代） */
-  const periodEl = () => box.current!.querySelector<HTMLInputElement>("[name=sw_period]:checked");
+  const apply = () => { applyForm(readForm(box.current), was.current); closeSettings(); };
   const doNew = () => {
     if (!create) {
-      /* 以此参数新建＝换到 create 模式并带当前图 meta 预填（token +1＝卡片整体重挂重灌表单）。
+      /* 以此参数新建＝换到 create 模式，预填带上面板里改了还没应用的（token +1＝卡片整体重挂重灌表单）。
          尺寸在创建表单里可改——「创建时决定」的另一半：这里才是谈判尺寸的地方。 */
-      settingsSig.value = { mode: "create", token: ((settingsSig.peek() || { token: 0 }).token) + 1, from: { ...m } };
+      if (world) settingsSig.value = { mode: "create", token: ((settingsSig.peek() || { token: 0 }).token) + 1, from: carriedMeta(world, readForm(box.current), was.current) };
       return;
     }
-    const today = new Date().toISOString().slice(0, 10);
-    const w = tacNew ? blankTacticalWorld(readTacSettings(), today) : blankWorld(readSettings(), today);
+    const w = newWorld(readForm(box.current), ctx, new Date().toISOString().slice(0, 10));
     closeSettings();
     acts?.createWorld(w);
   };
-  /* 换一换（对齐旧 swReroll）：随机新种子；当前图正用 auto 则即时重算预览（可撤销） */
-  const reroll = () => {
-    const el = q<HTMLInputElement>("#sw_genseed");
-    el.value = String(randSeed(gen2On));
-    if (!create && (worldSig.peek()?.meta || {}).terrain === "auto") {
-      const seed = Math.max(1, parseInt(el.value, 10) || 1), g = readGen();
-      let riv = false as boolean;
-      mutateWorld(w => {
-        const rk = genRiverKey(w.meta);
-        w.meta.genSeed = seed; w.meta.genStyle = g.genStyle;
-        if (g.genVer === 2) { w.meta.genLand = g.genLand; w.meta.genMtn = g.genMtn; w.meta.genIsl = g.genIsl; w.meta.genRiv = g.genRiv; w.meta.genWater = g.genWater; }
-        if (genRiverKey(w.meta) !== rk) riv = regenRivers(w, true).added > 0;   // 换种子＝换地形：删改记录作废
-      }, { grid: true });
-      if (riv && selSig.peek()?.kind === "edge") selSig.value = null;
-      showToast(riv ? `已按种子 ${seed} 重生成地形与河流` : `已按种子 ${seed} 重生成地形`, { undo: true });   // 与「应用」同回执（此前静默）
-    }
-  };
+  /** 换一换：只换框里的数，与旁边的滑杆一样等点「应用」或「创建」 */
+  const reroll = (sel: string, v2: boolean) => { q<HTMLInputElement>(sel).value = String(randSeed(v2)); };
   /* app 模式的尺度摘要（只读;边长按纬跨×每度里程＝两种世界模型同式） */
   const scaleDesc = (): string => {
-    const b = m.bbox || DEFAULT_BBOX;
-    const ro = brushReadout(m);
+    const b = m.bbox || DEFAULT_BBOX, cell = `格边 ${fmtBrushKm(gridStepDeg(m) * kmPerDeg(m))}`;
     if (m.mapKind === "tactical") {
       const side = Math.round((b.latMax - b.latMin) * kmPerDeg(m));
-      return `${m.worldModel === "flat" ? "平面战场" : "球面战场（旧档）"} · 边长≈${side} km · 格边 ${fmtBrushKm(ro.cellKm)}`;
+      return `${m.worldModel === "flat" ? "平面战场" : "球面战场（旧档）"} · 边长≈${side} km · ${cell}`;
     }
     const md = m.worldModel === "flat" ? `平面 · 每度 ${Math.round(flatKmPerDeg(m))} km` : `球面 · 半径 ${m.planetRadiusKm != null ? m.planetRadiusKm : 10000} km`;
-    return `${md} · 经度 ${b.lonMin}~${b.lonMax}° · 纬度 ${b.latMin}~${b.latMax}° · 格边 ${fmtBrushKm(ro.cellKm)}`;
+    return `${md} · 经度 ${b.lonMin}~${b.lonMax}° · 纬度 ${b.latMin}~${b.latMax}° · ${cell}`;
   };
-  /* create 模式的实时尺度读数：格边/最小笔刷/档数——从当前表单值合成 meta 现算（纯函数现成）。
-     首帧 box 未挂,退回 d 默认值。 */
-  const gv = (id: string, dflt: number): number => {
-    const el = box.current?.querySelector<HTMLInputElement>("#" + id);
-    const v = el ? parseFloat(el.value) : NaN;
-    return isFinite(v) ? v : dflt;
-  };
-  /** 新建战术战场的边长（直径框现值，钳进范围） */
-  const tacDia = (): number => Math.max(TAC_DIA_KM[0], Math.min(TAC_DIA_KM[1], gv("sw_dia", tacPre.dia)));
-  const readoutText = (): string => {
-    if (tacNew) {
-      const tm = blankTacticalWorld({ lon: gv("sw_clon", tacPre.clon), lat: gv("sw_clat", tacPre.clat), diaKm: tacDia(), battleYear: 0 }, "").meta, ro = brushReadout(tm);
-      return `平面战场 · 边长 ${tacDia()} km ⇒ 网格 ${tm.gridN}×${tm.gridN} · 格边 ${fmtBrushKm(ro.cellKm)} · 最小笔刷实得 ${fmtBrushKm(ro.minKm)} · ${ro.distinct}/32 档`
-        + (ro.distinct < BRUSH_NOTCHES ? "——边长过约 160 km 格数封顶，格被放粗、相邻档并档" : "") + ` · 边长上限 ${TAC_DIA_KM[1]} km`;
-    }
-    const ro = brushReadout(formMeta());
-    return `格边 ${fmtBrushKm(ro.cellKm)} · 最小笔刷实得 ${fmtBrushKm(ro.minKm)} · ${ro.distinct}/32 档` +
-      (ro.distinct < BRUSH_NOTCHES ? "——图幅超出承诺域（宽 ≤约 1.39 万 km 且面积 ≤约 9000 万 km² 内 32 档全兑现），格被放粗、相邻档并档" : "");
-  };
-  /** 新建战略图的表单值合成的 meta（尺度读数与「地势起伏」的说明共用） */
-  function formMeta(): Meta {
-    /* 形态取受控 state（半径/每度里程两行按形态互斥出场，DOM 里只会有其中一个） */
-    const kmdegEl = box.current?.querySelector<HTMLInputElement>("#sw_kmdeg");
-    const kmdegRaw = kmdegEl ? kmdegEl.value.trim() : "";
-    const mm: Meta = {
-      worldModel: model,
-      planetRadiusKm: Math.max(100, gv("sw_radius", +d.radius)),
-      bbox: clampWorldBBox(model,
-        { lonMin: gv("sw_lonmin", +d.lonMin), lonMax: gv("sw_lonmax", +d.lonMax), latMin: gv("sw_latmin", +d.latMin), latMax: gv("sw_latmax", +d.latMax) })
-    };
-    if (model === "flat") mm.kmPerDeg = kmdegRaw === "" ? flatKmDefault : Math.max(1, parseFloat(kmdegRaw) || flatKmDefault);
-    if (!(mm.bbox!.lonMax > mm.bbox!.lonMin)) mm.bbox!.lonMax = mm.bbox!.lonMin + 10;
-    if (!(mm.bbox!.latMax > mm.bbox!.latMin)) mm.bbox!.latMax = mm.bbox!.latMin + 10;
-    return mm;
-  }
 
   /* 只读（分享/演示）：世界参数与一切写入动作整块让位，只留偏好入口 + 导出/出图/转发分享 */
   const ro = readOnlySig.value;
@@ -511,7 +269,7 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
       {!create && (
         <div class="setrow"><label>界面偏好</label>
           <button type="button" class="tbtn" id="sw_prefs" onClick={() => { prefsOpenSig.value = true; }}>⚙ 界面偏好…</button>
-          <span class="sub">主题、密度、山影深浅与出图清晰度、取景；本机所有地图共用</span>
+          <span class="sub">主题、密度、山影深浅；本机所有地图共用</span>
         </div>
       )}
       {!ro && <>
@@ -527,7 +285,7 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
       {/* 换图种即换默认名（key 换＝重挂）：战场叫「新地图」与标签打架；已输入的名字让位于图种切换 */}
       <div class="setrow"><label for="sw_name">{create && tacNew ? "战场名称" : "地图名称"}</label>
         <input type="text" id="sw_name" class="wide" key={create && tacNew ? "tacname" : "name"}
-          defaultValue={create && tacNew ? (base && base.mapKind === "tactical" ? d.名称 : "新战场") : d.名称} /></div>
+          defaultValue={shown.名称} /></div>
       {create && tacNew && (
         /* 图库新建恒为独立战场：跟随战略图的路径只在那张图里（看得见母图的经纬度） */
         <div class="setrow"><label>关联</label>
@@ -541,51 +299,50 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
         </div>
       )}
       {!create && world && lonLock !== false && (
-        <LonRefRow create={false} on={!!lonRefOf(m)} lock={lonLock === true} kmLon={kmPerDeg(m) * (lonRefOf(m) || frameLonRef(m.bbox || DEFAULT_BBOX)).k} />
+        <LonRefRow create={false} on={!!shown.lonRef} lock={lonLock === true} kmLon={kmPerDeg(m) * (lonRefOf(m) || frameLonRef(m.bbox || DEFAULT_BBOX)).k} />
       )}
-      {/* 形态互斥的两行真删、不留隐藏输入：readSettings 与 readoutText 一律「行不在就用预填值」 */}
+      {/* 形态互斥的两行真删、不留隐藏输入：行不在就按预填值算（app/settingsform） */}
       {create && !tacNew && (
         <>
           <div class="setrow" role="group" aria-labelledby="sw_model_lab"><label id="sw_model_lab">世界形态</label>
-            <label><input type="radio" name="sw_model" value="sphere" checked={model === "sphere"} onChange={() => { setModel("sphere"); bumpRo(); }} /> 球面星球（大圆距离）</label>
-            <label><input type="radio" name="sw_model" value="flat" checked={model === "flat"} onChange={() => { setModel("flat"); bumpRo(); }} /> 平面（直线距离）</label>
+            <label><input type="radio" name="sw_model" value="sphere" checked={model === "sphere"} onChange={() => pickModel("sphere")} /> 球面星球（大圆距离）</label>
+            <label><input type="radio" name="sw_model" value="flat" checked={model === "flat"} onChange={() => pickModel("flat")} /> 平面（直线距离）</label>
             <span class="sub" title="世界形态、星球半径（平面是每度里程）与经纬范围定下地图的尺度，创建后不能再改；要换就在设置里「以此参数新建」一张">这一组创建后锁定</span>
           </div>
           {model === "sphere"
-            ? <div class="setrow"><label for="sw_radius">星球半径 km</label><input type="number" id="sw_radius" min={WORLD_RADIUS_KM[0]} max={WORLD_RADIUS_KM[1]} step={100} defaultValue={String(d.radius)}
-                onChange={snapNum(WORLD_RADIUS_KM[0], WORLD_RADIUS_KM[1], 10000, "星球半径", " km")} /><span class="sub" title={`大圆距离与每度里程都由它定；钳 ${WORLD_RADIUS_KM[0]}~${WORLD_RADIUS_KM[1]}`}>地球≈6371</span></div>
-            : <div class="setrow"><label for="sw_kmdeg">每度里程 km/°</label><input type="number" id="sw_kmdeg" min={WORLD_KM_PER_DEG[0]} max={WORLD_KM_PER_DEG[1]} step={1} defaultValue={kmdegPre}
-                onChange={e => { const el = e.currentTarget as HTMLInputElement; if (el.value.trim() === "") { setNumWarn(""); bumpRo(); return; } snapNum(WORLD_KM_PER_DEG[0], WORLD_KM_PER_DEG[1], 111, "每度里程", " km")(e); }} /><span class="sub" title="平面世界一度折多少公里——直线距离与格边都由它定">地球口径 111.19；留空＝{kmdegPre}</span></div>}
-          <div class="setrow"><label>经度范围 °</label><input type="number" id="sw_lonmin" aria-label="经度范围 · 起" step={1} defaultValue={String(d.lonMin)} onChange={snapBox} /> ~ <input type="number" id="sw_lonmax" aria-label="经度范围 · 止" step={1} defaultValue={String(d.lonMax)} onChange={snapBox} />
+            ? <div class="setrow"><label for="sw_radius">星球半径 km</label><input type="number" id="sw_radius" min={WORLD_RADIUS_KM[0]} max={WORLD_RADIUS_KM[1]} step={100} defaultValue={shown.radius}
+                onChange={snapNum(WORLD_RADIUS_KM[0], WORLD_RADIUS_KM[1], "radius", "星球半径", " km")} /><span class="sub" title={`大圆距离与每度里程都由它定；钳 ${WORLD_RADIUS_KM[0]}~${WORLD_RADIUS_KM[1]}`}>地球≈6371</span></div>
+            : <div class="setrow"><label for="sw_kmdeg">每度里程 km/°</label><input type="number" id="sw_kmdeg" min={WORLD_KM_PER_DEG[0]} max={WORLD_KM_PER_DEG[1]} step={1} defaultValue={shown.kmdeg}
+                onChange={e => { const el = e.currentTarget as HTMLInputElement; if (el.value.trim() === "") { setNumWarn(""); bumpRo(); return; } snapNum(WORLD_KM_PER_DEG[0], WORLD_KM_PER_DEG[1], "kmdeg", "每度里程", " km")(e); }} /><span class="sub" title="平面世界一度折多少公里——直线距离与格边都由它定">地球口径 111.19；留空＝{shown.kmdeg}</span></div>}
+          <div class="setrow"><label>经度范围 °</label><input type="number" id="sw_lonmin" aria-label="经度范围 · 起" step={1} defaultValue={shown.lonMin} onChange={() => snapBoxes(model)} /> ~ <input type="number" id="sw_lonmax" aria-label="经度范围 · 止" step={1} defaultValue={shown.lonMax} onChange={() => snapBoxes(model)} />
             <span class="sub" title={bboxTip}>{model === "sphere" ? "西经填负数；整颗星球填 -180 ~ 180" : "度只是标尺：经跨 × 每度里程＝图宽"}</span></div>
-          <div class="setrow"><label>纬度范围 °</label><input type="number" id="sw_latmin" aria-label="纬度范围 · 起" step={1} defaultValue={String(d.latMin)} onChange={snapBox} /> ~ <input type="number" id="sw_latmax" aria-label="纬度范围 · 止" step={1} defaultValue={String(d.latMax)} onChange={snapBox} />
+          <div class="setrow"><label>纬度范围 °</label><input type="number" id="sw_latmin" aria-label="纬度范围 · 起" step={1} defaultValue={shown.latMin} onChange={() => snapBoxes(model)} /> ~ <input type="number" id="sw_latmax" aria-label="纬度范围 · 止" step={1} defaultValue={shown.latMax} onChange={() => snapBoxes(model)} />
             <span class="sub" title={bboxTip}>{model === "sphere" ? "南纬填负数；整颗星球填 -90 ~ 90" : "纬跨 × 每度里程＝图高"}</span></div>
         </>
       )}
       {create && tacNew && (
         <>
           <div class="setrow"><label>战场中心 °</label>
-            <input type="number" id="sw_clon" aria-label="中心经度" min={-360} max={360} step={0.001} defaultValue={String(tacPre.clon)} title="中心经度（东经为正）"
-              onChange={snapNum(-360, 360, 114, "中心经度", "°")} /> ,
-            <input type="number" id="sw_clat" aria-label="中心纬度" min={-85} max={85} step={0.001} defaultValue={String(tacPre.clat)} title="中心纬度（北纬为正）"
-              onChange={snapNum(-85, 85, 38, "中心纬度", "°")} />
+            <input type="number" id="sw_clon" aria-label="中心经度" min={-360} max={360} step={0.001} defaultValue={shown.clon} title="中心经度（东经为正）"
+              onChange={snapNum(-360, 360, "clon", "中心经度", "°")} /> ,
+            <input type="number" id="sw_clat" aria-label="中心纬度" min={-85} max={85} step={0.001} defaultValue={shown.clat} title="中心纬度（北纬为正）"
+              onChange={snapNum(-85, 85, "clat", "中心纬度", "°")} />
             <span class="sub" title={centerTip}>图幅正中的经纬度；与真实地理无关就随手填</span></div>
           <div class="setrow"><label for="sw_dia">战场直径 km</label>
-            <input type="number" id="sw_dia" min={TAC_DIA_KM[0]} max={TAC_DIA_KM[1]} step={1} defaultValue={String(tacPre.dia)}
+            <input type="number" id="sw_dia" min={TAC_DIA_KM[0]} max={TAC_DIA_KM[1]} step={1} defaultValue={shown.dia}
               onChange={e => {
-                snapNum(TAC_DIA_KM[0], TAC_DIA_KM[1], 60, "战场直径", " km")(e);
+                snapNum(TAC_DIA_KM[0], TAC_DIA_KM[1], "dia", "战场直径", " km")(e);
                 if (terr === "tpl" && +(e.currentTarget as HTMLInputElement).value > TPL_DIA_MAX_KM) { setTerr("plain"); setNumWarn(w => (w ? w + "；" : "") + `战场模板只到 ${TPL_DIA_MAX_KM} km，地形初稿改成了空白平原`); }
               }} />
             <span class="sub" title={`图幅边长（${TAC_DIA_KM[0]}~${TAC_DIA_KM[1]} km）。约 160 km 以内格边恒 100 m；再大总格数封顶，格边随边长放粗（1000 km 约 0.6 km 一格）。照真实经纬度放地点的图，图幅越大南北两端的东西向距离偏得越多`}>野战 15~40、会战 40~120、战役数百</span></div>
-          <LonRefRow create on={base && base.mapKind === "tactical" ? !!lonRefOf(base) : true} lock={false}
-            kmLon={(d.kmdeg ? Math.max(1, parseFloat(d.kmdeg) || 111) : TAC_KM_PER_DEG) * frameLonRef({ lonMin: 0, lonMax: 0, latMin: gv("sw_clat", tacPre.clat), latMax: gv("sw_clat", tacPre.clat) }).k} />
+          <LonRefRow create on={!!shown.lonRef} lock={false} kmLon={kmPerDeg(size) * frameLonRef(size.bbox!).k} />
         </>
       )}
       {/* 网格密度不是设置项：创建时按 core/grid.autoGridN 解算并盖章进 meta.gridN */}
       {create && (
         <>
           <div class="setrow"><label>尺度读数</label>
-            <span class="sub"><b>{readoutText()}</b></span>
+            <span class="sub"><b>{sizeReadout(size)}</b></span>
           </div>
           {numWarn && <div class="setrow"><label></label>
             <span class="sub" style={{ color: "var(--q-zhu)" }}>⚠ {numWarn}</span></div>}
@@ -595,68 +352,68 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
       <h4>地形</h4>
       <div class="setrow" role="group" aria-labelledby="sw_terr_lab"><label id="sw_terr_lab">地形初稿</label>
         {/* 新建战术战场不给「自动生成」（按图幅取形，任何战场都是一座环海的岛），给战场模板；「以此参数新建」自旧的自动生成战术图进来时照列 */}
-        {create && tacNew && <label title={tacDia() > TPL_DIA_MAX_KM ? `战场模板只到 ${TPL_DIA_MAX_KM} km；更大的图从空白平原开始，或在图库页导入高程` : "按战场的类型生成地形：选一种模板、给一颗种子"}><input type="radio" name="sw_terr" value="tpl" checked={terr === "tpl"} disabled={tacDia() > TPL_DIA_MAX_KM} onChange={() => setTerr("tpl")} /> 战场模板</label>}
-        {(!(create && tacNew) || terr === "auto") && <label><input type="radio" name="sw_terr" value="auto" checked={terr === "auto"} onChange={() => setTerr("auto")} /> 自动生成</label>}
+        {create && tacNew && <label title={tacDia > TPL_DIA_MAX_KM ? `战场模板只到 ${TPL_DIA_MAX_KM} km；更大的图从空白平原开始，或在图库页导入高程` : "按战场的类型生成地形：选一种模板、给一颗种子"}><input type="radio" name="sw_terr" value="tpl" checked={terr === "tpl"} disabled={tacDia > TPL_DIA_MAX_KM} onChange={() => setTerr("tpl")} /> 战场模板</label>}
+        {(!(create && tacNew) || shown.terrain === "auto") && <label><input type="radio" name="sw_terr" value="auto" checked={terr === "auto"} onChange={() => setTerr("auto")} /> 自动生成</label>}
         <label><input type="radio" name="sw_terr" value="plain" checked={terr === "plain"} onChange={() => setTerr("plain")} /> 空白平原</label>
-        {terr === "sample" && <label><input type="radio" name="sw_terr" value="sample" checked onChange={() => setTerr("sample")} /> 示例大陆</label>}
-        {terr === "island" && <label><input type="radio" name="sw_terr" value="island" checked onChange={() => setTerr("island")} /> 四海环岛</label>}
-        {terr === "snapshot" && (tplNow
-          ? <label title="建图时按战场模板生成的地形；改选别的项并应用＝不再用它"><input type="radio" name="sw_terr" value="snapshot" checked onChange={() => setTerr("snapshot")} /> 战场模板</label>
-          : impNow ? <label title="导入的高程与地类；改选别的项并应用＝不再用它"><input type="radio" name="sw_terr" value="snapshot" checked onChange={() => setTerr("snapshot")} /> 导入的高程</label>
-          : <label title="生成这张战术图时从母图取来的地形；改选别的项并应用＝不再用它"><input type="radio" name="sw_terr" value="snapshot" checked onChange={() => setTerr("snapshot")} /> 母图快照</label>)}
+        {shown.terrain === "sample" && <label><input type="radio" name="sw_terr" value="sample" checked={terr === "sample"} onChange={() => setTerr("sample")} /> 示例大陆</label>}
+        {shown.terrain === "island" && <label><input type="radio" name="sw_terr" value="island" checked={terr === "island"} onChange={() => setTerr("island")} /> 四海环岛</label>}
+        {shown.terrain === "snapshot" && (tplNow
+          ? <label title="建图时按战场模板生成的地形；改选别的项并应用＝不再用它"><input type="radio" name="sw_terr" value="snapshot" checked={terr === "snapshot"} onChange={() => setTerr("snapshot")} /> 战场模板</label>
+          : impNow ? <label title="导入的高程与地类；改选别的项并应用＝不再用它"><input type="radio" name="sw_terr" value="snapshot" checked={terr === "snapshot"} onChange={() => setTerr("snapshot")} /> 导入的高程</label>
+          : <label title="生成这张战术图时从母图取来的地形；改选别的项并应用＝不再用它"><input type="radio" name="sw_terr" value="snapshot" checked={terr === "snapshot"} onChange={() => setTerr("snapshot")} /> 母图快照</label>)}
         {terr === "snapshot" && tplNow
           ? <span class="sub" title="同一个模板、同一颗种子、同一个边长生成的是同一片地形；要换一片，用「以此参数新建」改种子另建一张">{TPL_NAME[tplNow]} · 种子 {String(m.tplSeed ?? 1)}，建图时按模板生成</span>
-          : <span class="sub" title="「自动生成」按种子程序化生成海岸线、山川与生态；编辑模式可继续涂改，涂改过的格子（terrainOverrides）始终压在初稿之上">只是底子，之后可继续涂改</span>}
+          : leftSnap ? <span class="sub">应用后原来的底稿就不用了，地形照新选的初稿来{rivers ? `；图上的 ${rivers} 条河留着，不要的自己删` : ""}。撤销可以拿回来</span>
+          : <span class="sub" title="「自动生成」按种子程序化生成海岸线、山川与生态；之后可以继续涂改，涂改过的地方始终压在初稿之上">只是底子，之后可继续涂改</span>}
       </div>
       {create && tacNew && <div class="setrow" style={{ display: tplOn ? "flex" : "none" }}><label for="sw_tpl">模板</label>
         {/* 初值落在 option 的 selected 上（同 sw_relief） */}
         <select id="sw_tpl" title="山口＝一道山岭横过战场，战场中心附近一处垭口；河谷＝一条大河沿谷地穿过战场，两侧是丘陵或山地；丘陵＝整片缓丘，一条小河穿过">
-          {TPL_ORDER.map(k => <option key={k} value={k} selected={tplPre === k}>{TPL_NAME[k]}</option>)}
+          {TPL_ORDER.map(k => <option key={k} value={k} selected={shown.tpl === k}>{TPL_NAME[k]}</option>)}
         </select>
-        <input type="number" id="sw_tplseed" aria-label="模板 · 种子" min={1} step={1} style={{ width: "6.5em" }} title="随机种子——同一个模板、同一颗种子、同一个边长，生成的是同一片地形" defaultValue={String(tplSeedPre)} />
-        <button type="button" class="tbtn" title="随机换一颗种子，生成另一片地形" onClick={() => { q<HTMLInputElement>("#sw_tplseed").value = String(randSeed(false)); }}>⟳ 换一换</button>
+        <input type="number" id="sw_tplseed" aria-label="模板 · 种子" min={1} step={1} style={{ width: "6.5em" }} title="随机种子——同一个模板、同一颗种子、同一个边长，生成的是同一片地形" defaultValue={shown.tplSeed} />
+        <button type="button" class="tbtn" title="随机换一颗种子，生成另一片地形" onClick={() => reroll("#sw_tplseed", false)}>⟳ 换一换</button>
         <span class="sub" title={`山有多高、河往哪流由模板和种子定，河画成普通的河流；建好之后照常涂改。创建时要算一会儿：边长 60 km 一两秒，140 km 十秒上下。模板只到 ${TPL_DIA_MAX_KM} km`}>山与河由模板和种子定；建好之后照常涂改</span>
       </div>}
       <div class="setrow" id="swGenRow" style={{ display: terr === "auto" ? "flex" : "none" }}><label>生成参数</label>
         {gen2On
           ? <select id="sw_genstyle" key="g2" aria-label="生成参数 · 风格" title="单块大陆＝一块主陆加近岸小岛；多块大陆＝两到四块大陆隔着海峡；群岛＝十几到几十个岛">
-              {GEN2_STYLES.map(([v, 名]) => <option key={v} value={v} selected={d.genStyle === v}>{名}</option>)}
+              {GEN2_STYLES.map(([v, 名]) => <option key={v} value={v} selected={shown.genStyle === v}>{名}</option>)}
             </select>
           : <select id="sw_genstyle" key="g1" aria-label="生成参数 · 风格" title="大陆=单块居中大陆；群岛=碎岸多湾的单块大陆">
-              <option value="continent" selected={d.genStyle === "continent"}>大陆</option>
-              <option value="archipelago" selected={d.genStyle === "archipelago"}>群岛</option>
+              <option value="continent" selected={shown.genStyle === "continent"}>大陆</option>
+              <option value="archipelago" selected={shown.genStyle === "archipelago"}>群岛</option>
             </select>}
-        <input type="number" id="sw_genseed" aria-label="生成参数 · 种子" min={1} step={1} style={{ width: "6.5em" }} title="随机种子——同一种子永远生成同一块大陆" defaultValue={String(d.genSeed)} />
-        <button type="button" class="tbtn" title="随机换一个种子，生成另一块大陆" onClick={reroll}>⟳ 换一换</button>
+        <input type="number" id="sw_genseed" aria-label="生成参数 · 种子" min={1} step={1} style={{ width: "6.5em" }} title="随机种子——同一种子永远生成同一块大陆" defaultValue={shown.genSeed} />
+        <button type="button" class="tbtn" title={create ? "随机换一个种子，生成另一块大陆" : "随机换一个种子，点「应用」才照它重新生成"} onClick={() => reroll("#sw_genseed", gen2On)}>⟳ 换一换</button>
       </div>
       {gen2On && <div class="setrow" style={{ display: terr === "auto" ? "flex" : "none" }}><label for="sw_genland">陆地占比</label>
-        <input type="range" id="sw_genland" min={0} max={1} step={0.05} defaultValue={String(d.genLand)} />
+        <input type="range" id="sw_genland" min={0} max={1} step={0.05} defaultValue={shown.genLand} />
         <span class="sub">{landPct()}</span></div>}
       {gen2On && <div class="setrow" style={{ display: terr === "auto" ? "flex" : "none" }}><label for="sw_genmtn">山地多少</label>
-        <input type="range" id="sw_genmtn" min={0} max={1} step={0.05} defaultValue={String(d.genMtn)} />
+        <input type="range" id="sw_genmtn" min={0} max={1} step={0.05} defaultValue={shown.genMtn} />
         <span class="sub">往右山脉更多、更高</span></div>}
-      {gen2On && <div class="setrow" style={{ display: terr === "auto" && styleNow() !== "isles" ? "flex" : "none" }}><label for="sw_genisl">近岸岛多少</label>
-        <input type="range" id="sw_genisl" min={0} max={1} step={0.05} defaultValue={String(d.genIsl)} />
+      {gen2On && <div class="setrow" style={{ display: terr === "auto" && v2Style(now.genStyle) !== "isles" ? "flex" : "none" }}><label for="sw_genisl">近岸岛多少</label>
+        <input type="range" id="sw_genisl" min={0} max={1} step={0.05} defaultValue={shown.genIsl} />
         <span class="sub" title="最左没有近岸岛，只剩海岸自己碎出的小岛与岛弧；群岛一档不用这个滑杆">往右大陆周边的岛更多</span></div>}
       {gen2On && <div class="setrow" style={{ display: terr === "auto" ? "flex" : "none" }}><label for="sw_genriv">河流多少</label>
-        <input type="range" id="sw_genriv" min={0} max={1} step={0.05} defaultValue={String(d.genRiv)} />
+        <input type="range" id="sw_genriv" min={0} max={1} step={0.05} defaultValue={shown.genRiv} />
         <span class="sub" title="河按水量画：降水多的地方河密，荒漠里只剩从湿润山区流进去的几条。河画成普通的河流，可以改名、改宽；改过的河归你，之后改生成参数重画时不替换它。这两个滑杆只管河，地形不变">往右连小河也画上</span></div>}
       {gen2On && <div class="setrow" style={{ display: terr === "auto" ? "flex" : "none" }}><label for="sw_genwater">水量</label>
-        <input type="range" id="sw_genwater" min={0} max={1} step={0.05} defaultValue={String(d.genWater)} />
+        <input type="range" id="sw_genwater" min={0} max={1} step={0.05} defaultValue={shown.genWater} />
         <span class="sub" title="按降水算出的径流整体放大或缩小：往右河面更宽，更多小支流够得上门槛画出来。只管画出来的河，地形与湖不变">往右河更宽、支流更多</span></div>}
       {v2Auto && reliefRow()}
       <div class="setrow"><label for="sw_climate">气候</label>
         {/* 初值落在 option 的 selected 上（同 sw_relief）；档外/缺键一律「未设定」＝旧图逐位不变 */}
         <select id="sw_climate">
-          <option value="" selected={!climCur}>{gen2On && terr === "auto" ? ((create ? model === "sphere" : m.worldModel !== "flat") ? "自动（按纬度带与干湿分区）" : `未设定（出厂配色 · 雪线 ${SNOW_M} m · 干旱处自动分区）`) : `未设定（出厂配色 · 雪线 ${SNOW_M} m · 不随纬度）`}</option>
-          {CLIMATE_ORDER.map(k => <option key={k} value={k} selected={climCur === k}>{CLIMATE[k].名}（{CLIMATE[k].treeM == null ? "无林" : `林线约 ${CLIMATE[k].treeM} m`} · 雪线约 {CLIMATE[k].snowM} m）</option>)}
+          <option value="" selected={!shown.climate}>{gen2On && terr === "auto" ? ((create ? model === "sphere" : m.worldModel !== "flat") ? "自动（按纬度带与干湿分区）" : `未设定（出厂配色 · 雪线 ${SNOW_M} m · 干旱处自动分区）`) : `未设定（出厂配色 · 雪线 ${SNOW_M} m · 不随纬度）`}</option>
+          {CLIMATE_ORDER.map(k => <option key={k} value={k} selected={shown.climate === k}>{CLIMATE[k].名}（{CLIMATE[k].treeM == null ? "无林" : `林线约 ${CLIMATE[k].treeM} m`} · 雪线约 {CLIMATE[k].snowM} m）</option>)}
         </select>
         <span class="sub" title={"林线以上手涂的森林画成高山草甸；球面图再随纬度在图幅内变化（高纬低、低纬高），平面图不随纬度。" + (gen2On && terr === "auto" ? "自动生成的图另按干湿分出干旱区，球面图选「自动」时还按纬度分带；" : "") + "地形工具的「气候」页可把某一片改涂成别的气候"}>定配色、林线与雪线；只动观感，随时可改</span>
       </div>
       {!v2Auto && reliefRow()}
-      {/* 战术新建的 readTacSettings 用 q() 读 #sw_contourm，缺行即抛：这一行在每个分支都要渲染 */}
       <div class="setrow"><label for="sw_contourm">最细等高距 米</label>
-        <input type="number" id="sw_contourm" min={0} step={5} defaultValue={base && base.contourM != null ? String(base.contourM) : ""} placeholder="留空＝10" />
+        <input type="number" id="sw_contourm" min={0} step={5} defaultValue={shown.contourM} placeholder="留空＝10" />
         <span class="sub" title="整幅同一时刻只有一套等高距，随缩放与地势自动在 10、20、50、100 米……里挑，每第 5 条加粗；这里定它最密到几米。平原为主的图常填 10，山地为主的填 50～100。只改画面">等高线最密到几米一条；缩小时自动变疏</span>
       </div>
       {!create && (() => {
@@ -669,19 +426,19 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
               {EXAG_CHOICES.map(v => <option key={v} value={String(v)} selected={cur === v}>{v} 倍</option>)}
               {cur != null && !EXAG_CHOICES.includes(cur) && <option value={String(cur)} selected>（自定义）{cur} 倍</option>}
             </select>
-            <span class="sub" title="放大看时坡度按真实值的几倍打光，缩到整幅时减半。自动＝按格子大小定：格子越粗，图上一格的坡越缓，夸张就越大，程序化地形靠它显出山形；用真实高程画的图坡度本来就对，选 1～8 倍更接近地图集。本机偏好「山影深浅」再乘在它上面">坡度按真实值的几倍打光；只改画面，随时可改</span>
+            <span class="sub" title="放大看时坡度按真实值的几倍打光，缩到整幅时减半。自动＝按格子大小定：格子越粗，图上一格的坡越缓，夸张就越大，程序化地形靠它显出山形；用真实高程画的图坡度本来就对，选 1～8 倍更接近地图集。只改画面，随时可改">山坡明暗的倍数，跟着这张图走；界面偏好里的「山影深浅」跟着这台机器走，两个相乘</span>
           </div>
         );
       })()}
       {!create && (
         /* 图幅外只定碰到图幅边的水体是海还是内陆湖；图廓外一律铺纸，与它无关 */
         <div class="setrow" role="group" aria-labelledby="sw_out_lab"><label id="sw_out_lab">图幅外</label>
-          <label><input type="radio" name="sw_out" value="sea" defaultChecked={!inland} /> 海</label>
-          <label><input type="radio" name="sw_out" value="land" defaultChecked={inland} /> 陆地</label>
+          <label><input type="radio" name="sw_out" value="sea" defaultChecked={shown.outside !== "land"} /> 海</label>
+          <label><input type="radio" name="sw_out" value="land" defaultChecked={shown.outside === "land"} /> 陆地</label>
           <span class="sub" title="选「海」：碰到图廓的水体水面按 0 米。选「陆地」：按内陆湖、水面取湖岸最低处——从内陆剪出来、湖被图廓切开的图选它。自动生成的海不受此项影响">碰到图廓的水算海还是湖；与图廓外画纸无关</span>
         </div>
       )}
-      {!create && !inland && edgeSeaSig.value > 0 && (
+      {!create && m.outside !== "land" && edgeSeaSig.value > 0 && (
         <div class="hint">图廓上有 {edgeSeaSig.value} 格水按海算（水面 0 m）。如果它们是被图廓切开的湖，把「图幅外」改成陆地。</div>
       )}
       {!create && <ErodeRow cur={erodeMode(m)} />}
@@ -699,7 +456,7 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
             </select>
             <button type="button" class="tbtn" title="自定义架空历法（月名/月长/每日时数）并命名存下"
               onClick={() => { calOverlaySig.value = true; }}>📅 编辑历法…</button>
-            <span class="sub" title="真实历法＝公元纪年（输入「前216」表公元前）、真实月长与闰年、1582 儒略→格里切换，战术图日程用真实日期。架空历法在「📅 历法」里自定月数、月长、月名与每日时数并命名存下，此处直接选用。更改历法会错位已保存的日戳">创建后锁定</span>
+            <span class="sub" title="真实历法＝公元纪年（输入「前216」表公元前）、真实月长与闰年、1582 儒略→格里切换，战术图日程用真实日期。架空历法在「📅 历法」里自定月数、月长、月名与每日时数并命名存下，此处直接选用。建好后不能换：换了历法，已经填的日期会全部错位">创建后锁定</span>
           </>
         ) : (curCal.kind === "earth"
           ? <span class="sub">真实地球历法（公元；儒略≤1582-10-04 / 格里≥10-15）——创建后锁定</span>
@@ -714,22 +471,21 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
           <input type="text" id="sw_byear" defaultValue="" placeholder={calKind === "earth" ? "如 前204 / 1815" : "如 3107"} />
           <span class="sub">时间轴锚在这一年；细节日期落图后在时间轴上拨</span></div>
       )}
-      {create && tacNew && <PeriodRow modern={!!(base && base.period === "modern")} />}
-      {!create && m.mapKind === "tactical" && <PeriodRow modern={m.period === "modern"} />}
+      {(create ? tacNew : m.mapKind === "tactical") && <PeriodRow modern={shown.period === "modern"} />}
 
       <h4>其它</h4>
-      <div class="setrow"><label for="sw_vault">Obsidian 库名</label><input type="text" id="sw_vault" class="wide" defaultValue={d.vault} /><span class="sub">双链直开用</span></div>
+      <div class="setrow"><label for="sw_vault">Obsidian 库名</label><input type="text" id="sw_vault" class="wide" defaultValue={shown.vault} /><span class="sub">双链直开用</span></div>
       </>}
       {!create && (
         <div id="setDataSec">
-          <h4 style={{ margin: "14px 0 4px" }}>数据文件与出图</h4>
+          <ExportPane tac={isTacSig.value} />
+          <h4 style={{ margin: "14px 0 4px" }}>数据文件</h4>
           <div class="seg">
             {!ro && <button type="button" class="tbtn" title="导入 JSON 数据文件，替换当前地图内容（可撤销）" onClick={() => fileRef.current?.click()}>📂 导入 JSON</button>}
             <button type="button" class="tbtn" title="导出当前数据为 JSON" onClick={() => acts?.exportCurrent()}>💾 导出 JSON</button>
             {/* 只读分享两条：链接把整张图压进网址（不经服务端）；只读网页是自包含文件（离线可看，不受链接长度限制） */}
             <button type="button" class="tbtn" title="复制一条只读分享链接：整张图压在网址里，对方点开即看（当前视角与纪年一并带上）" onClick={() => acts?.copyShareLink()}>🔗 复制只读链接</button>
             <button type="button" class="tbtn" title="导出一个自包含的只读网页：双击即看，不需要联网，也不受链接长度限制" onClick={() => acts?.exportShareHtml()}>📄 导出只读网页</button>
-            <button type="button" class="tbtn" title="导出为 PNG 图片（取景与清晰度在界面偏好里定）" onClick={() => acts?.exportPng()}>📷 出图 PNG</button>
             {!ro && <button type="button" class="tbtn" title="导入 GeoJSON 并入当前地图：点落成地点、线落成连线、面落成派系涂域或边界（算一步撤销）" onClick={() => geoRef.current?.click()}>🗺 导入 GeoJSON</button>}
             {!ro && <button type="button" class="tbtn" title="把当前地图内容重置为内置示例数据（可撤销）" onClick={() => acts?.resetToSample()}>↺ 重置为内置示例</button>}
             <input ref={geoRef} type="file" accept=".geojson,.json,application/geo+json,application/json" style={{ display: "none" }}
@@ -755,7 +511,7 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
           </div>
           <div class="hint">{ro
             ? "这是别人分享来的只读地图：改动无从谈起，也不会写进你的图库。想接着做，点顶栏「↓ 存入我的图库」存成自己的可编辑副本。"
-            : "改动自动保存到本图的浏览器存档（保存态见顶栏）；「导出」才写回 .json 文件。此处「导入」替换当前图的内容——若想保留当前图，请回「⌂ 图库」点「📥 导入」里的「📂 导入 JSON 为新图」。"}</div>
+            : "改动自动保存（保存态见顶栏）；「导出」才写回 .json 文件。此处「导入」替换当前图的内容——若想保留当前图，请回「⌂ 图库」点「📥 导入」里的「📂 导入 JSON 为新图」。"}</div>
           {!ro && <StoragePane />}
         </div>
       )}
@@ -771,6 +527,46 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
               <button class="bt tr" onClick={doNew}>🆕 以此参数新建地图</button>
               <button class="bt zhu tr" onClick={apply}>✔ 应用到当前世界</button>
             </>}
+      </div>
+    </div>
+  );
+}
+
+/** 出图一节：清晰度、取景、图例是本机偏好（uiPrefsSig，所有地图共用），会得到多少像素现算 */
+function ExportPane({ tac }: { tac: boolean }) {
+  const p = uiPrefsSig.value, acts = libActionsSig.value;
+  void rendererSig.value;   // 渲染器后台编完才算得出像素上限：接上时重画这一节
+  const plan = acts?.exportPlan();
+  return (
+    <div id="setExportSec">
+      <h4 style={{ margin: "14px 0 4px" }}>出图</h4>
+      <div class="setrow"><label id="sw_scale_lab">清晰度</label>
+        <div class="seg" role="group" aria-labelledby="sw_scale_lab">
+          {[1, 2, 3, 4].map(n => (
+            <button type="button" class={"tbtn" + (p.exportScale === n ? " on" : "")} aria-pressed={p.exportScale === n}
+              title={n === 1 ? "按屏幕原样导出" : `像素密度放大 ${n} 倍导出（取景不变；PNG 记录物理尺寸，打印大小恒等于屏上所见）`}
+              onClick={() => setUiPrefs({ exportScale: n })}>{n === 1 ? "×1 屏幕" : n === 4 ? "×4 印刷" : `×${n}`}</button>
+          ))}
+        </div>
+        <span class="sub">这一节的选择记在本机，所有地图共用</span>
+      </div>
+      <div class="setrow"><label id="sw_frame_lab">取景</label>
+        <div class="seg" role="group" aria-labelledby="sw_frame_lab">
+          <button type="button" class={"tbtn" + (!p.exportFrame ? " on" : "")} aria-pressed={!p.exportFrame}
+            title="导出屏上看到的这一块" onClick={() => setUiPrefs({ exportFrame: false })}>当前视野</button>
+          <button type="button" class={"tbtn" + (p.exportFrame ? " on" : "")} aria-pressed={p.exportFrame}
+            title="出图时临时取景到恰好装下整幅图廓，导出图廓以内；屏上的视角不变" onClick={() => setUiPrefs({ exportFrame: true })}>整幅</button>
+        </div>
+        <span class="sub">整幅时图名、比例尺与图例跟着图廓走</span>
+      </div>
+      {tac && <div class="setrow" role="group" aria-labelledby="sw_legend_lab"><label id="sw_legend_lab">图例</label>
+        <label><input type="checkbox" checked={p.legend !== false}
+          onChange={e => setUiPrefs({ legend: (e.currentTarget as HTMLInputElement).checked })} /> 右下角附图例块（派系·兵种·状态）</label>
+      </div>}
+      <div class="setrow"><label></label>
+        <button type="button" class="tbtn" title="导出为 PNG 图片：清晰度与取景照上面选的" onClick={() => acts?.exportPng()}>📷 出图 PNG</button>
+        <span class="sub" aria-live="polite">{!plan ? "地形渲染还在准备，稍等再出图"
+          : plan.k < plan.want ? `⚠ 超出本机画布上限，按 ×${plan.k} 出：${plan.w} × ${plan.h} 像素` : `会得到 ${plan.w} × ${plan.h} 像素`}</span>
       </div>
     </div>
   );
@@ -813,8 +609,7 @@ export function SettingsOverlay() {
   const st = settingsSig.value;
   if (!st) return null;
   return (
-    <div id="settings" class="scrim open"
-      onClick={e => { if (e.target === e.currentTarget) closeSettings(); }}>
+    <div id="settings" class="scrim open" {...scrimProps(closeSettings)}>
       <SettingsCard key={st.token} mode={st.mode} from={st.from} />
     </div>
   );

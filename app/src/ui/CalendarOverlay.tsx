@@ -1,13 +1,13 @@
 /* 历法编辑弹层（2026-08-19 用户点单）：图库页「📅 历法」进来，在这里把架空历法调好并**命名存下**，
    新建地图时在下拉里直接选。模板存本机（data/calstore，理由见其头注）；建图那一刻整份拷进
    meta.calendar 并冻结——改模板不会追改已建的图，这是有意的（历法一改，已存日戳全要重释）。
-   表单沿用非受控 + 提交时读回（同设置弹层之规）；⚠ 唯独实时预览要跟着敲，故 onInput 弹一个计数。 */
+   表单沿用非受控 + 提交时读回（同设置弹层之规）；唯独实时预览要跟着敲，每次键入把表单读成一份配置记着。 */
 import { useRef, useState } from "preact/hooks";
 import { calOf, fmtT, fmtYear, MAX_HPD, MAX_MPH, tacT } from "../core/calendar.ts";
 import { newTemplateId, pickCalendarCfg, removeTemplate, saveTemplates, upsertTemplate, type CalTemplate } from "../data/calstore.ts";
 import type { CalendarCfg } from "../core/types.ts";
-import { useModalFocus } from "./modal.ts";
-import { calOverlaySig, calTemplatesSig, showToast } from "../app/state.ts";
+import { scrimProps, useModalFocus } from "./modal.ts";
+import { calOverlaySig, calSavedSig, calTemplatesSig, showToast } from "../app/state.ts";
 
 const nums = (s: string): number[] => s.split(/[,，、\s]+/).map(x => parseInt(x, 10)).filter(n => isFinite(n) && n >= 1);
 const words = (s: string): string[] => s.split(/[,，、\n]+/).map(x => x.trim()).filter(x => x);
@@ -31,31 +31,30 @@ function CalendarCard() {
   useModalFocus(box);
   const list = calTemplatesSig.value;
   const [curId, setCurId] = useState<string>(list[0] ? list[0].id : "");
-  const [tick, bump] = useState(0);
+  /* 键入之后表单读成的配置；换到另一份就清掉、按存着的那份预览——换的那一次重绘里框还是旧的，去读表单读到的是上一份 */
+  const [typed, setTyped] = useState<CalendarCfg | null>(null);
   const cur = list.find(t => t.id === curId) || null;
-  /* 预览用当刻表单值现算（同设置弹层的实时尺度读数之规：首帧未挂就退回已存值） */
+  const pick = (id: string): void => { if (id !== curId) { setCurId(id); setTyped(null); } };
   const preview = (): string => {
-    const el = box.current;
-    const cfg = el ? readForm(el).cfg : (cur ? cur.cfg : {});
-    const cal = calOf(cfg);
+    const cal = calOf(typed || (cur ? cur.cfg : {}));
     const y = 3107;
     const T = tacT(cal, y, Math.min(3, cal.months), 7) + 1 / 3;
     return `${fmtYear(cal, y)} ｜ ${fmtT(cal, T)} ｜ 一年 ${cal.dpy} 日 · 一日 ${cal.hpd} 时 × ${cal.mph} 分`;
   };
-  const persist = (next: CalTemplate[], sel: string, note: string): void => {
-    if (!saveTemplates(next)) { showToast("历法没能存进本机（浏览器存储被占满或处于隐私模式）", { err: true }); return; }
+  const persist = (next: CalTemplate[], sel: string, note: string): boolean => {
+    if (!saveTemplates(next)) { showToast("历法没能存进本机（浏览器存储被占满或处于隐私模式）", { err: true }); return false; }
     calTemplatesSig.value = next;
-    setCurId(sel);
+    pick(sel);
     showToast(note);
+    return true;
   };
   const doSave = (): void => {
     const el = box.current;
     if (!el) return;
     const { 名称, cfg } = readForm(el);
     const id = curId || newTemplateId();
-    persist(upsertTemplate(list, { id, 名称, cfg }), id, `已保存历法「${名称}」`);
+    if (persist(upsertTemplate(list, { id, 名称, cfg }), id, `已保存历法「${名称}」`)) calSavedSig.value = { id };
   };
-  const doNew = (): void => { setCurId(""); bump(tick + 1); };
   const doDel = (t: CalTemplate): void => {
     if (!confirm(`删除历法「${t.名称}」？\n已经用它建好的地图不受影响（历法在各自存档里）。`)) return;
     const next = removeTemplate(list, t.id);
@@ -70,14 +69,14 @@ function CalendarCard() {
         <span class="s">自定义架空历法并命名存下，新建地图时直接选用</span>
         <button class="x tr" aria-label="关闭" onClick={() => { calOverlaySig.value = false; }}>✕</button>
       </div>
-      <div class="mo-body" onInput={() => bump(tick + 1)} key={curId}>
+      <div class="mo-body" onInput={() => setTyped(readForm(box.current!).cfg)} key={curId}>
         <div class="setrow"><label id="cal_list_lab">已存历法</label>
           <div class="seg" role="group" aria-labelledby="cal_list_lab" style={{ flexWrap: "wrap" }}>
             {list.map(t => (
               <button key={t.id} type="button" class={"tbtn" + (t.id === curId ? " on" : "")} aria-pressed={t.id === curId}
-                onClick={() => setCurId(t.id)}>{t.名称}</button>
+                onClick={() => pick(t.id)}>{t.名称}</button>
             ))}
-            <button type="button" class="tbtn" onClick={doNew}>＋ 新增历法</button>
+            <button type="button" class="tbtn" onClick={() => pick("")}>＋ 新增历法</button>
           </div>
         </div>
         {cur && <div class="setrow"><label></label>
@@ -113,7 +112,7 @@ function CalendarCard() {
           <span class="sub">时 × 分＝日内时刻的最细刻度，显示成「08:15」式</span></div>
 
         <div class="setrow" style={{ marginTop: "12px" }}><label>预览</label>
-          <b style={{ fontFamily: "var(--f-mono)" }}>{tick >= 0 ? preview() : ""}</b></div>
+          <b style={{ fontFamily: "var(--f-mono)" }}>{preview()}</b></div>
       </div>
       <div class="mo-foot">
         <button class="bt ghost tr" onClick={() => { calOverlaySig.value = false; }}>关闭</button>
@@ -127,8 +126,7 @@ function CalendarCard() {
 export function CalendarOverlay() {
   if (!calOverlaySig.value) return null;   // 真卸载：useModalFocus 的清理靠它跑（同帮助弹层之训）
   return (
-    <div id="calpanel" class="scrim open"
-      onClick={e => { if (e.target === e.currentTarget) calOverlaySig.value = false; }}>
+    <div id="calpanel" class="scrim open" {...scrimProps(() => { calOverlaySig.value = false; })}>
       <CalendarCard />
     </div>
   );

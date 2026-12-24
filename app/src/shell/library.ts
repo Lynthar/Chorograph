@@ -12,7 +12,7 @@ import { isStaleError, staleError, type StaleInfo } from "../data/guard.ts";
 import { blankWorld, clampWorldBBox, countsOf, normalizeWorld, sampleWorld } from "../core/world.ts";
 import { convertGeoJSON, GEO_CAPS, padBBox, scanGeoJSON, type GeoMapping, type GeoNewMap, type GeoResult, type GeoScan } from "../core/geojson.ts";
 import { paintStep } from "../core/territory.ts";
-import { frameBoxPx, frameFitView, mapFrame } from "../core/frame.ts";
+import { frameBoxPx, frameFitView, frameView, mapFrame, type FrameRect } from "../core/frame.ts";
 import { FAC_PALETTE, outsideCount, pullIntoFrame } from "../app/editops.ts";
 import { phasesIn, phasesOf } from "../core/time.ts";
 import { validateWorld, formatIssues, spanIssue, worldCap, type Issue } from "../core/validate.ts";
@@ -32,12 +32,13 @@ import { landWorld } from "./orchestrate.ts";
 import { calOf, fmtT, fmtWhen } from "../core/calendar.ts";
 import { worldSig, yearSig, selSig, layersSig, libViewSig, libActionsSig,
   playingSig, togglePlay, stopPlay, closeSettings, mutateWorld, replaceWorld, uiPrefsSig,
-  showToast, loadStageSig, saveConflictSig, readOnlySig, geoImportSig, ruleFieldSig, settingsSig, rangeSig, visFailSig, visPendSig, type LibActions }
+  showToast, loadStageSig, saveConflictSig, readOnlySig, geoImportSig, ruleFieldSig, settingsSig, rangeSig, visFailSig, visPendSig, type ExportPlan, type LibActions }
   from "../app/state.ts";
 import type { ShellCtx, FolderHandle } from "./ctx.ts";
 import { exclusive } from "./singleflight.ts";
 import type { DeepLink } from "./deeplink.ts";
 import type { Host } from "./host.ts";
+import type { TerrainRenderer } from "../render/renderer.ts";
 import type { BBox, Meta, World, WorldNode } from "../core/types.ts";
 import type { MapEntry } from "../data/library.ts";
 import type { FolderMapEntry } from "../data/folder.ts";
@@ -528,6 +529,13 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
   }
 
   async function newMapFromGeo(scan: GeoScan, map: GeoMapping, neu: GeoNewMap, srcName: string): Promise<void> {
+    /* 只认文件里的坐标越线：四周加的余量过了 180° 只是收回来，要素还在图里 */
+    const { lonMin, lonMax } = scan.bbox!, over = 1e-6;
+    if (lonMin < -180 - over || lonMax > 180 + over) {
+      alert(`「${srcName}」没有导入：文件里的经度是 ${+lonMin.toFixed(2)} ~ ${+lonMax.toFixed(2)}，球面图只收 -180 ~ 180，跨 180° 经线的图幅不支持。\n`
+        + "先在 GIS 软件里把经度换成 -180 ~ 180、只留经线一侧的要素，再导入；坐标是米的投影坐标要先换成经纬度。");
+      return;
+    }
     /* 地形留白（不是 auto）：真实地理数据底下再摇一张程序化大陆，两套地形谁也不认谁 */
     const bb: BBox = clampWorldBBox("sphere", padBBox(scan.bbox!, 0.05));
     const w = blankWorld({ 名称: srcName.replace(/\.(geo)?json$/i, "") || "导入的地图", worldModel: "sphere", planetRadiusKm: neu.radiusKm, calendar: neu.calendar, terrain: "plain", bbox: bb },
@@ -664,17 +672,42 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
   const EXPORT_DIM_CAP = 16384, EXPORT_AREA_CAP = 64_000_000;
   /** 整幅出图：取景时图廓离可见区边留多少、裁图时图廓外留多少（CSS px；后者罩住外细线 3.5 px 与一线纸边，须小于前者） */
   const EXPORT_FIT_PAD = 16, EXPORT_EDGE = 10;
-  /** 出图实得倍数：偏好档按渲染器上限与像素预算钳；钳了给 ⚠ 回执（静默降档＝「选了 ×4 却糊」没法排查） */
-  /** 渲染器还没到手（开图时点了「返回图库」又回到图上，着色器仍在编）＝出不了图，报一声 */
+  /** 出图实得倍数：偏好档按渲染器上限与像素预算钳 */
+  function exportScaleOf(R: TerrainRenderer): number {
+    const [vw, vh] = host.pxSize();
+    return exportScaleFit(vw, vh, uiPrefsSig.peek().exportScale, Math.min(R.maxDim(), EXPORT_DIM_CAP), EXPORT_AREA_CAP);
+  }
+  /** 同上，钳了给 ⚠ 回执（静默降档＝「选了 ×4 却糊」没法排查）。
+      渲染器还没到手（开图时点了「返回图库」又回到图上，着色器仍在编）＝出不了图，报一声 */
   function exportScaleNow(): number | null {
     if (!ctx.R) { showToast("地形渲染还在准备，稍等再出图", { err: true }); return null; }
-    const want = uiPrefsSig.peek().exportScale;
-    const [vw, vh] = host.pxSize();
-    const k = exportScaleFit(vw, vh, want, Math.min(ctx.R.maxDim(), EXPORT_DIM_CAP), EXPORT_AREA_CAP);
-    if (k < want) showToast(`⚠ 超出本机画布上限，清晰度按 ×${Math.round(k * 10) / 10} 出图（偏好 ×${want}）`);
+    const want = uiPrefsSig.peek().exportScale, k = exportScaleOf(ctx.R);
+    if (k < want) showToast(`⚠ 超出本机画布上限，清晰度按 ×${timesTxt(k)} 出图（偏好 ×${want}）`);
     return k;
   }
-  const scaleSuffix = (k: number): string => k === 1 ? "" : `_×${Math.round(k * 10) / 10}`;
+  const timesTxt = (k: number): number => Math.round(k * 10) / 10;
+  const scaleSuffix = (k: number): string => k === 1 ? "" : `_×${timesTxt(k)}`;
+  /** 出图取哪一块：整幅＝图廓外扩 EXPORT_EDGE（带上双线图廓与一线纸边），box 为 null＝整个可见区。
+      cx0 / cy0＝这一块的左上角（CSS px），其余是密度 D 下的画布像素 */
+  function exportCrop(box: FrameRect | null, D: number): { cx0: number; cy0: number; sx: number; sy: number; sw: number; sh: number } {
+    const [cw, ch] = host.cssSize(), vw = Math.round(cw * D), vh = Math.round(ch * D);
+    if (!box) return { cx0: 0, cy0: 0, sx: 0, sy: 0, sw: vw, sh: vh };
+    const cx0 = Math.max(0, box.x0 - EXPORT_EDGE), cy0 = Math.max(0, box.y0 - EXPORT_EDGE);
+    const sx = Math.round(cx0 * D), sy = Math.round(cy0 * D);
+    return { cx0, cy0, sx, sy, sw: Math.min(vw, Math.round(Math.min(cw, box.x1 + EXPORT_EDGE) * D)) - sx, sh: Math.min(vh, Math.round(Math.min(ch, box.y1 + EXPORT_EDGE) * D)) - sy };
+  }
+  /** 现在出图会得到什么（设置里「出图」一节与回执）。整幅的相机照 host.setView 的算法另算一份：这里不许动屏上的视角 */
+  function exportPlan(): ExportPlan | null {
+    if (!ctx.R || !worldSig.peek()) return null;
+    const { exportScale: want, exportFrame: whole } = uiPrefsSig.peek(), k = exportScaleOf(ctx.R), [cw, ch] = host.cssSize();
+    let box: FrameRect | null = null;
+    if (whole) {
+      const fit = frameFitView(ctx.meta, cw, ch, EXPORT_FIT_PAD), v = { ...fit, degPerPx: Math.max(fit.degPerPx, host.dppRange().min) };
+      box = frameBoxPx({ ...host.cam(), ...v, ...frameView(v, ctx.meta, cw, ch) }, ctx.meta);
+    }
+    const { sw: w, sh: h } = exportCrop(box, ctx.DPR * k);
+    return { want, k: timesTxt(k), whole, w, h };
+  }
   /* 物理密度标记（所见即所得语义）：打印尺寸恒＝屏上 CSS 尺寸，清晰度只提密度。
      标记失败不拦出图——像素已完好，降级为无标记并留痕。 */
   async function stampDpi(b: Blob | null, dpi: number): Promise<Blob | null> {
@@ -699,13 +732,8 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
       }
       const box = whole ? frameBoxPx(host.cam(), ctx.meta) : null;
       if (ctx.repaint) ctx.repaint(true, box ?? undefined);   // 地形与叠加层一次画齐（同一档等高距），涂域一次算全——屏上那帧可能还在分帧首算
-      const [vw, vh] = host.pxSize(), D = ctx.DPR, [cw, ch] = host.cssSize();
-      const R = layersSig.peek().terrain ? ctx.R : null;
-      /* 取哪一块（CSS px）：整幅＝图廓外扩 EXPORT_EDGE（带上双线图廓与一线纸边），否则整个可见区 */
-      const cx0 = box ? Math.max(0, box.x0 - EXPORT_EDGE) : 0, cy0 = box ? Math.max(0, box.y0 - EXPORT_EDGE) : 0;
-      const cx1 = box ? Math.min(cw, box.x1 + EXPORT_EDGE) : cw, cy1 = box ? Math.min(ch, box.y1 + EXPORT_EDGE) : ch;
-      const sx = box ? Math.round(cx0 * D) : 0, sy = box ? Math.round(cy0 * D) : 0;
-      const sw = box ? Math.min(vw, Math.round(cx1 * D)) - sx : vw, sh = box ? Math.min(vh, Math.round(cy1 * D)) - sy : vh;
+      const D = ctx.DPR, [cw, ch] = host.cssSize(), R = layersSig.peek().terrain ? ctx.R : null;
+      const { cx0, cy0, sx, sy, sw, sh } = exportCrop(box, D);
       const off = document.createElement("canvas");
       off.width = sw; off.height = sh;
       const g2 = off.getContext("2d")!;
@@ -783,11 +811,15 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
     async exportPng() {
       if (!worldSig.peek()) return;
       closeSettings();
-      const k = exportScaleNow();
-      if (k == null) return;
+      const k = exportScaleNow(), plan = exportPlan();
+      if (k == null || !plan) return;
+      const name = `${ctx.meta.名称 || "舆图"}_${fmtWhen(calOf(ctx.meta.calendar), ctx.meta.mapKind === "tactical", yearSig.peek())}${scaleSuffix(k)}.png`;
       const b = await composeFrame(k);
-      if (b) downloadBlob(`${ctx.meta.名称 || "舆图"}_${fmtWhen(calOf(ctx.meta.calendar), ctx.meta.mapKind === "tactical", yearSig.peek())}${scaleSuffix(k)}.png`, b);
+      if (!b) { showToast("出图没有成功：浏览器没能合成这张图片。把清晰度调低一档再试", { err: true }); return; }
+      downloadBlob(name, b);
+      showToast(`已导出 PNG：清晰度 ×${plan.k}${k < plan.want ? `（超出本机画布上限，没到 ×${plan.want}）` : ""} · ${plan.whole ? "整幅" : "当前视野"} · ${plan.w} × ${plan.h} 像素`);
     },
+    exportPlan,
     /* 「🎞 分帧出图」：逐相位拨时间轴，等画面跟上再合成，每个相位一张 PNG（浏览器对连续多文件下载会请求一次授权），末了拨回原时刻。
        等的时候时间轴或图被人动了就停：接着出会和人抢时间轴，也不把时刻拨回去 */
     exportFrames: exclusive(async (): Promise<void> => {

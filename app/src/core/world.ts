@@ -228,6 +228,8 @@ const FLAT_SPAN: readonly [number, number] = [3600, 1700], FLAT_ABS = 1e6;
 const cl = (v: number, lo: number, hi: number): number => v < lo ? lo : (v > hi ? hi : v);
 
 export function clampWorldBBox(model: WorldModel | undefined, bb: BBox): BBox {
+  /* 球面的经度收在 ±180° 之内：对象的经度存进去时折回 ±180（editops.dataLon），跨线的图幅有一半笔没反应、地点点不中、里程算错 */
+  if (model !== "flat") bb = { ...bb, lonMin: cl(+bb.lonMin || 0, -180, 179), lonMax: cl(+bb.lonMax || 0, -179, 180) };
   const sphere = model !== "flat";
   const [aLon, aLat] = sphere ? [360, 90] : [FLAT_ABS, FLAT_ABS];
   const [sLon, sLat] = sphere ? [360, 180] : FLAT_SPAN;

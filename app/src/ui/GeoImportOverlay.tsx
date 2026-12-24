@@ -6,7 +6,7 @@ import { WORLD_RADIUS_KM } from "../core/world.ts";
 import { EDGE_STYLE, NODE_CATS, NODE_CAT_ORDER, NODE_STYLE } from "../core/constants.ts";
 import { calendarOf } from "../data/calstore.ts";
 import { calendarOptions } from "./calendarOptions.tsx";
-import { useModalFocus } from "./modal.ts";
+import { scrimProps, useModalFocus } from "./modal.ts";
 import { snapNumInput } from "./numfield.ts";
 import { calTemplatesSig, geoImportSig, type GeoImportReq } from "../app/state.ts";
 
@@ -181,7 +181,7 @@ export function GeoImportOverlay() {
   const req = geoImportSig.value;
   if (!req) return null;   // 真卸载：useModalFocus 的清理靠它跑（同历法/帮助弹层之训）
   return (
-    <div id="geoimport" class="scrim open" onClick={e => { if (e.target === e.currentTarget) geoImportSig.value = null; }}>
+    <div id="geoimport" class="scrim open" {...scrimProps(close)}>
       <GeoImportCard req={req} />
     </div>
   );

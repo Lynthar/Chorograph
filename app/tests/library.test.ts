@@ -350,6 +350,18 @@ describe("导入 GeoJSON：起讫相同的进回执、没建成不报已导入",
     const m = worldSig.peek()!.meta;
     assert.deepStrictEqual([m.planetRadiusKm, m.calendar], [3390, undefined]);
   });
+  it("新建一张图：文件里的坐标越过 ±180° 就不建，说清范围与怎么改；只是四周的余量越过照建", async () => {
+    const { ctx, io } = mk(), pt = (lon: number) => feat({ type: "Point", coordinates: [lon, 40] }, { name: "p" + lon });
+    await io.boot();
+    const count = async () => (await ctx.lib!.list()).length, before = await count();
+    await run({ ...GEO, features: [pt(170), pt(195.5)] }, GEO_NEW);
+    await until(() => said.length > 0, "弹框");
+    assert.match(said[0], /^弹框 「县治\.geojson」没有导入：文件里的经度是 170 ~ 195\.5，球面图只收 -180 ~ 180/);
+    assert.strictEqual(await count(), before);
+    await run({ ...GEO, features: [pt(150), pt(179.9)] }, GEO_NEW);
+    await until(() => said.some(t => t.includes("已导入")), "回执");
+    assert.deepStrictEqual([worldSig.peek()!.nodes.length, worldSig.peek()!.meta.bbox!.lonMax], [2, 180]);
+  });
   it("并入当前图：同样的回执，只说带进来的、不念当前图原有的，仍是一步撤销", async () => {
     mk();
     setWorldState(normalizeWorld({ meta: { 名称: "原图" }, nodes: [{ id: "old", type: "怪", lon: 100, lat: 40, since: 9, until: 3 }], factions: [{ id: "f", 名称: "导入的疆域", since: 8, until: 2 }] }));

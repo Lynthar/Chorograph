@@ -3,7 +3,7 @@
    改快捷键或子工具时**此处必须同步**。关闭：按钮 / Esc（外壳 keydown）/ 点遮罩空白。 */
 import { useRef } from "preact/hooks";
 import { helpOpenSig } from "../app/state.ts";
-import { useModalFocus } from "./modal.ts";
+import { scrimProps, useModalFocus } from "./modal.ts";
 
 const HELP_HTML = `
   <div class="sub">政治/军事/经济<b>分析与标记</b>地图：<b>时间为基底</b>、球面/平面双世界观、A*地形寻路、双链回 Obsidian。</div>
@@ -114,8 +114,7 @@ function HelpCard() {
 export function HelpOverlay() {
   if (!helpOpenSig.value) return null;
   return (
-    <div id="help" class="scrim open"
-      onClick={e => { if (e.target === e.currentTarget) helpOpenSig.value = false; }}>
+    <div id="help" class="scrim open" {...scrimProps(() => { helpOpenSig.value = false; })}>
       <HelpCard />
     </div>
   );

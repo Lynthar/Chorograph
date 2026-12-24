@@ -2965,6 +2965,14 @@ describe("世界尺寸硬上限 core/world（2026-08-19 用户点单「新建图
     const w = blankWorld({ bbox: { lonMin: 0, lonMax: 99999, latMin: 0, latMax: 99999 }, worldModel: "flat" }, "2026-08-19");
     assert.ok(w.meta.bbox!.lonMax - w.meta.bbox!.lonMin <= 3600, "blankWorld 是真闸门（面板那道只为读数如实）");
   });
+  it("球面的图幅收在 ±180° 之内：跨 180° 经线的只留起点那一侧，整个在外头的也还是一块能用的图幅", () => {
+    const of = (lonMin: number, lonMax: number) => { const b = clampWorldBBox("sphere", { lonMin, lonMax, latMin: 0, latMax: 10 }); return [b.lonMin, b.lonMax]; };
+    assert.deepStrictEqual(of(150, 210), [150, 180]);
+    assert.deepStrictEqual(of(-200, -150), [-180, -150]);
+    for (const [a, b] of [of(190, 230), of(-230, -190)]) assert.ok(a >= -180 && b <= 180 && b - a >= 1, `${a} ~ ${b}`);
+    const flat = { lonMin: 150, lonMax: 210, latMin: 0, latMax: 10 };
+    assert.deepStrictEqual(clampWorldBBox("flat", flat), flat, "平面的度只是标尺");
+  });
   it("退化/倒置图幅留一条最小跨度（零跨度的图幅网格与投影都不吃）", () => {
     const b = clampWorldBBox("sphere", { lonMin: 10, lonMax: 10, latMin: 20, latMax: 5 });
     assert.ok(b.lonMax > b.lonMin && b.latMax > b.latMin);

@@ -22,7 +22,7 @@ import { bearingDeg, fmtStrength, isCmd, unitFull, unitMoraleAt, unitOrg, unitPo
 import { pickDecor, decorIdsInRadius, decorsInBox, ecoForeignIdsInDisc } from "../render/decor.ts";
 import { worldSig, yearSig, selSig, hoverSig, layersSig, selNode, selEdge, selUnit, selMembers,
   modeSig, editSubSig, linkTypeSig, linkFromSig, linkFreeNow, noteMarkSig, isTacSig, setRailTool, pickEditSub, showToast,
-  inspEditSig, settingsSig, closeSettings, loadStageSig, helpOpenSig, calOverlaySig, geoImportSig, prefsOpenSig, importOpenSig, demImportSig, saveConflictSig, togglePlay, stopPlay,
+  inspEditSig, settingsSig, closeSettings, loadStageSig, helpOpenSig, calOverlaySig, geoImportSig, prefsOpenSig, importOpenSig, demImportSig, closeDemImport, saveConflictSig, togglePlay, stopPlay,
   opDrawSig, opSelSig, selectOp, clearOpSel, cancelOpDraw, routePtsSig,
   addTypeSig, paintFactionSig, paintLayerSig, paintTerrainSig, terrainAxisSig, terrainAxisOf, climPaintSig, decorKindSig, decorSizeSig,
   brushSizeSig, brushEraseSig, decorEraseSig, decorEraseRadiusPx, eraNewSig, heightStepMSig, upliftPeakMSig, upliftModeSig, basinFloorMSig,
@@ -1009,7 +1009,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
        但仍在此整段让位，免得快捷键穿透到被遮罩盖住的地图上。 */
     if (saveConflictSig.peek()) return;
     /* 叠放次序＝ui/mount 的挂载次序（后挂在上）：下面按逆序判，Esc 先关最上面那层 */
-    if (demImportSig.peek()) { if (e.key === "Escape") demImportSig.value = false; return; }
+    if (demImportSig.peek()) { if (e.key === "Escape") closeDemImport(); return; }
     if (importOpenSig.peek()) { if (e.key === "Escape") importOpenSig.value = false; return; }
     if (prefsOpenSig.peek()) { if (e.key === "Escape") prefsOpenSig.value = false; return; }
     if (geoImportSig.peek()) { if (e.key === "Escape") geoImportSig.value = null; return; }
