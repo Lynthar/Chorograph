@@ -33,5 +33,7 @@ jobs:
         run: npm test
       - name: Build single-file artifact
         run: npm run build
+      - name: Command line smoke (packed file, headless Chrome)
+        run: node dist/chorograph.mjs check ../examples/tactical.json && node dist/chorograph.mjs shot ../examples/tactical.json -o dist/shot.png && test -s dist/shot.png && rm dist/shot.png
       - name: Browser smoke (headless Chrome)
         run: npm run e2e

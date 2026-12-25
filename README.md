@@ -68,6 +68,26 @@ npm run build
 产物是 `app/dist/index.html`。没有配置文件：世界本身的设置（历法、地形种子、图的类型）
 存在地图数据里，界面偏好存在浏览器 localStorage。
 
+## 让 AI agent 来造图
+
+Codex、Claude Code 这类能跑命令的 agent 可以直接按你的描述造图、改图。仓库里有给它们看的
+[`AGENTS.md`](AGENTS.md) 和技能文件 [`skills/chorograph`](skills/chorograph/SKILL.md)，在仓库目录里
+打开 agent 就能用；不想拉源码，就把技能文件交给它，里面写了去哪下载命令行。
+
+命令行也可以自己用，只要 Node：
+
+```bash
+cd app
+node cli/main.ts new strategic -o 沧海.json --name 沧海 --flat --km-per-deg 100 --bbox 0,0,30,20 --span 1000,1200
+node cli/main.ts example shape -o 地形.json             # 一份地形描述：海岸、山脉、关口、河，照着改
+node cli/main.ts shape 沧海.json 地形.json              # 照描述做出山河，别的不动
+node cli/main.ts check 沧海.json                       # 写错的键、落在海里的城、赶不到的行军
+node cli/main.ts route 沧海.json 北都 铁门关           # 多远、要走几天
+node cli/main.ts shot 沧海.json -o 沧海.png --when 1120   # 要先 npm run build，用本机的 Edge 或 Chrome
+```
+
+存档格式写在 [`docs/format.md`](docs/format.md)，两张小样例在 [`examples/`](examples/)。
+
 ## 能力边界
 
 - **不支持移动端和触屏。** 这是明确的取舍，不是还没做。
@@ -75,8 +95,8 @@ npm run build
   用别的浏览器会退回 IndexedDB。
 - **地形是程序化生成加水文启发式侵蚀，不是地质气候模拟。** 它追求的是可信的制图观感，
   别拿它的地貌当科学结论。
-- **行军天数是简化模型。** 选路会吃地形权重，但耗时目前恒等于几何里程除以速度——
-  所以走官道绕远反而算出更久。别把那个天数当精确值。
+- **行军天数是简化模型。** 难走的地按倍数折成更长的里程，走官道折半，再除以每天的速度；
+  过河、补给、天气都不算。早先建的图按旧口径算，不折合，设置里可以换。别把那个天数当精确值。
 - **只能出 PNG，没有矢量导出。界面只有中文。**
 - **离线单文件下有两件事做不了**：导出只读网页要读取自身产物，`file://` 下取不到；
   只读链接也复制不了，离线版的网址是本机路径，别人打不开。这些在在线版上都正常。
