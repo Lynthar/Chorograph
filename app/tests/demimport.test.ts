@@ -1,7 +1,7 @@
 /* 导入高程栅格（core/demimport）：合成的栅格块直接喂累加器，建图、展开成快照、看屏上的场 */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { coverAcc, coverAdd, coverGroup, demAcc, demAdd, demAutoKind, demBlankWorld, demFinish, demGrid, demLandform, demLonIssue, demTacSide, lakeMask, lakeMaskOk, type DemGrid, type LevelGeo } from "../src/core/demimport.ts";
+import { coverAcc, coverAdd, coverGroup, demAcc, demAdd, demAutoKind, demBlankWorld, demFinish, demGrid, demLonIssue, demTacSide, lakeMask, landformer, lakeMaskOk, type DemGrid, type LevelGeo } from "../src/core/demimport.ts";
 import { createTacticalWorld, TAC_DIA_KM, TAC_KM_PER_DEG } from "../src/core/tactical.ts";
 import { GEO_CAPS } from "../src/core/geojson.ts";
 import { buildGridCells, gridGeom } from "../src/core/grid.ts";
@@ -162,9 +162,46 @@ describe("core/demimport：导入高程栅格", () => {
     assert.ok(terrainProps(inner.t).lf === "water" && inner.ws === 0, `里面那片海 ${JSON.stringify(inner)}`);
     assert.ok(terrainProps(basin.t).lf === "water" && Math.abs(basin.ws - 150) < 1 && basin.e < basin.ws, `深盆 ${JSON.stringify(basin)}`);
   });
-  it("地貌按格内均值与起伏", () => {
-    assert.deepStrictEqual([[100, 50], [800, 10], [200, 300], [1600, 0], [1100, 600], [3600, 0], [2600, 1600]].map(([m, r]) => demLandform(m, r)),
-      ["plain", "hill", "hill", "mountain", "mountain", "alpine", "alpine"]);
+});
+
+describe("导入高程的地貌：按当地起伏分，不看绝对高度", () => {
+  const N = 41, MID = 20 * N + 20;
+  /** 一张 N×N 的地面，格宽 km，z(x, y) 以公里为坐标给高程（米） */
+  const form = (km: number, z: (x: number, y: number) => number, more: { rel?: number; px?: number; wet?: (x: number) => boolean } = {}) =>
+    landformer({ cols: N, rows: N, kmy: km, kmx: () => km, z: Float32Array.from({ length: N * N }, (_, i) => z(i % N * km, Math.floor(i / N) * km)),
+      skip: i => !!more.wet?.(i % N * km), ...(more.rel === undefined ? {} : { rel: new Float32Array(N * N).fill(more.rel), px: more.px ?? 5 }) });
+  const wave = (amp: number, len: number) => (x: number, y: number): number => amp / 2 * (Math.sin(2 * Math.PI * x / len) + Math.sin(2 * Math.PI * y / len));
+
+  it("百米格：高原上的平地与缓坡是平原，碎坡是丘陵，陡坡是山地，两千五百米以上的深谷与三千五百米以上的山是高山", () => {
+    const at = (base: number, z: (x: number, y: number) => number) => form(0.1, (x, y) => base + z(x, y))(MID);
+    for (const base of [100, 1000, 4500]) {
+      assert.strictEqual(at(base, () => 0), "plain", `海拔 ${base} 米的平地`);
+      assert.strictEqual(at(base, x => 40 * x), "plain", "4% 的长坡，几公里外高出上百米也是平原");
+    }
+    assert.strictEqual(at(200, wave(60, 0.8)), "hill"); assert.strictEqual(at(1800, wave(60, 0.8)), "hill", "海拔不改变结论");
+    assert.strictEqual(at(200, wave(150, 1.4)), "mountain", "海拔两百米、高差三百米的陡坡也是山");
+    assert.strictEqual(at(2600, wave(150, 1.4)), "mountain"); assert.strictEqual(at(3600, wave(150, 1.4)), "alpine"); assert.strictEqual(at(2600, wave(700, 2)), "alpine");
+  });
+  it("一公里宽的谷底是平原，谷坡是山；一条窄沟不把平原变成丘陵", () => {
+    const valley = form(0.1, x => 900 + Math.max(0, Math.abs(x - 2) - 0.7) * 400);
+    assert.deepStrictEqual([20, 33, 7].map(c => valley(20 * N + c)), ["plain", "mountain", "mountain"]);
+    assert.strictEqual(form(0.1, x => Math.abs(x - 2) < 0.1 ? 60 : 100)(MID), "plain");
+  });
+  it("粗格看格内高差，门槛随格宽涨；像素越密量到的高差越大，折回来同一个结论；水面不参与", () => {
+    const rel = (km: number, r: number, px = 5) => form(km, () => 1200, { rel: r, px })(MID);
+    assert.deepStrictEqual([60, 200, 400].map(r => rel(5, r)), ["plain", "hill", "mountain"]);
+    assert.deepStrictEqual([60, 200, 400].map(r => rel(25, r)), ["plain", "plain", "hill"], "同样的高差，摊在更宽的格子里更平");
+    assert.strictEqual(rel(5, 290), "mountain"); assert.strictEqual(rel(5, 290, 60), "hill", "一格 60 个像素量出来的 290 米，合 5 个像素时的两百来米");
+    assert.strictEqual(form(5, x => (x > 100 ? 900 : 0))(MID), "mountain", "没有格内高差就看邻格");
+    assert.strictEqual(form(5, x => (x > 100 ? 900 : 0), { rel: 0, px: 1 })(MID), "mountain", "一格一个像素时格内高差恒为 0，不能当真");
+    assert.strictEqual(form(0.1, x => (x < 2 ? -300 : 20), { wet: x => x < 2 })(20 * N + 21), "plain", "海边的平地不因为海底深就成了山");
+  });
+  it("整条导入：海拔一千米的台地出平原，台地边的陡坎出山；旧图不受影响（底稿存在档里）", () => {
+    const ext: BBox = { lonMin: 10, lonMax: 10.4, latMin: 40, latMax: 40.3 }, w = demBlankWorld(ext, "tactical", "t", "2026-12-25", 6371), d = demGrid(w, 0.0002);
+    const { lg, vals } = raster(d, ext, lon => lon < 10.2 ? 1000 : lon < 10.23 ? 1000 - (lon - 10.2) / 0.03 * 800 : 200, 0.0003), a = demAcc(d, null);
+    demAdd(a, vals, lg.W, lg.H, 0, 0, lg, null); demFinish(w, a, null);
+    const s = screen(w), at = (lon: number): string => terrainProps(s.at(d.clon + (lon - d.clon) * d.cos, 40.15).t).lf;
+    assert.deepStrictEqual([10.12, 10.215, 10.28].map(at), ["plain", "mountain", "plain"]);
   });
 });
 

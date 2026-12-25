@@ -1,6 +1,6 @@
 /* 导入高程栅格：GeoTIFF 的样点按地形网格聚合成第四版母图快照（导入的高程）。读文件在外壳（shell/demimport），
    这里管图幅与图种、逐块累加、判海与湖、定湖面、分地貌与地类、打包。只新建图，不动已有的图。 */
-import { lonRefOf } from "./geo.ts";
+import { kmPerDeg, lonCos, lonRefOf } from "./geo.ts";
 import { gridGeom } from "./grid.ts";
 import { GEO_NEW, rasterizeMask, type GeoCaps } from "./geojson.ts";
 import { SCALE_PROFILES } from "./scale.ts";
@@ -139,15 +139,18 @@ export interface DemAcc {
   n: Int32Array; nd: Int32Array;
   sP: Float64Array; cP: Int32Array; sN: Float64Array; cN: Int32Array; cZ: Int32Array; sL: Float64Array; cL: Int32Array;
   loA: Float32Array; hiA: Float32Array; loP: Float32Array; hiP: Float32Array;
+  /** 每个样点格一边几个像素（读的那一层） */
+  px: number;
 }
 export function demAcc(d: DemGrid, lake: Uint8Array | null): DemAcc {
   const N = d.sc * d.sr, f = (v: number) => new Float32Array(N).fill(v);
   return { d, lake, wet: lakeMaskOk(d) ? new Int16Array(N * DEM_SUB * DEM_SUB) : null, n: new Int32Array(N), nd: new Int32Array(N), sP: new Float64Array(N), cP: new Int32Array(N), sN: new Float64Array(N), cN: new Int32Array(N), cZ: new Int32Array(N),
-    sL: new Float64Array(N), cL: new Int32Array(N), loA: f(Infinity), hiA: f(-Infinity), loP: f(Infinity), hiP: f(-Infinity) };
+    sL: new Float64Array(N), cL: new Int32Array(N), loA: f(Infinity), hiA: f(-Infinity), loP: f(Infinity), hiP: f(-Infinity), px: 0 };
 }
 /** 累加一块：vals 行主序 bw×bh，块左上像素在这一层的 (x0, y0) */
 export function demAdd(a: DemAcc, vals: Float64Array, bw: number, bh: number, x0: number, y0: number, lg: LevelGeo, nodata: number | null): void {
   const { col, scx, row, scy } = blockMap(a.d, bw, bh, x0, y0, lg), sc = a.d.sc, lw = sc * DEM_SUB, lake = a.lake, wet = a.wet;
+  a.px = a.d.sstep / lg.dy;
   for (let y = 0; y < bh; y++) {
     const r = row[y];
     if (r < 0) continue;
@@ -215,12 +218,52 @@ export function lakeMask(d: DemGrid, polys: [number, number][][][], caps: GeoCap
 /** 水体掩膜开不开得出来（子格数不超上限） */
 export const lakeMaskOk = (d: DemGrid): boolean => d.sc * d.sr * DEM_SUB * DEM_SUB <= MASK_CAP;
 
-/** 地貌：按格内高程均值与起伏（米） */
-export function demLandform(mean: number, rel: number): Landform {
-  if (mean >= 3500 || (mean >= 2500 && rel >= 1500)) return "alpine";
-  if (mean >= 1500 || (mean >= 1000 && rel >= 500)) return "mountain";
-  if (mean >= 700 || rel >= 250) return "hill";
-  return "plain";
+/** 判地貌要的：每格高程均值（米，NaN＝没有）、格宽（公里；kmx 逐行）、不参与比较的格（水面），以及格内高差（米）与它按每格几个像素量的——没有就只看邻格 */
+export interface ReliefIn { cols: number; rows: number; z: Float32Array; kmy: number; kmx(r: number): number; skip(i: number): boolean; rel?: Float32Array; px?: number }
+/** 邻域一公里见方；格窄过 FINE_KM 时照邻域里陡坡占几成分平原，再粗坡度就被格子抹平了，改看高差 */
+const WIN_KM = 1, FINE_KM = 0.25, STEEP = 0.08, STEEP_KM = 0.1, STEEP_EXP = -0.45;
+/** 丘陵、山地、高山深谷的高差门槛（米，窗宽 1 公里时）与随窗宽涨的指数：窗越宽，同样的地面高差越大 */
+const HILL_M = 53, HILL_EXP = 0.5, MOUNT_M = 140, GORGE_M = 400, MOUNT_EXP = 0.4;
+/** 格内高差随像素变密而变大：折回每格 REL_PX 个像素时的数。像素不到 REL_MIN_PX 个的格不认 */
+const REL_PX = 5, REL_GAIN = 0.2, REL_MIN_PX = 4;
+/** 高山：山地里高过前一个数（米），或高过后一个数又是深谷 */
+const ALPINE_M = 3500, ALPINE_GORGE_M = 2500;
+/**
+ * 地貌按当地的起伏分，不看绝对高度：高原上的平地是平原，低处的陡坡是山。
+ * @returns 给格号，回这一格的地貌
+ */
+export function landformer(g: ReliefIn): (i: number) => Landform {
+  const { cols, rows, z, kmy } = g, fine = kmy <= FINE_KM, own = !fine && !!g.rel && (g.px ?? 0) >= REL_MIN_PX;
+  const h = own ? 0 : Math.max(1, Math.round((WIN_KM / kmy - 1) / 2)), win = own ? kmy : fine ? (2 * h + 1) * kmy : kmy;
+  const hill = HILL_M * win ** HILL_EXP, mount = MOUNT_M * win ** MOUNT_EXP, gorge = GORGE_M * win ** MOUNT_EXP, cut = STEEP * Math.max(1, kmy / STEEP_KM) ** STEEP_EXP, fix = 1 + REL_GAIN * Math.log((g.px ?? REL_PX) / REL_PX);
+  const at = (j: number, i: number): number => !g.skip(j) && z[j] === z[j] ? z[j] : z[i];
+  const steep = new Uint8Array(fine ? cols * rows : 0);   // 0 没算过、1 缓、2 陡
+  const isSteep = (i: number): boolean => {
+    if (!steep[i]) {
+      const r = (i / cols) | 0, c = i - r * cols, d = r > 0 ? i - cols : i, u = r < rows - 1 ? i + cols : i, w = c > 0 ? i - 1 : i, e = c < cols - 1 ? i + 1 : i;
+      steep[i] = Math.hypot((at(u, i) - at(d, i)) / ((u - d) / cols * kmy), (at(e, i) - at(w, i)) / ((e - w) * g.kmx(r))) / 1000 >= cut ? 2 : 1;
+    }
+    return steep[i] === 2;
+  };
+  return i => {
+    let R = 0, gentle: boolean;
+    if (own) { R = g.rel![i] / fix; gentle = R < hill; }
+    else {
+      const r0 = (i / cols) | 0, c0 = i - r0 * cols;
+      let lo = Infinity, hi = -Infinity, n = 0, s = 0;
+      for (let r = Math.max(0, r0 - h); r <= Math.min(rows - 1, r0 + h); r++) for (let c = Math.max(0, c0 - h); c <= Math.min(cols - 1, c0 + h); c++) {
+        const j = r * cols + c;
+        if (g.skip(j) || !(z[j] === z[j])) continue;
+        if (z[j] < lo) lo = z[j];
+        if (z[j] > hi) hi = z[j];
+        n++;
+        if (fine && isSteep(j)) s++;
+      }
+      R = n ? hi - lo : 0;
+      gentle = fine ? s * 2 <= n : R < hill;
+    }
+    return gentle ? "plain" : R < mount ? "hill" : z[i] >= ALPINE_M || (z[i] >= ALPINE_GORGE_M && R >= gorge) ? "alpine" : "mountain";
+  };
 }
 
 export interface DemStats { cells: number; sea: number; lake: number; lakesSurface: number; lakesBed: number; filled: number; noBedSea: number }
@@ -293,7 +336,7 @@ export function demFinish(w: World, a: DemAcc, cover: Uint32Array | null): DemSt
     if (lo < DEM_DRY_MIN_M) for (const i of comp) { kind[i] = LAKE; inland[i] = 1; }
   }
   /* 陆：高程与起伏；挨着海的格只算 ≥0 的样点（海里的样点不拉低海岸） */
-  const hm = new Float32Array(N).fill(NaN), lf: Landform[] = new Array(N), eco: Ecotype[] = new Array(N);
+  const hm = new Float32Array(N).fill(NaN), rel = new Float32Array(N), lf: Landform[] = new Array(N), eco: Ecotype[] = new Array(N);
   let noBedSea = 0;
   for (let i = 0; i < N; i++) {
     if (kind[i] === SEA) { const neg = a.cN[i] - a.cZ[i]; if (neg) hm[i] = a.sN[i] / neg; else noBedSea++; continue; }
@@ -303,16 +346,16 @@ export function demFinish(w: World, a: DemAcc, cover: Uint32Array | null): DemSt
     n8(i, j => { if (kind[j] === SEA) coast = true; });
     const useP = coast && a.cP[i] > 0, cnt = useP ? a.cP[i] : a.cP[i] + a.cN[i];
     if (!cnt) continue;
-    const mean = useP ? a.sP[i] / a.cP[i] : (a.sP[i] + a.sN[i]) / cnt, rel = useP ? a.hiP[i] - a.loP[i] : a.hiA[i] - a.loA[i];
-    hm[i] = mean; lf[i] = demLandform(mean, rel);
+    hm[i] = useP ? a.sP[i] / a.cP[i] : (a.sP[i] + a.sN[i]) / cnt; rel[i] = useP ? a.hiP[i] - a.loP[i] : a.hiA[i] - a.loA[i];
     let e: Ecotype = "none";
     if (cover) { let best = 0; for (let k = 0; k < COVER_ECO.length; k++) { const v = cover[i * COVER_ECO.length + k]; if (v > best) { best = v; e = COVER_ECO[k]; } } }
     eco[i] = e;
   }
+  const kmy = d.sstep * kmPerDeg(w.meta), formOf = landformer({ cols: sc, rows: sr, z: hm, kmy, kmx: r => kmy * lonCos(w.meta, d.bb.latMin + (r + 0.5) * d.sstep), skip: i => kind[i] !== LAND, rel, px: a.px });
   /* 没有数据的陆格：从最近的有数据陆格补高程、地貌与地类 */
   let filled = 0;
   q.length = 0;
-  for (let i = 0; i < N; i++) if (kind[i] === LAND && hm[i] === hm[i]) q.push(i);
+  for (let i = 0; i < N; i++) if (kind[i] === LAND && hm[i] === hm[i]) { lf[i] = formOf(i); q.push(i); }
   for (let k = 0; k < q.length; k++) { const i = q[k]; n4(i, j => { if (kind[j] === LAND && !(hm[j] === hm[j])) { hm[j] = hm[i]; lf[j] = lf[i]; eco[j] = eco[i]; filled++; q.push(j); } }); }
   for (let i = 0; i < N; i++) if (kind[i] === LAND && !(hm[i] === hm[i])) { hm[i] = 0; lf[i] = "plain"; eco[i] = "none"; filled++; }   // 整幅没有一个陆样点
   /* 湖：成片判湖上量的是水面还是湖底 */

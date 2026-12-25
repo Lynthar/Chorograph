@@ -5,7 +5,7 @@ import { frameLonRef, geoLon, lonRefOf, wrapLon } from "../core/geo.ts";
 import { lonRefLock } from "../core/tactical.ts";
 import { clampToFrame, inFrame, mapFrame } from "../core/frame.ts";
 import { DH_MAX_M, buildSurface, elevSmooth, elevUnitM, upliftCells, waterMask, type RuleField } from "../core/elev.ts";
-import { demLandform } from "../core/demimport.ts";
+import { landformer } from "../core/demimport.ts";
 import { kmPerDeg, lonCos } from "../core/geo.ts";
 import type { RaiseIn } from "../core/raise.ts";
 import { erodeMode, erodePending, type ErodeMode } from "../core/erode.ts";
@@ -757,7 +757,7 @@ export function raiseInput(w: World, grid: Grid, yearNow: number): RaiseIn | nul
 /** 增高不到这么多米的格不写 */
 const RAISE_MIN_M = 1;
 /**
- * 把算好的增高写回：先按新高程把地貌往丘陵、山地、高山升（生态留着、不往低改），再补高程涂改，使屏上的地面恰是 原高程 + dz。
+ * 把算好的增高写回：先按抬高之后的起伏把地貌往丘陵、山地、高山升（生态留着、不往低改），再补高程涂改，使屏上的地面恰是 原高程 + dz。
  * 每格的时段照它的目标。写完从草稿里去掉当年生效的目标，别的年份的留着。
  * @param inp 算 dz 用的那份输入：之后世界的地形、年份变过就不能再写（调用方查）
  * @returns 抬高了多少格
@@ -774,13 +774,11 @@ export function applyRaise(w: World, grid: Grid, yearNow: number, inp: RaiseIn, 
     const r = (i / cols) | 0, c = i - r * cols, { since, until } = goal.get(i) || {};
     return applyEra({ lon: +(bb.lonMin + (c + 0.5) * step).toFixed(prec), lat: +(bb.latMin + (r + 0.5) * step).toFixed(prec), ...body, ...(rec ? { step: +step.toFixed(7) } : {}) } as T & Timed & { lon: number; lat: number; step?: number }, { on: true, since: since ?? null, until: until ?? null });
   };
-  const z1 = (i: number): number => inp.z[i] + dz[i], keyOf = (i: number): number => ((i / cols) | 0) * 4096 + i % cols;
+  const up = inp.z.map((e, i) => e + dz[i]), z1 = (i: number): number => up[i], water = waterMask(grid), formOf = landformer({ cols, rows, z: up, kmy: inp.kmy, kmx: r => inp.kmx[r], skip: i => !!water[i] }), keyOf = (i: number): number => ((i / cols) | 0) * 4096 + i % cols;
   const tov = w.terrainOverrides || [], tb = bucketByCell(tov, bb, step), dead = new Set<TerrainOverride>(), lfs: TerrainOverride[] = [];
   for (const i of cells) {
     const r = (i / cols) | 0, c = i - r * cols;
-    let lo = Infinity, hi = -Infinity;   // 一格里的起伏：与邻格高差的一半
-    for (let y = Math.max(0, r - 1); y <= Math.min(rows - 1, r + 1); y++) for (let x = Math.max(0, c - 1); x <= Math.min(cols - 1, c + 1); x++) { const e = z1(y * cols + x); if (e < lo) lo = e; if (e > hi) hi = e; }
-    const [lf, eco] = parseComposite(grid.cells[r][c]), to = demLandform(z1(i), (hi - lo) / 2);
+    const [lf, eco] = parseComposite(grid.cells[r][c]), to = formOf(i);
     if (LANDFORM_ORDER.indexOf(to) <= LANDFORM_ORDER.indexOf(lf)) continue;
     const o: TerrainOverride = stamp(i, { t: canonComposite(to + (eco === "none" ? "" : "/" + eco)), up: true as const }), span = eraSpan({ on: true, since: o.since ?? null, until: o.until ?? null });
     for (const q of tb.get(keyOf(i)) || []) if (sameCell(q, bb.lonMin + (c + 0.5) * step, bb.latMin + (r + 0.5) * step, step) && (span ? !cutSpan(q, span).length : activeAt(q, yearNow))) dead.add(q);
