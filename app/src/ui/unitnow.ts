@@ -2,14 +2,14 @@
    动向各格收什么、留空时占位符怎么写也在这里 */
 import { UNIT_STATUS } from "../core/constants.ts";
 import { TRACK_OK, fmtStrength, radarKmOf, unitAltAt, unitFactionAt, unitFireKm, unitFireKmAt, unitFootKm, unitFootKmAt, unitForce, unitGearAt, unitInheritedAt, unitMoraleAt, unitOrg, unitOrgAt,
-  unitPos, unitRadarKmAt, unitSpeed, unitSpeedAt, unitStateAt, unitStrengthAt, unitVisionKm, unitVisionKmAt, type TrackKey } from "../core/units.ts";
+  idxAt, unitRadarKmAt, unitSpeed, unitSpeedAt, unitStateAt, unitStrengthAt, unitVisionKm, unitVisionKmAt, type TrackKey } from "../core/units.ts";
 import { tget } from "../core/util.ts";
 import type { Unit } from "../core/types.ts";
 
 /** 此刻与出场时不同的那几格 → 此刻的说法；一样的、还没入场或已离场的不出 */
 export function unitNow(u: Unit, T: number, facName: (id: string) => string): Partial<Record<TrackKey | "org" | "faction", string>> {
   const out: ReturnType<typeof unitNow> = {};
-  if (!unitPos(u, T)) return out;
+  if (idxAt(u, T) < 0) return out;
   const put = <V>(k: keyof typeof out, now: V, base: V, say: (v: NonNullable<V>) => string, none: string): void => {
     if (now !== base) out[k] = now ? say(now as NonNullable<V>) : none;
   };
@@ -31,7 +31,7 @@ export function unitNow(u: Unit, T: number, facName: (id: string) => string): Pa
 
 /** 此刻的一行摘要（兵力、装备、士气、状态，与卡片同一套读法）；没入场或已离场＝null */
 export function unitNowLine(u: Unit, T: number): string | null {
-  if (!unitPos(u, T)) return null;
+  if (idxAt(u, T) < 0) return null;
   const { men, gear } = unitForce(u, T), m = unitMoraleAt(u, T), st = tget(UNIT_STATUS, unitStateAt(u, T));
   return [men && `兵力 ${men}`, gear, m != null && `士气 ${m}`, st ? st.名 : "驻止"].filter(Boolean).join(" · ");
 }

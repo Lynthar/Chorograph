@@ -53,7 +53,7 @@ export interface UnitLayout {
 export function unitSpots(cam: Camera, meta: Meta | undefined, world: World, T: number): UnitSpot[] {
   const spots: UnitSpot[] = [], r = markRadius(cam, meta);
   for (const u of world.units || []) {
-    const p = unitPos(u, T); if (!p) continue;
+    const p = unitPos(meta, u, T); if (!p) continue;
     const [x, y] = project(cam, p.lon, p.lat);
     const fk = unitFootKmAt(u, T);
     let foot: [number, number][] | null = null;

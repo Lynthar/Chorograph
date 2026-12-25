@@ -2,21 +2,21 @@
    这里管图幅与图种、逐块累加、判海与湖、定湖面、分地貌与地类、打包。只新建图，不动已有的图。 */
 import { lonRefOf } from "./geo.ts";
 import { gridGeom } from "./grid.ts";
-import { rasterizeMask, type GeoCaps } from "./geojson.ts";
+import { GEO_NEW, rasterizeMask, type GeoCaps } from "./geojson.ts";
 import { SCALE_PROFILES } from "./scale.ts";
 import { packSnap } from "./snap.ts";
-import { blankTacticalWorld, TAC_DIA_KM } from "./tactical.ts";
+import { blankTacticalWorld, TAC_DIA_KM, TAC_KM_PER_DEG } from "./tactical.ts";
 import { blankWorld } from "./world.ts";
 import type { BBox, Ecotype, Landform, World } from "./types.ts";
 import type { GeoTiff, TiffImage } from "./tiff.ts";
 
 export type DemKind = "tactical" | "strategic";
 /** 给界面看的栅格摘要（外壳打开文件后给） */
-export interface DemFileInfo { name: string; sizeMB: number; W: number; H: number; pxSec: number; dtype: string; comp: string; levels: number; ext: BBox; wKm: number; hKm: number; auto: DemKind; guessed: boolean }
+export interface DemFileInfo { name: string; sizeMB: number; W: number; H: number; pxSec: number; dtype: string; comp: string; levels: number; ext: BBox; guessed: boolean }
 /** 导入前的估算：图的网格与要读的块数、字节 */
 export interface DemEstimate { cols: number; rows: number; k: number; demBlocks: number; demMB: number; coverBlocks: number; coverMB: number }
 export interface DemProgress { stage: "dem" | "cover" | "water" | "build"; done: number; total: number }
-export interface DemImportReq { dem: File; cover: File | null; water: File | null; kind: DemKind; name: string }
+export interface DemImportReq { dem: File; cover: File | null; water: File | null; kind: DemKind; name: string; radiusKm: number }
 /** 每个样点格在每个方向分几个子格：水体掩膜按子格画，样点按子格归陆归湖 */
 export const DEM_SUB = 4;
 /** 挑概览层：每个样点格在每个方向至少这么多个像素（高程 / 地类） */
@@ -30,7 +30,6 @@ const DEM_DRY_MIN_M = -500;
 const INLAND_RIM_Q = 0.1;
 /** 比这更高或更低的样点当无数据（−32768、−9999 这类没写进无数据标签的占位） */
 const DEM_VALID_M = 12000;
-const KM_PER_DEG = 6371 * Math.PI / 180;
 /** 水体掩膜的格数上限（子格）：盖得住两种图自动开得出的最密的网格，否则大图上水体整个画不出、判海也退回按格 */
 const MASK_CAP = Math.max(SCALE_PROFILES.tactical.cellCap, SCALE_PROFILES.strategic.cellCap) * DEM_SUB * DEM_SUB;
 
@@ -44,19 +43,19 @@ export function rasterExt(g: GeoTiff): BBox {
   const L = g.levels[0];
   return { lonMin: g.lon0, lonMax: g.lon0 + L.W * g.dx, latMin: Math.max(-90, g.lat0 - L.H * g.dy), latMax: Math.min(90, g.lat0) };
 }
-/** 范围的东西、南北跨度（km，东西按中纬度） */
-export function extKm(b: BBox): { wKm: number; hKm: number } {
-  const mid = (b.latMin + b.latMax) / 2 * Math.PI / 180;
-  return { wKm: (b.lonMax - b.lonMin) * KM_PER_DEG * Math.cos(mid), hKm: (b.latMax - b.latMin) * KM_PER_DEG };
+/** 范围在半径 radiusKm 的星球上的东西、南北跨度（km，东西按中纬度） */
+export function extKm(b: BBox, radiusKm: number): { wKm: number; hKm: number } {
+  const mid = (b.latMin + b.latMax) / 2 * Math.PI / 180, kpd = radiusKm * Math.PI / 180;
+  return { wKm: (b.lonMax - b.lonMin) * kpd * Math.cos(mid), hKm: (b.latMax - b.latMin) * kpd };
 }
 /** 图种缺省：较长边在战术图边长上限以内建战术图，否则战略图 */
-export const demAutoKind = (b: BBox): DemKind => { const { wKm, hKm } = extKm(b); return Math.max(wKm, hKm) <= TAC_DIA_KM[1] ? "tactical" : "strategic"; };
+export const demAutoKind = (b: BBox, radiusKm: number): DemKind => { const { wKm, hKm } = extKm(b, radiusKm); return Math.max(wKm, hKm) <= TAC_DIA_KM[1] ? "tactical" : "strategic"; };
 /**
  * 导入成战术图时图幅的边长：取栅格较短边、钳进战术图的边长范围。
  * @returns side 图幅边长 · short 栅格较短边（都是 km）· grown 较短边不到下限，图幅放大到了下限、栅格之外的格是补出来的
  */
-export function demTacSide(b: BBox): { side: number; short: number; grown: boolean } {
-  const { wKm, hKm } = extKm(b), short = Math.min(wKm, hKm);
+export function demTacSide(b: BBox, radiusKm: number): { side: number; short: number; grown: boolean } {
+  const { wKm, hKm } = extKm(b, radiusKm), short = Math.min(wKm, hKm);
   return { side: Math.max(TAC_DIA_KM[0], Math.min(TAC_DIA_KM[1], short)), short, grown: short < TAC_DIA_KM[0] };
 }
 
@@ -69,13 +68,14 @@ export const demLonIssue = (b: BBox, kind: DemKind): string | null => kind === "
  * 按栅格范围建一张空白图（地形初稿＝快照、侵蚀关闭、没有起伏）。战术图以范围中心为中心、边长取较短边（钳进战术图的边长范围），
  * 方图整个落在数据里，较长方向两头不进图；
  * 平面坐标的经度按中心纬度的 cos 压，压法记进 meta.lonRef。战略图是球面、图幅＝范围。
+ * @param radiusKm 栅格所在星球的半径：两种图的里程都按它算
  */
-export function demBlankWorld(ext: BBox, kind: DemKind, name: string, today: string): World {
+export function demBlankWorld(ext: BBox, kind: DemKind, name: string, today: string, radiusKm: number): World {
   let w: World;
   if (kind === "tactical") {
-    const { wKm, hKm } = extKm(ext);
-    w = blankTacticalWorld({ 名称: name, lon: (ext.lonMin + ext.lonMax) / 2, lat: (ext.latMin + ext.latMax) / 2, diaKm: Math.min(wKm, hKm), battleYear: 1, terrain: "snapshot", relief: 0, lonRef: true }, today);
-  } else w = blankWorld({ 名称: name, worldModel: "sphere", planetRadiusKm: 6371, terrain: "snapshot", bbox: ext }, today);
+    const { wKm, hKm } = extKm(ext, radiusKm), kmPerDeg = radiusKm === GEO_NEW.radiusKm ? TAC_KM_PER_DEG : +(radiusKm * Math.PI / 180).toFixed(4);
+    w = blankTacticalWorld({ 名称: name, lon: (ext.lonMin + ext.lonMax) / 2, lat: (ext.latMin + ext.latMax) / 2, diaKm: Math.min(wKm, hKm), kmPerDeg, battleYear: 1, terrain: "snapshot", relief: 0, lonRef: true }, today);
+  } else w = blankWorld({ 名称: name, worldModel: "sphere", planetRadiusKm: radiusKm, terrain: "snapshot", bbox: ext }, today);
   w.meta.terrain = "snapshot";
   w.meta.erode = "none";
   delete w.meta.relief;

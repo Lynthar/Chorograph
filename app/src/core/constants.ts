@@ -512,9 +512,11 @@ export const CLIMATE: Record<Climate, { 名: string; treeM: number | null; snowM
   temperate:   { 名: "温带",   treeM: 2200, snowM: 2900 },
   subtropical: { 名: "亚热带", treeM: 3800, snowM: 5000 },
   tropical:    { 名: "热带",   treeM: 3800, snowM: 4800 },
-  arid:        { 名: "干旱",   treeM: 3500, snowM: 5700 }
+  arid:        { 名: "干旱",   treeM: 3500, snowM: 5700 },
+  ice:         { 名: "冰盖",   treeM: null, snowM: 0 }      // 陆地全白、水面结冰（render/material.iceK）：不看高度也不随纬度
 };
-export const CLIMATE_ORDER: Climate[] = ["polar", "boreal", "temperate", "subtropical", "tropical", "arid"];
+/** 次序即分区栅格里的序号（−1）与权重贴图的通道：只许往后加；两张 RGBA8 装未涂 + 七档，已满 */
+export const CLIMATE_ORDER: Climate[] = ["polar", "boreal", "temperate", "subtropical", "tropical", "arid", "ice"];
 /** 每张图的晕渲夸张（meta.exag）的合法域：域外与缺键都按格边自动（render/material.shadeGain） */
 export const EXAG_RANGE = [0.5, 256] as const;
 /** 侵蚀的版本章（meta.erodeVer）：新图出生时盖，读端只认这个值；缺键与别的值＝没盖章的旧图，侵蚀逐位照旧。

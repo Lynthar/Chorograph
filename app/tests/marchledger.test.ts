@@ -310,7 +310,7 @@ describe("行程账的版本章", () => {
   it("每个出生点都盖章：空白战略图、空白战场、内置示例、导入高程、从战略图生成的战术图（母图没有章也盖）", () => {
     const src = blankWorld({ 名称: "母", worldModel: "sphere", planetRadiusKm: 10000, terrain: "plain", bbox: { lonMin: 100, lonMax: 110, latMin: 25, latMax: 35 } }, "2026-01-01");
     const tac = blankTacticalWorld({ lon: 100, lat: 30, diaKm: 20, battleYear: 1 }, "2026-01-01"), dem = { lonMin: 10, lonMax: 10.5, latMin: 40, latMax: 40.4 };
-    for (const [name, w] of Object.entries({ src, tac, 示例: sampleWorld("mono", "2026-01-01"), 高程战术: demBlankWorld(dem, "tactical", "a", ""), 高程战略: demBlankWorld(dem, "strategic", "a", "") }))
+    for (const [name, w] of Object.entries({ src, tac, 示例: sampleWorld("mono", "2026-01-01"), 高程战术: demBlankWorld(dem, "tactical", "a", "", 6371), 高程战略: demBlankWorld(dem, "strategic", "a", "", 6371) }))
       assert.ok(marchStamped(w.meta), name);
     delete src.meta.marchVer;
     assert.ok(marchStamped(createTacticalWorld(src, { id: "e", type: "event", lon: 105, lat: 30, year: 1 }, 20, {}).meta), "子图是新图");

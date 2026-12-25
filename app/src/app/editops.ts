@@ -4,16 +4,20 @@
 import { frameLonRef, geoLon, lonRefOf, wrapLon } from "../core/geo.ts";
 import { lonRefLock } from "../core/tactical.ts";
 import { clampToFrame, inFrame, mapFrame } from "../core/frame.ts";
-import { DH_MAX_M, elevSmooth, elevUnitM, upliftCells, type RuleField } from "../core/elev.ts";
+import { DH_MAX_M, buildSurface, elevSmooth, elevUnitM, upliftCells, waterMask, type RuleField } from "../core/elev.ts";
+import { demLandform } from "../core/demimport.ts";
+import { kmPerDeg, lonCos } from "../core/geo.ts";
+import type { RaiseIn } from "../core/raise.ts";
 import { erodeMode, erodePending, type ErodeMode } from "../core/erode.ts";
 import { brushZones, encodeZones, paintedZones, zoneGeom } from "../core/climzone.ts";
 import { HEX6, newId, parseKV, tget } from "../core/util.ts";
 import { calOf, quantT } from "../core/calendar.ts";
+import { segClipRect } from "../core/geometry.ts";
 import { activeAt } from "../core/time.ts";
 import { genRiverEdges, riverCells } from "../core/world.ts";
-import { TRACK_OK, arrowMul, isModern, setUnitPoint, unitKind, unitPos, type TrackKey, trackDeclAt, type TrackText } from "../core/units.ts";
-import { ALL_KINDS, ARR_L, ARR_W, armOptional, canonComposite, CERTAINTY, MZ_MAX, NOTE_MARKS, parseComposite, UNIT_KINDS } from "../core/constants.ts";
-import { baseCells, gridGeom, stampRect, type Grid } from "../core/grid.ts";
+import { TRACK_OK, arrowMul, isModern, setUnitPoint, unitKind, idxAt, type TrackKey, trackDeclAt, type TrackText } from "../core/units.ts";
+import { ALL_KINDS, ARR_L, ARR_W, armOptional, canonComposite, CERTAINTY, LANDFORM_ORDER, MZ_MAX, NOTE_MARKS, parseComposite, UNIT_KINDS } from "../core/constants.ts";
+import { baseCells, buildGridCells, gridGeom, stampRect, type Grid } from "../core/grid.ts";
 import type { Arm, Asset, BaseOverrides, BBox, Certainty, Decor, Edge, Faction, HeightOverride, Meta, NodeRange, NoteMark, Op, Owner, Phase, TerrainId, TerrainOverride, Timed, TrackPt, Unit, UpliftOverride, World, WorldNode } from "../core/types.ts";
 
 export const newNodeId = (): string => newId("n");
@@ -601,12 +605,14 @@ export function paintTerrainPath(w: World, grid: Grid, yearNow: number,
     (list || []).filter(o => sameCell(o, clon, clat, step) && (span || activeAt(o, yearNow))).map(o => [o, span ? cutSpan(o, span) : []]);
   const deadT = new Set<TerrainOverride>(), cutH = new Map<HeightOverride, HeightOverride[]>();
   const added: TerrainOverride[] = [];
+  const raised = axis === "eco" ? raisedKeys(ovs, bb, step) : null;   // 造山改的地貌还在底下：标记跟着新章走，「擦回原样」才退得回去
   const put = (r: number, c: number, cellT: string, e: EraNew | null | undefined): void => {
     const ov: TerrainOverride = { lon: +(bb.lonMin + (c + 0.5) * step).toFixed(prec), lat: +(bb.latMin + (r + 0.5) * step).toFixed(prec), t: cellT };
     /* step 记 7 位小数（原 4 位，对齐旧 paintAt 的存档格式，键语义不变）：4 位在细格上可向上量化
        超过 0.1%（0.000573→0.0006），重建被 1.001 容差判成粗块＝一格涂改扩成 2×2 且橡皮擦不掉；
        7 位误差 ≤5e-8，对合法最细格 0.0002° 恒在容差内。 */
     if (recStep) ov.step = +step.toFixed(7);   // 细格涂改记录自身块尺寸（与继承的 1° 粗块区分）
+    if (raised && raised.has(r * 4096 + c)) ov.up = true;
     added.push(applyEra(ov, e));
   };
   /** 单轴笔刷：并进底下那个值的对应轴（地貌笔改地貌留生态、生态笔改生态留地貌） */
@@ -681,11 +687,13 @@ export function paintHeightPath(w: World, grid: Grid, path: readonly (readonly [
 }
 
 /** 「擦回原样」：把笔下的手雕高程删掉（同粒度或更细，与地貌笔的复位同规），地势回到没雕过的样子。擦哪几枚同橡皮（eraseHits），
-    勾着 ⏳ 只切掉时段里那一截。没有可擦的＝返 false */
+    勾着 ⏳ 只切掉时段里那一截。造山顺带改的地貌（TerrainOverride.up）一起退回去：只擦高程，剩下的是一格格山地的类型高度。没有可擦的＝返 false */
 export function wipeHeightPath(w: World, grid: Grid, yearNow: number, path: readonly (readonly [number, number])[], size: number, era?: EraNew | null, stroke: TerrainStroke = { n: 0 }): boolean {
   const ovs = w.heightOverrides, { bb, step } = grid, span = eraSpan(era), done = stroke.done ??= new Set<number>();
   const keys = [...sweepCells(grid, path, size, stroke)].filter(k => !done.has(k));   // 没有可擦的也走一遍：笔心的位置要跟着
-  if (!ovs || !ovs.length) return false;
+  const upK = raisedKeys(w.terrainOverrides, bb, step), back = keys.filter(k => upK.has(k));
+  const undone = back.length > 0 && eraseTerrain(w, grid, yearNow, back, "lf", span);
+  if (!ovs || !ovs.length) return undone;
   const bkt = heightBuckets(ovs, bb, step), swap = new Map<HeightOverride, HeightOverride[]>();
   for (const k of keys) {
     done.add(k);
@@ -693,10 +701,18 @@ export function wipeHeightPath(w: World, grid: Grid, yearNow: number, path: read
     const list = (bkt.get(k) || []).map(j => ovs[j]).filter(o => sameCell(o, clon, clat, step));
     for (const o of eraseHits(list, yearNow, span)) swap.set(o, span ? cutSpan(o, span) : []);
   }
-  if (!swap.size) return false;
+  if (!swap.size) return undone;
   pinBase(w, "height");
   w.heightOverrides = ovs.flatMap(o => swap.get(o) ?? [o]);   // 换新数组：桶按数组认
   return true;
+}
+
+const upKeys = new WeakMap<TerrainOverride[], Set<number>>();
+/** 造山改过地貌的格（格号 r·4096 + c；按数组记忆） */
+function raisedKeys(ovs: TerrainOverride[], bb: BBox, step: number): Set<number> {
+  let s = upKeys.get(ovs);
+  if (!s) { s = new Set(ovs.filter(o => o.up).map(o => cellKeyOf(o, bb, step))); upKeys.set(ovs, s); }
+  return s;
 }
 
 /** 写回已应用的造山 / 造盆地目标：删空则删键（缺键不落盘） */
@@ -717,6 +733,75 @@ export function applyUplift(w: World): boolean {
   delete w.upliftDraft;
   if (erodeMode(w.meta) === "base") delete (w.baseOverrides || (w.baseOverrides = { height: [] })).uplift;   // 键缺＝没记过：高程照旧不进侵蚀
   return true;
+}
+/* —— 导入高程建的战略图上造山（core/raise）：点「应用」时把此刻看得见的目标算成山，写成高程涂改与地貌涂改 —— */
+/** 求解的输入：此刻的地面、当年生效的目标、不许动的格（水面与挨着水的一圈——岸线与湖面因此不变）、画着的河经过的格。没有一格能涂的＝null */
+export function raiseInput(w: World, grid: Grid, yearNow: number): RaiseIn | null {
+  const { cols, rows, bb, step } = grid, A = upliftCells(w.meta, w.upliftDraft, grid, yearNow);
+  if (!A || !A.idx.length) return null;
+  const U = elevUnitM(w.meta), kmy = step * kmPerDeg(w.meta), peak = new Float32Array(cols * rows), fixed = new Uint8Array(cols * rows), water = waterMask(grid);
+  A.idx.forEach((i, k) => { peak[i] = A.peakM[k]; });
+  for (let i = 0; i < water.length; i++) {
+    if (!water[i]) continue;
+    const r = (i / cols) | 0, c = i - r * cols;
+    for (let y = Math.max(0, r - 1); y <= Math.min(rows - 1, r + 1); y++) for (let x = Math.max(0, c - 1); x <= Math.min(cols - 1, c + 1); x++) fixed[y * cols + x] = 1;
+  }
+  const river = new Uint8Array(cols * rows);
+  for (const e of w.edges) if (e.type === "river" && activeAt(e, yearNow)) for (let k = 1; k < (e.pts || []).length; k++) {
+    const [x0, y0] = e.pts![k - 1], [x1, y1] = e.pts![k], t = segClipRect(x0, y0, x1, y1, bb.lonMin, bb.latMin, bb.lonMax, bb.latMax);
+    if (t) for (const i of riverCells(w.meta, [[x0 + (x1 - x0) * t[0], y0 + (y1 - y0) * t[0]], [x0 + (x1 - x0) * t[1], y0 + (y1 - y0) * t[1]]])) river[i] = 1;
+  }
+  return { cols, rows, kmy, peak, fixed, river, wrap: !!grid.wrap, z: buildSurface(w.meta, w.heightOverrides, grid, yearNow).field.map(e => e * U),
+    kmx: Float32Array.from({ length: rows }, (_, r) => kmy * lonCos(w.meta, bb.latMin + (r + 0.5) * step)) };
+}
+/** 增高不到这么多米的格不写 */
+const RAISE_MIN_M = 1;
+/**
+ * 把算好的增高写回：先按新高程把地貌往丘陵、山地、高山升（生态留着、不往低改），再补高程涂改，使屏上的地面恰是 原高程 + dz。
+ * 每格的时段照它的目标。写完从草稿里去掉当年生效的目标，别的年份的留着。
+ * @param inp 算 dz 用的那份输入：之后世界的地形、年份变过就不能再写（调用方查）
+ * @returns 抬高了多少格
+ */
+export function applyRaise(w: World, grid: Grid, yearNow: number, inp: RaiseIn, dz: Float32Array): number {
+  const { cols, rows, bb, step } = grid, U = elevUnitM(w.meta), rec = recordBlockStep(w, step), prec = step >= 0.05 ? 2 : 4, cells: number[] = [];
+  for (let i = 0; i < dz.length; i++) if (dz[i] >= RAISE_MIN_M) cells.push(i);
+  const goal = new Map<number, UpliftOverride>();   // 每格取峰高最大的那枚目标的时段（同 upliftCells 的取法）
+  for (const o of w.upliftDraft || []) {
+    const rc = (o.peakM as number) > 0 && activeAt(o, yearNow) ? stampRect(o, grid) : null;
+    if (rc) for (let r = rc.r0; r <= rc.r1; r++) for (let c = rc.c0; c <= rc.c1; c++) { const g = goal.get(r * cols + c); if (!g || g.peakM! < o.peakM!) goal.set(r * cols + c, o); }
+  }
+  const stamp = <T extends object>(i: number, body: T): T & Timed & { lon: number; lat: number; step?: number } => {
+    const r = (i / cols) | 0, c = i - r * cols, { since, until } = goal.get(i) || {};
+    return applyEra({ lon: +(bb.lonMin + (c + 0.5) * step).toFixed(prec), lat: +(bb.latMin + (r + 0.5) * step).toFixed(prec), ...body, ...(rec ? { step: +step.toFixed(7) } : {}) } as T & Timed & { lon: number; lat: number; step?: number }, { on: true, since: since ?? null, until: until ?? null });
+  };
+  const z1 = (i: number): number => inp.z[i] + dz[i], keyOf = (i: number): number => ((i / cols) | 0) * 4096 + i % cols;
+  const tov = w.terrainOverrides || [], tb = bucketByCell(tov, bb, step), dead = new Set<TerrainOverride>(), lfs: TerrainOverride[] = [];
+  for (const i of cells) {
+    const r = (i / cols) | 0, c = i - r * cols;
+    let lo = Infinity, hi = -Infinity;   // 一格里的起伏：与邻格高差的一半
+    for (let y = Math.max(0, r - 1); y <= Math.min(rows - 1, r + 1); y++) for (let x = Math.max(0, c - 1); x <= Math.min(cols - 1, c + 1); x++) { const e = z1(y * cols + x); if (e < lo) lo = e; if (e > hi) hi = e; }
+    const [lf, eco] = parseComposite(grid.cells[r][c]), to = demLandform(z1(i), (hi - lo) / 2);
+    if (LANDFORM_ORDER.indexOf(to) <= LANDFORM_ORDER.indexOf(lf)) continue;
+    const o: TerrainOverride = stamp(i, { t: canonComposite(to + (eco === "none" ? "" : "/" + eco)), up: true as const }), span = eraSpan({ on: true, since: o.since ?? null, until: o.until ?? null });
+    for (const q of tb.get(keyOf(i)) || []) if (sameCell(q, bb.lonMin + (c + 0.5) * step, bb.latMin + (r + 0.5) * step, step) && (span ? !cutSpan(q, span).length : activeAt(q, yearNow))) dead.add(q);
+    lfs.push(o);
+  }
+  if (lfs.length) { pinBase(w, "terrain"); w.terrainOverrides = (dead.size ? tov.filter(o => !dead.has(o)) : tov).concat(lfs); }
+  /* 换了地貌的格不再取底稿的高程（core/elev.snapDh），差多少要照换过之后的地面算 */
+  const now = buildSurface(w.meta, w.heightOverrides, lfs.length ? buildGridCells(w.meta, w.terrainOverrides, yearNow, grid.meso, grid.snap) : grid, yearNow).field;
+  const hov = w.heightOverrides || [], hb = heightBuckets(hov, bb, step), out = hov.slice(), cap = DH_MAX_M / U;
+  for (const i of cells) {
+    const d = z1(i) / U - now[i];
+    if (Math.abs(d) < 1e-6) continue;
+    const o: HeightOverride = stamp(i, { dh: d });
+    const at = (hb.get(keyOf(i)) || []).find(j => sameCell(out[j], o.lon, o.lat, step) && (out[j].since ?? null) === (o.since ?? null) && (out[j].until ?? null) === (o.until ?? null));
+    if (at !== undefined) o.dh += out[at].dh;
+    o.dh = Math.max(-cap, Math.min(cap, +o.dh.toFixed(6)));
+    if (at === undefined) out.push(o); else out[at] = o;
+  }
+  if (cells.length) { pinBase(w, "height"); w.heightOverrides = out; }
+  setDraft(w, (w.upliftDraft || []).filter(o => !activeAt(o, yearNow)));
+  return cells.length;
 }
 /** 待应用的盆地里，有几片的目标盆底不低于现在的地面：下沉只往下压（core/gen2 的 sinkBasins 对整片已在目标以下的不动），应用之后那里不会变。
     按八邻连着的一片算；海里的格、与已应用的一样的片不算。f＝落定的规则场，没有就不报 */
@@ -1046,11 +1131,11 @@ export function setUnitRing(w: World, id: string, key: "vision" | "range", km: n
 export function setUnitFacing(w: World, id: string, T: number, deg: number, L?: number): boolean {
   const u = (w.units || []).find(x => x.id === id);
   if (!u || !isFinite(deg)) return false;
-  const p = unitPos(u, T);
-  if (!p) return false;
-  const tr = u.track || [], q: TrackPt = { ...tr[p.i], facing: ((Math.round(deg) % 360) + 360) % 360 };
+  const i = idxAt(u, T);
+  if (i < 0) return false;
+  const tr = u.track || [], q: TrackPt = { ...tr[i], facing: ((Math.round(deg) % 360) + 360) % 360 };
   if (L != null && isFinite(L)) { const k = +arrowMul(L, ARR_L).toFixed(2); if (k === 1) delete q.arrL; else q.arrL = k; }
-  tr[p.i] = q;
+  tr[i] = q;
   return true;
 }
 

@@ -13,7 +13,7 @@ import { paintClimatePath } from "../src/app/editops.ts";
 import { terrKey } from "../src/app/history.ts";
 import { terrainOpts } from "../src/render/renderer.ts";
 import { climLook, climRampColor, rampColor, snowSpec, FX } from "../src/render/material.ts";
-import { zoneColMix, zoneLooks, zoneTreeMix, zoneWeights, zoneWeightsAt, ZONE_N } from "../src/render/zones.ts";
+import { zoneColMix, zoneIce, zoneLooks, zoneTreeMix, zoneWeights, zoneWeightsAt, ZONE_N } from "../src/render/zones.ts";
 import type { Meta, World, WorldNode } from "../src/core/types.ts";
 
 const BB = { lonMin: 100, lonMax: 120, latMin: 20, latMax: 40 };
@@ -112,6 +112,13 @@ describe("气候分区：查找优先级与 v2 派生", () => {
     const i = f.z.findIndex(v => v === 0);
     if (i >= 0) assert.strictEqual(climateAt(w, f.bb.lonMin + (i % f.cols + 0.5) * f.pd, f.bb.latMin + (Math.floor(i / f.cols) + 0.5) * f.pd), "boreal");
   });
+  it("整张图设成冰盖：不取自动生成的干旱初稿，涂过的照旧优先", () => {
+    const w = world(v2({ climate: "ice" }));
+    assert.strictEqual(zoneField(w), null, "没涂过＝全图一档，不走分区");
+    assert.strictEqual(climateAt(w, 110, 30), "ice");
+    paintClimatePath(w, [[110, 30]], zoneIndex("boreal"), 2);
+    assert.strictEqual(climateAt(w, 110, 30), "boreal"); assert.strictEqual(climateAt(w, 101, 21), "ice");
+  });
   it("战术子图继承母图在战场中心处那一档（涂的分区优先于母图档）", () => {
     const src = world({ climate: "temperate", 名称: "母图" }, { nodes: [] });
     paintClimatePath(src, [[110, 30]], zoneIndex("arid"), 2);
@@ -143,6 +150,17 @@ describe("气候分区：渲染输入", () => {
     const mid = zoneWeightsAt(W, 110 + edge, 30, out)[zoneIndex("arid")];
     assert.ok(mid > 0.15 && mid < 0.85, `档界处应过渡，得 ${mid}`);
   });
+  it("过渡宽度：分区格细的图恒 80 公里；整球那样的粗格至少跨两格多，档界不露直角", () => {
+    const w = world({ gridN: 334 }), f = (paintClimatePath(w, [[110, 30]], zoneIndex("arid"), 8), zoneField(w)!);
+    assert.deepStrictEqual(zoneWeights({ ...f }, 111.19).w, zoneWeights({ ...f }, 111.19, 80).w, "缺省图幅与写死 80 公里逐位相同");
+    const n = 40, z = new Uint8Array(n * n);
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) if (j > 10 + Math.floor(i / 6)) z[j * n + i] = 3;   // 台阶状的档界
+    const coarse = { bb: { lonMin: 0, lonMax: 25, latMin: 0, latMax: 25 }, pd: 0.625, cols: n, rows: n, z, key: "t", painted: null, derivedLand: null };   // 半径 17189 的整球图：一格 187 公里
+    const W = zoneWeights(coarse, 300), at = (i: number, j: number): number => W.w[(j * n + i) * ZONE_N + 3];
+    let top = 0;
+    for (let j = 1; j < n; j++) for (let i = 1; i < n; i++) top = Math.max(top, Math.abs(at(i, j) - at(i - 1, j)), Math.abs(at(i, j) - at(i, j - 1)));
+    assert.ok(top < 0.5 && at(20, 5) < 1e-3 && at(20, 22) > 0.999, `相邻两格权重最多差 ${top.toFixed(2)}`);
+  });
   it("权重增量重算与整幅重算逐位相同（笔刷每帧只重算栅格变了的那片）", () => {
     const w = world();
     paintClimatePath(w, [[110, 30]], zoneIndex("arid"), 6);
@@ -156,6 +174,21 @@ describe("气候分区：渲染输入", () => {
     assert.notStrictEqual(inc, full);
     assert.ok(Buffer.from(inc.w.buffer).equals(Buffer.from(full.w.buffer)), "权重逐位相同");
     assert.ok(Buffer.from(inc.tex0).equals(Buffer.from(full.tex0)) && Buffer.from(inc.tex1).equals(Buffer.from(full.tex1)), "GL 纹理逐字节相同");
+  });
+  it("冰盖：占满权重贴图的最后一个通道；图上没有冰盖就不标 ice；未涂那档是冰盖时并进来", () => {
+    assert.strictEqual(zoneIndex("ice"), 7, "只许往后加：序号即贴图通道"); assert.strictEqual(ZONE_N, 8, "两张 RGBA8 装满");
+    const w = world(), wv = new Float32Array(ZONE_N);
+    paintClimatePath(w, [[110, 30]], zoneIndex("arid"), 4);
+    assert.strictEqual(zoneWeights(zoneField(w)!, 111.19).ice, false);
+    paintClimatePath(w, [[104, 24]], zoneIndex("ice"), 4);
+    const W = zoneWeights(zoneField(w)!, 111.19);
+    assert.strictEqual(W.ice, true); assert.ok(W.tex1.some((v, i) => i % 4 === 3 && v > 250), "第 8 个通道有权重");
+    paintClimatePath(w, [[104, 24]], 0, 4);
+    assert.strictEqual(zoneWeights(zoneField(w)!, 111.19).ice, false, "擦掉之后标记跟着没");
+    wv[zoneIndex("ice")] = 0.4; wv[0] = 0.6;
+    assert.ok(Math.abs(zoneIce(zoneLooks({ bbox: BB } as Meta), wv) - 0.4) < 1e-6);
+    assert.ok(Math.abs(zoneIce(zoneLooks({ bbox: BB, climate: "ice" } as Meta), wv) - 1) < 1e-6);
+    assert.strictEqual(climLook({ bbox: BB, climate: "ice" } as Meta)!.ice, true); assert.strictEqual(climLook({ bbox: BB, climate: "polar" } as Meta)!.ice, false, "极地照旧");
   });
   it("单档满权重＝该档自己的色阶与雪线；未涂那档带纬度改正，涂的不带", () => {
     const meta = { bbox: BB, climate: "boreal" } as Meta, Z = zoneLooks(meta), out = new Float32Array(4), wv = new Float32Array(ZONE_N);

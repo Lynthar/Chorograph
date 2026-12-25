@@ -210,7 +210,7 @@ describe("core/tiff：不完整与故意撑大的文件", () => {
 describe("shell/demimport：逐块读", () => {
   const W = 64, H = 64, px = 0.01, rows = 4, strip = (k: number): Uint8Array => { const v = new Int16Array(W * rows).map((_, i) => 100 + k + i % 5); return new Uint8Array(deflateSync(new Uint8Array(v.buffer))); };
   const file = (blocks: Uint8Array[]): Blob => new Blob([tiff([{ tags: [...imgTags(W, H, 16, 2, 8, 1, rows), ...geoTags(10, 45, px)], blocks, tiled: false }]) as Uint8Array<ArrayBuffer>]);
-  const run = async (b: Blob, on: () => void) => runImport({ dem: await openSource(b, "a.tif"), kind: "tactical", name: "图", today: "2026-01-01" }, on);
+  const run = async (b: Blob, on: () => void) => runImport({ dem: await openSource(b, "a.tif"), kind: "tactical", name: "图", today: "2026-01-01", radiusKm: 6371 }, on);
   const good = Array.from({ length: H / rows }, (_, k) => strip(k));
   it("浏览器的解压接口：解得对，条比要的长时只取要的，尾上的校验和坏了照报", async () => {
     let n = 0;

@@ -7,7 +7,7 @@ export type GenStyle = "continent" | "archipelago" | "mono" | "multi" | "isles";
 /** 战场模板（core/battlefield）：独立新建的战术战场按它生成地形底稿 */
 export type TplKind = "pass" | "valley" | "hills";
 /** 气候档（meta.climate）：定陆地配色、林线与雪线（constants.CLIMATE · render/material.climLook），缺键＝出厂配色与雪线、无林线、不随纬度 */
-export type Climate = "polar" | "boreal" | "temperate" | "subtropical" | "tropical" | "arid";
+export type Climate = "polar" | "boreal" | "temperate" | "subtropical" | "tropical" | "arid" | "ice";
 export type TerrainId =
   | "plain" | "coast" | "hill" | "forest"
   | "desert" | "marsh" | "mountain" | "water";
@@ -190,6 +190,7 @@ export interface Asset { id: string; name?: string; src: string; w: number; h: n
 export interface TerrainOverride extends Timed {
   lon: number; lat: number; t: Composite;   // 复合串（"地貌"/"地貌/生态"；旧 TerrainId 是兼容子集，建格时经 canonComposite 归一）
   step?: number;              // 涂改块尺寸（战术图继承的战略图涂改=1°粗块）
+  up?: true;                  // 造山顺带改的地貌：「擦回原样」擦掉这一格的手雕高程时一起退回去
 }
 
 /** 高程涂改（渲染层专用；不影响地形类型/寻路）：图章盒内加性叠加 dh（抽象单位，elevUnitM 换算米） */

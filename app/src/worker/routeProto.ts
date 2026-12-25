@@ -4,7 +4,7 @@
    viewshed 单只带观察者，sight 单带观察者 × 飞行目标，peaks 单算这份场的标高点峰表）；meso＝v2 图的中尺度稳态（带缓存的解就只派生），uplift＝在它上面解画抬升；
    tpl＝按战场模板生成一张战术图的地形底稿与河（建图时一次，自带输入）。
    协议层不碰 Worker API——node:test 直接测；入口(routeWorker.ts)与客户端(routeClient.ts)只做消息搬运。 */
-import { computeMarch, computeRoute, type ComputedRoute, type MarchRoute, type RoutePoint } from "../core/route.ts";
+import { computeMarch, computeRoute, withShoals, type ComputedRoute, type MarchRoute, type RoutePoint } from "../core/route.ts";
 import { marchLegs, unitLegs, type Leg, type MarchLeg } from "../core/units.ts";
 import { erodeCarve, erodeField, type CoarseCarve, type ErodeInput } from "../core/erode.ts";
 import { sightTo, viewshed, type Observer, type SightHit, type ViewField, type VisMask } from "../core/viewshed.ts";
@@ -12,6 +12,7 @@ import { peakTable, type PeakTable } from "../core/spots.ts";
 import { gen2Meso, gen2Uplift, mesoKey, mesoState, riverParams, type BasinWaters, type Gen2Sg, type GenRiver, type MesoState, type UpliftCells } from "../core/gen2.ts";
 import { nestBaseOf, nestedField, nestSolOf, type NestBase, type NestSol } from "../core/nested.ts";
 import { templateTerrain } from "../core/battlefield.ts";
+import { raiseField, type RaiseArea, type RaiseIn } from "../core/raise.ts";
 import type { ElevField, FieldGeom } from "../core/elev.ts";
 import type { Grid } from "../core/grid.ts";
 import type { Arm, Edge, Meta, TerrainSnap, Unit, World } from "../core/types.ts";
@@ -32,9 +33,10 @@ export interface SightRes extends VisTag { tgt: string; hit: SightHit | null }
 
 export type RouteRequest =
   | { t: "ctx"; meta: Meta | undefined; grid?: Grid; roads: Set<string> | string[]; world: Pick<World, "nodes">; yearNow: number }
-  | { t: "route"; id: number; A: RoutePoint; B: RoutePoint; arm: Arm }
+  /** shoal＝吃水过不去的格（core/route.shoalCells），由发单的一方按当刻的水深算好；没有＝不设限 */
+  | { t: "route"; id: number; A: RoutePoint; B: RoutePoint; arm: Arm; shoal?: Uint8Array | null }
   | { t: "legs"; id: number; unit: Unit }
-  | { t: "marchRoute"; id: number; A: RoutePoint; B: RoutePoint; arm: Arm }
+  | { t: "marchRoute"; id: number; A: RoutePoint; B: RoutePoint; arm: Arm; shoal?: Uint8Array | null }
   | { t: "march"; id: number; unit: Unit }
   | ({ t: "erode"; id: number } & ErodeInput)
   | ({ t: "carve"; id: number } & ErodeInput)
@@ -44,7 +46,8 @@ export type RouteRequest =
   | { t: "peaks"; id: number }
   | { t: "meso"; id: number; meta: Meta; geom: FieldGeom; sg: Gen2Sg | null }
   | { t: "uplift"; id: number; meta: Meta; geom: FieldGeom; sg: Gen2Sg | null; cells: UpliftCells }
-  | { t: "tpl"; id: number; meta: Meta; geom: FieldGeom };
+  | { t: "tpl"; id: number; meta: Meta; geom: FieldGeom }
+  | { t: "raise"; id: number; inp: RaiseIn };
 
 /** 中尺度单的回执：sg 只在现算时带回（存缓存用），给了缓存的解就是 null；rivers 按单里 meta 的两个河流滑杆抽；
     nest＝块层嵌套解的静态场与这份解（缓存命中也带：host 手里那份 sg 已随单交给车道） */
@@ -64,7 +67,8 @@ export type RouteReply =
   | { t: "peaks"; id: number; res: PeakTable | null }
   | ({ t: "meso"; id: number } & MesoReply)
   | ({ t: "uplift"; id: number } & UpliftReply)
-  | { t: "tpl"; id: number; snap: TerrainSnap | null; edges: Edge[] };
+  | { t: "tpl"; id: number; snap: TerrainSnap | null; edges: Edge[] }
+  | { t: "raise"; id: number; dz: Float32Array; areas: RaiseArea[] };
 
 export function handleRouteMsg(st: RouteCtx, msg: RouteRequest): RouteReply | null {
   if (msg.t === "ctx") {
@@ -100,15 +104,16 @@ export function handleRouteMsg(st: RouteCtx, msg: RouteRequest): RouteReply | nu
     const r = gen2Uplift(m.st, msg.cells, riverParams(msg.meta));
     return { t: "uplift", id: msg.id, base: r.base, env: r.env, cls: r.cls, basin: r.basin, water: r.water, rivers: r.rivers, iters: r.iters, converged: r.converged, nest: nestSolOf(m.st, r.sol, r.up) };
   }
+  if (msg.t === "raise") { const r = raiseField(msg.inp); return { t: "raise", id: msg.id, dz: r.dz, areas: r.areas }; }
   if (msg.t === "tpl") { const r = templateTerrain(msg.meta, msg.geom); return { t: "tpl", id: msg.id, snap: r ? r.snap : null, edges: r ? r.edges : [] }; }
   if (!st.grid || !st.world) {
     return msg.t === "route" || msg.t === "marchRoute" ? { t: msg.t, id: msg.id, res: null } : { t: msg.t, id: msg.id, legs: null };
   }
   if (msg.t === "route") {
-    return { t: "route", id: msg.id, res: computeRoute(st.meta, st.grid, st.roads, st.world, st.yearNow ?? 0, msg.A, msg.B, msg.arm) };
+    return { t: "route", id: msg.id, res: computeRoute(st.meta, msg.shoal ? withShoals(st.grid, msg.shoal) : st.grid, st.roads, st.world, st.yearNow ?? 0, msg.A, msg.B, msg.arm) };
   }
   if (msg.t === "marchRoute") {
-    return { t: "marchRoute", id: msg.id, res: computeMarch(st.meta, st.grid, st.roads, st.world, st.yearNow ?? 0, msg.A, msg.B, msg.arm) };
+    return { t: "marchRoute", id: msg.id, res: computeMarch(st.meta, msg.shoal ? withShoals(st.grid, msg.shoal) : st.grid, st.roads, st.world, st.yearNow ?? 0, msg.A, msg.B, msg.arm) };
   }
   if (msg.t === "march") return { t: "march", id: msg.id, legs: marchLegs(st.meta, st.grid, st.roads, msg.unit) };
   return { t: "legs", id: msg.id, legs: unitLegs(st.meta, st.grid, st.roads, msg.unit) };

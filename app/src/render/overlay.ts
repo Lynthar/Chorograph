@@ -13,7 +13,7 @@ import { isModern } from "../core/units.ts";
 import { drawDecor } from "./decor.ts";
 import { drawRanges, drawUnitUnder, drawUnits } from "./units.ts";
 import { layoutUnits, unitSelSet } from "./unitlayout.ts";
-import { drawFactions, type LoopBudget } from "./factions.ts";
+import { drawFactionLabels, drawFactions, type LoopBudget } from "./factions.ts";
 import { drawEdges, drawOps, drawShots } from "./edges.ts";
 import { drawNodes, drawNodeRanges, drawPinnedNotes, drawRaids } from "./nodes.ts";
 import { claimOutside, createLabelField } from "./labels.ts";
@@ -62,6 +62,7 @@ export interface OverlayOpts {
   spotTable?: SpotTable | null;       // 标高点峰表（外壳编排；null＝未算出或演算中，只标水面）
   contourStep?: number;               // 等距（抽象单位，renderer.contourStepOf 取的那一档，与地形渲染器同一档；注记按它标）
   smooth?: number;                    // 涂域边界平滑档（Chaikin 轮数 0–3；缺省 2，笔刷框调）
+  facSelId?: string | null;           // 选中的派系：名字放不下也写
   edgeSelIdx?: number | null;         // 选中连线下标（红晕高亮，对齐旧 isSelEdge）
   rivers?: TerrainRivers;             // 地形渲染器本帧当水画的河（renderer.terrainOpts 的那一份）：这些段叠加层不再画线
   editing?: boolean;                  // 编辑模式：全部地点可见（对齐旧 nodeVisible）
@@ -105,7 +106,7 @@ export function drawOverlay(
     for (const shift of visibleWorldCopies(cam, meta)) {
       const c2: Camera = { ...cam, lonShift: shift };
       if (on("decor")) drawDecor(ctx, c2, world, yearNow, opts.grid ? opts.grid.step : 1, decorSel);   // 手绘布景（印章尺度随格距 step；生态笔刷落的真实印章同此层）
-      if (on("politics")) drawFactions(ctx, c2, meta, world, yearNow, opts.smooth ?? 2, opts.loopBudget);
+      const names = on("politics") ? drawFactions(ctx, c2, meta, world, yearNow, opts.smooth ?? 2, opts.loopBudget) : [], marks = createLabelField();   // 派系名最后写；marks 只记记号占的地方，给派系名看
       if (on("range")) drawNodeRanges(ctx, c2, meta, world, yearNow, opts.selId);   // 地点范围虚线圈
       if (on("ranges") || on("vision") || on("radar")) drawRanges(ctx, c2, meta, world, yearNow, {   // 火力射程/视野/雷达圈：垫在连线/地点之下
         fire: on("ranges"), vision: on("vision"), radar: on("radar") && isModern(meta), masks: opts.visMasks,   // 雷达层随时代（层面板同门）
@@ -114,15 +115,17 @@ export function drawOverlay(
         handleNode: opts.editing ? (opts.selId || null) : null
       });
       drawEdges(ctx, c2, meta, world, yearNow, byId, L, opts.edgeSelIdx, opts.grid, opts.rivers);   // 连线（道路/河流/商路）
-      const field = createLabelField();   // 标签避让场（每拷贝一场）：线注记/标注 claim → 当日事件→地名→部队 先占先得
+      const field = createLabelField();   // 标签避让场（每拷贝一场）：线注记/标注 claim → 当日事件→地名→部队→派系名 先占先得
       claimOutside(field, frameRectPx(c2, meta), cam.w, cam.h);   // 图廓外是纸：贴边的地名改到图内一侧
       const lay = on("units") && (world.units || []).length ? layoutUnits(c2, meta, world, yearNow, focus) : null;   // 摆位一帧算一次，垫底与记号两趟共用；拾取用同一个函数、同一个选中集合
       if (lay) drawUnitUnder(ctx, c2, meta, world, yearNow, lay, { sel: focus });   // 轮廓与前沿线垫在作战线与地名之下
       if (on("arrows")) drawOps(ctx, c2, world, yearNow, opts.selId, opts.opSel, field, opts.fire);
-      if (on("nodes")) drawNodes(ctx, c2, meta, world, yearNow, opts, multiSet, fcolor, field);   // 地点记号 + 楷体标签（避让）
+      if (on("nodes")) drawNodes(ctx, c2, meta, world, yearNow, opts, multiSet, fcolor, field, marks);   // 地点记号 + 楷体标签（避让）
       if (lay) drawUnits(ctx, c2, meta, world, yearNow, lay,   // 部队【记号】压在地点之上（战场主角）；标签让地名
         { labels: on("labels"), sel: focus, legs: opts.unitLegs, labelField: field, detect: opts.detect,
           handleUnit: opts.editing ? (opts.unitSelId || null) : null });   // 朝向箭头尖的拖动手柄（同圈手柄之规：编辑态选中对象才出）
+      if (lay) for (const s of [...lay.singles, ...lay.stacks, ...lay.lifted]) marks.claim({ x: s.x - s.r, y: s.y - s.r, w: 2 * s.r, h: 2 * s.r });
+      drawFactionLabels(ctx, names, field, marks, opts.facSelId);
       if (opts.fire && opts.fire.size && on("arrows")) drawShots(ctx, c2, world, opts.fire);
       if (opts.strike && opts.strike.size && on("nodes") && on("notes")) drawRaids(ctx, c2, opts.strike);
       if (on("spots") && opts.shown && drawSpotHeights(ctx, c2, meta, opts.spotTable || null, opts.shown.grid, opts.shown.wsurf, field, opts.contourStep || 0, on("terrain") && on("contour"))) peaks = true;   // 标高点占位：让地名与部队

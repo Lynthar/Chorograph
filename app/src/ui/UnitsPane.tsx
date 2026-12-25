@@ -54,7 +54,7 @@ function FreeLines() {
 /** 选中一支部队并飞到它在 T 那一刻的位置（未入场只选中） */
 function goUnit(u: Unit, T: number): void {
   selSig.value = { kind: "unit", id: u.id };
-  const p = unitPos(u, T);
+  const p = unitPos(worldSig.peek()?.meta, u, T);
   if (p) flyReqSig.value = { lon: p.lon, lat: p.lat };
 }
 

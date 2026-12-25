@@ -100,7 +100,8 @@ const CLIM_PAL: Record<Climate, { V?: readonly [RGB3, RGB3, RGB3]; A?: RGB3; R?:
   temperate:   { meadow: [174, 164, 106] },
   subtropical: { V: [[96, 164, 70], [146, 180, 88], [178, 168, 100]], A: [172, 142, 96], R: [184, 172, 164], meadow: [176, 164, 104] },
   tropical:    { V: [[64, 146, 64], [108, 164, 76], [150, 166, 92]], A: [172, 156, 104], R: [180, 172, 166], meadow: [172, 162, 104] },
-  arid:        { V: [[226, 202, 150], [214, 180, 126], [196, 152, 104]], A: [176, 134, 96], R: [184, 168, 156], meadow: [184, 162, 116] }
+  arid:        { V: [[226, 202, 150], [214, 180, 126], [196, 152, 104]], A: [176, 134, 96], R: [184, 168, 156], meadow: [184, 162, 116] },
+  ice:         { A: [214, 220, 226], R: [206, 208, 212], meadow: [214, 220, 226] }   // 只在挂不住雪的陡坡上露出来
 };
 /** 气候色阶最多段数（GL uniform 数组长度同此） */
 export const CLIM_STOPS = 8;
@@ -109,11 +110,11 @@ const LOWLAND_M = 180, TREE_BAND_M = 150, TOP_M = 700;
 const NO_TREE_E = -100;
 /** 气候观感：ramp＝[抽象高程, r, g, b(0..1)]×n，n=0＝沿用 ELEV_RAMP；treeE/band＝林线与淡出带宽（抽象）；meadow 为 0..255。
     球面图的纬度改正与雪线同式（snowSpec 的 lat/refM/unitM）：色阶按 e−Δ 取、林线按 treeE+Δ 判——两端都得这样读。 */
-export interface ClimLook { n: number; ramp: Float32Array; treeE: number; band: number; meadow: RGB3; key: string }
+export interface ClimLook { n: number; ramp: Float32Array; treeE: number; band: number; meadow: RGB3; key: string; ice: boolean }
 export function climLook(meta: Meta | undefined): ClimLook | undefined {
   const m = meta || {}, c = tget(CLIMATE, m.climate as string);
   if (!c) return undefined;
-  const p = CLIM_PAL[m.climate as Climate], U = elevUnitM(meta), S = c.snowM, T = c.treeM;
+  const p = CLIM_PAL[m.climate as Climate], U = elevUnitM(meta), S = Math.max(c.snowM, LOWLAND_M + 20), T = c.treeM;   // 色阶的档要递增：冰盖的雪线在海面
   const st: (readonly number[])[] = [];
   if (p.A && p.R) {
     const v0 = T == null || !p.V ? p.A : p.V[0];   // 180 m 处的颜色
@@ -123,7 +124,7 @@ export function climLook(meta: Meta | undefined): ClimLook | undefined {
   }
   const ramp = new Float32Array(CLIM_STOPS * 4);
   st.forEach((s, i) => { ramp[i * 4] = s[0] / U; ramp[i * 4 + 1] = s[1] / 255; ramp[i * 4 + 2] = s[2] / 255; ramp[i * 4 + 3] = s[3] / 255; });
-  return { n: st.length, ramp, treeE: T == null ? NO_TREE_E : T / U, band: TREE_BAND_M / U, meadow: p.meadow, key: `${m.climate}:${U}` };
+  return { n: st.length, ramp, treeE: T == null ? NO_TREE_E : T / U, band: TREE_BAND_M / U, meadow: p.meadow, key: `${m.climate}:${U}`, ice: m.climate === "ice" };
 }
 /** 气候色阶取色（CPU，0..255；GL 走 climRampGLSL 同式、读同一份 ramp）。dl＝纬度改正：首档以下不移（按 e 判），其上按 e−dl 取且不落回首档以下 */
 export function climRampColor(L: Pick<ClimLook, "n" | "ramp">, e0: number, dl = 0): [number, number, number] {
@@ -371,6 +372,10 @@ export const FX = {
   tintMix: 0.45,                                  // 生态色调混入（× 四角色调权重和）
   cavLo: -0.10, cavHi: 0.16,                      // 谷影的上下限（负＝脊上提亮）
   rockC: [0.36, 0.33, 0.30], rockSpan: [0.26, 0.27, 0.27], rockK: 1.1,   // 岩色＝rockC + rockSpan·clamp(e·rockK)：越高越浅
+  iceEdge: [0.46, 0.54], iceFray: 0.86, iceF: 0.3,  // 冰的盖度：过渡带的权重加 ±iceFray/2 的噪声、在两沿之间取 0–1（照权重直接混是一层雾）；噪声频率（每格）
+  iceC: [0.82, 0.85, 0.885], seaIceC: [0.77, 0.845, 0.89], iceAlb: 0.1,   // 陆上的冰比雪色暗（平地受光就过曝，照用雪色看不出起伏）；海冰底色与各块的深浅差
+  floePx: 80, floeWarp: 0.16, floeKm: [1.2, 2.6],   // 一块浮冰至少几个 CSS 像素（缩放翻倍才换一档）、边线揉多少；一像素过了这么多公里就淡出（几百公里一块的冰，缝看着像疆界）
+  leadW: [0.012, 0.06], leadOut: 4, leadMix: 0.5,   // 冰缝：宽窄两沿、近冰缘处放宽几倍、缝里露出多少水
   snowC: [0.93, 0.94, 0.965], snowSlopeCut: 0.6,  // 雪色；陡坡挂不住雪：坡满时雪盖扣掉这一份
   luma: [0.299, 0.587, 0.114],                    // 亮度权：等高线亮晕按底色亮度渐隐
   macroNrm: 0.3214,                               // 宏观坡的法线系数＝细节法线对基础坡度响应之半（取 NRM0 的四位近似，换成 NRM0 会改像素）
@@ -396,7 +401,8 @@ export const NOISE = {
   patch: { f2: 2.7, w: [0.65, 0.35], edge: [0.32, 0.68], o: [[19.3, 5.7], [63.1, 28.9]] },   // 纹理疏密调制：两八度、smoothstep 两沿
   pool: { f2: 2.7, w: [0.65, 0.35], edge: [0.40, 0.58, 0.68], o: [[7.3, 3.9], [51.3, 17.9]] },   // 水洼：湿泥自 edge[0] 到 [1]、积水自 [1] 到 [2]
   alb: [[19.9, 7.1], [2.3, 27.9]],       // 反照率两档
-  wave: { sx: 0.35, o: [[3.1, 9.7], [21.3, 1.1]] }   // 水面静态波纹
+  wave: { sx: 0.35, o: [[3.1, 9.7], [21.3, 1.1]] },  // 水面静态波纹
+  ice: { f2: 2.7, w: [0.65, 0.35], o: [[29.3, 11.9], [5.1, 47.3]] }    // 冰缘的碎边：两八度
 } as const;
 
 /** 等高线着墨（两端同式）：带宽＝到等值面像素距的 smoothstep 两沿；crowd＝线距（像素）的挤线门；index＝计曲线每第几条；dash＝间曲线 / 助曲线虚线空段的半宽（周期分数）；
@@ -537,6 +543,8 @@ export function snowLine(base: number, dl: number): number { return Math.max(0, 
 export function snowAt(snE: number, e: number): number { return sstep01(snE, snE + FX.snowBand, e); }
 /** 陡坡挂不住雪的折扣（乘在雪盖上） */
 export function snowSlope(slp: number): number { return 1 - FX.snowSlopeCut * sstep01(FX.snowSlopeLo, FX.snowSlopeHi, slp); }
+/** 冰的盖度：w＝冰盖那一档的权重，n＝碎边噪声 iceN。权重 0 恒无冰、1 恒满冰，只有过渡带里是碎的 */
+export function iceK(w: number, n: number): number { return sstep01(FX.iceEdge[0], FX.iceEdge[1], w + (n - 0.5) * FX.iceFray); }
 /** 空气透视的份额：越高越淡蓝 */
 export function airK(e: number): number { return sstep01(FX.airLo, FX.airHi, e) * FX.airMix; }
 /** 近岸浅水带的份额：水下 shoreE 起渐显到判据线，按一格占几像素 pxCell 渐显（整幅视角下摊成贴纸大光环） */
@@ -576,6 +584,7 @@ float rockT(float e){ return clamp(e*${f(FX.rockK)},0.0,1.0); }
 float snowLine(float base,float dl){ return max(0.0, base+dl); }
 float snowAt(float snE,float e){ return smoothstep(snE,snE+float(${FX.snowBand}),e); }
 float snowSlope(float slp){ return 1.0-${f(FX.snowSlopeCut)}*smoothstep(float(${FX.snowSlopeLo}),float(${FX.snowSlopeHi}),slp); }
+float iceK(float w,float n){ return smoothstep(${f(FX.iceEdge[0])},${f(FX.iceEdge[1])},w+(n-0.5)*float(${FX.iceFray})); }
 float airK(float e){ return smoothstep(float(${FX.airLo}),float(${FX.airHi}),e)*float(${FX.airMix}); }
 float shoreK(float ec,float ws,float pxCell){ return smoothstep(ws-${f(WATER.shoreE)},ws-${f(WATER_EPS)},ec)*smoothstep(float(${FX.shoreLo}),float(${FX.shoreHi}),pxCell)*float(${FX.shoreMix}); }
 float waveM(float wv,float g){ return 1.0+(wv-0.5)*float(${FX.waveAmp})*g; }
@@ -751,6 +760,42 @@ export function waveWv(rx: number, ry: number, f1: number, f2: number, fr: numbe
   const rb = 1 - Math.abs(2 * vnoise(rx * sx * f2 + o[1][0], ry * f2 + o[1][1]) - 1);
   return ra + (rb - ra) * fr;
 }
+/** 冰的纹理坐标（度）：球面图以极点为中心展开——照经纬取的话高纬处纹理竖着拖长，±180° 还有接缝；平面图用图幅局部坐标 */
+export function iceQ(lon: number, lat: number, rx: number, ry: number, sphere: boolean, o: Float64Array): void {
+  if (!sphere) { o[0] = rx; o[1] = ry; return; }
+  const r = 90 - Math.abs(lat), a = lon * Math.PI / 180;
+  o[0] = r * Math.cos(a); o[1] = r * Math.sin(a);
+}
+/** 冰缘碎边的噪声（0..1，世界锚定两八度，λ≈3 格）；坐标取 iceQ 的 */
+export function iceN(rx: number, ry: number, step: number): number {
+  const pf = FX.iceF / step, P = NOISE.ice;
+  return P.w[0] * vnoise(rx * pf + P.o[0][0], ry * pf + P.o[0][1]) + P.w[1] * vnoise(rx * pf * P.f2 + P.o[1][0], ry * pf * P.f2 + P.o[1][1]);
+}
+/** 浮冰的 [频率（每度几块，2 的整数次幂）, 显隐 0..1]：degPerPx＝一个 CSS 像素几度（纬向），出图 ×k 与屏上同一张 */
+export function floeOf(degPerPx: number, kmPerDeg: number): readonly [number, number] {
+  return [2 ** Math.floor(-Math.log2(degPerPx * FX.floePx)), 1 - sstep01(FX.floeKm[0], FX.floeKm[1], degPerPx * kmPerDeg)];
+}
+/* 浮冰的格子：每格一个点与一个深浅，按格号记忆（同 gnoise 的角点记忆） */
+const FC = 1024, fcK = new Float64Array(FC * 2).fill(NaN), fcV = new Float64Array(FC * 3);
+/** 格 (i, j) 里那个点的位置与深浅，各 0..1（TS 版的噪声基元；GL 用整数哈希，两端有意不同） */
+export function cell3(i: number, j: number): readonly [number, number, number] {
+  const s = ((Math.imul(i | 0, 0x9e3779b1) ^ Math.imul(j | 0, 0x85ebca77)) >>> 0) & (FC - 1), o = s * 3;
+  if (fcK[s * 2] !== i || fcK[s * 2 + 1] !== j) { fcV[o] = hash2(i, j); fcV[o + 1] = hash2(i + 57.3, j - 21.9); fcV[o + 2] = hash2(i - 13.7, j + 88.1); fcK[s * 2] = i; fcK[s * 2 + 1] = j; }
+  return [fcV[o], fcV[o + 1], fcV[o + 2]];
+}
+/** 浮冰（边线先揉一下，免得像拼花地砖）：点归最近的那个格点；o ← [到第二近与最近的距离差（缝上＝0）, 这一块的深浅 0..1]。坐标以一块冰为 1 */
+export function floeAt(x0: number, y0: number, o: Float64Array): void {
+  const x = x0 + gnoise(x0 * 2.3, y0 * 2.3) * FX.floeWarp, y = y0 + gnoise(x0 * 2.3 + 31.7, y0 * 2.3 + 11.3) * FX.floeWarp;
+  const xi = Math.floor(x), yi = Math.floor(y);
+  let d1 = 9, d2 = 9, tone = 0;
+  for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
+    const c = cell3(xi + i, yi + j), dx = xi + i + c[0] - x, dy = yi + j + c[1] - y, d = dx * dx + dy * dy;
+    if (d < d1) { d2 = d1; d1 = d; tone = c[2]; } else if (d < d2) d2 = d;
+  }
+  o[0] = Math.sqrt(d2) - Math.sqrt(d1); o[1] = tone;
+}
+/** 冰缝的宽窄：d＝到缝的距离，w＝冰盖的权重；1＝缝里 */
+export function leadK(d: number, w: number): number { return 1 - sstep01(FX.leadW[0], FX.leadW[1], d / (1 + FX.leadOut * (1 - w))); }
 /** 宏观坡（±1 格差分）进法线的系数 */
 export function macroK(step: number, gain: number): number { return FX.macroNrm / step * FX.macroW * gain; }
 /** 上面这些规则的 GLSL（同名、同式）；另含沼泽坡门 marshGate 与装饰门 decoGate（它们的 TS 版在本文件前面） */
@@ -773,6 +818,18 @@ float waveWv(vec2 rel,vec3 LW){
   return mix(ridged(vnoise2(vec2(rel.x*${f(N.wave.sx)},rel.y)*LW.x+${v2(N.wave.o[0])})),
              ridged(vnoise2(vec2(rel.x*${f(N.wave.sx)},rel.y)*LW.y+${v2(N.wave.o[1])})), LW.z);
 }
+float iceN(vec2 rel){ float pf=float(${FX.iceF})/uGridBB.z;
+  return ${f(N.ice.w[0])}*vnoise2(rel*pf+${v2(N.ice.o[0])})+${f(N.ice.w[1])}*vnoise2(rel*pf*${f(N.ice.f2)}+${v2(N.ice.o[1])}); }
+vec2 iceQ(vec2 ll,vec2 rel,float sph){ if(sph<0.5) return rel; float a=ll.x*${f(Math.PI / 180)}; return (90.0-abs(ll.y))*vec2(cos(a),sin(a)); }
+vec2 floeAt(vec2 x0){
+  vec2 x=x0+vec2(gnoise2(x0*2.3),gnoise2(x0*2.3+vec2(31.7,11.3)))*float(${FX.floeWarp}); vec2 xi=floor(x); float d1=9.0,d2=9.0,tone=0.0;
+  for(int j=0;j<uFloe;j++) for(int i=0;i<uFloe;i++){
+    vec2 g=xi+vec2(float(i)-1.0,float(j)-1.0); vec3 c=cell3(g); vec2 v=g+c.xy-x; float d=v.x*v.x+v.y*v.y;
+    if(d<d1){ d2=d1; d1=d; tone=c.z; } else if(d<d2) d2=d;
+  }
+  return vec2(sqrt(d2)-sqrt(d1),tone);
+}
+float leadK(float d,float w){ return 1.0-smoothstep(${f(FX.leadW[0])},${f(FX.leadW[1])},d/(1.0+float(${FX.leadOut})*(1.0-w))); }
 vec3 lodF(float tpx){ float fi=max(MF0, uPXPD/tpx); float f=MF0*exp2(floor(log2(fi/MF0)));
   return vec3(f, f*2.0, fract(log2(fi/MF0))); }
 vec2 warpOf(vec2 rel){

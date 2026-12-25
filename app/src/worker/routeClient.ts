@@ -10,6 +10,7 @@ import type { Grid } from "../core/grid.ts";
 import type { CoarseCarve, ErodeInput } from "../core/erode.ts";
 import type { ElevField, FieldGeom } from "../core/elev.ts";
 import { mesoKey, type Gen2Sg, type UpliftCells } from "../core/gen2.ts";
+import type { RaiseArea, RaiseIn } from "../core/raise.ts";
 import type { ViewField } from "../core/viewshed.ts";
 import type { PeakTable } from "../core/spots.ts";
 import type { Arm, Edge, Meta, TerrainSnap, Unit, World } from "../core/types.ts";
@@ -19,10 +20,11 @@ export interface RouteContext { meta: Meta | undefined; grid: Grid; roads: Set<s
 export interface RouteClient {
   readonly usingWorker: boolean;
   setContext(ctx: RouteContext): void;
-  route(A: RoutePoint, B: RoutePoint, arm: Arm): Promise<ComputedRoute | null>;
+  /** shoal＝吃水过不去的格（core/route.shoalCells）；不给＝不设限 */
+  route(A: RoutePoint, B: RoutePoint, arm: Arm, shoal?: Uint8Array | null): Promise<ComputedRoute | null>;
   legs(unit: Unit): Promise<Leg[] | null>;
   /** 按折合里程算的行军与行程账（盖了 meta.marchVer 的图用这两样）；车道、上下文与收场同 route / legs */
-  marchRoute(A: RoutePoint, B: RoutePoint, arm: Arm): Promise<MarchRoute | null>;
+  marchRoute(A: RoutePoint, B: RoutePoint, arm: Arm, shoal?: Uint8Array | null): Promise<MarchRoute | null>;
   march(unit: Unit): Promise<MarchLeg[] | null>;
   /** 侵蚀重铸（自带输入不依赖 setContext；Worker 挂掉时返 null——调用方保持粗格） */
   erode(input: ErodeInput): Promise<ElevField | null>;
@@ -63,6 +65,8 @@ export interface RouteClient {
   /** 按战场模板生成地形底稿与河（建图时一次；另起一条用完即收的车道，60 km 的图一两秒、140 km 十秒上下）。
       建不出 Worker 就同步算——只在建图那一刻跑；车道崩了或 meta 不是模板图返 null */
   template(meta: Meta, geom: FieldGeom): Promise<{ snap: TerrainSnap; edges: Edge[] } | null>;
+  /** 导入图上的造山（core/raise）：点「应用」一次，同样走用完即收的车道；算不出返 null */
+  raise(inp: RaiseIn): Promise<{ dz: Float32Array; areas: RaiseArea[] } | null>;
   dispose(): void;
 }
 
@@ -120,6 +124,13 @@ export function createRouteClient(): RouteClient {
     return Promise.resolve(handleRouteMsg(fallback, msg));
   }
 
+  /** 另起一条车道只跑这一单，用完即收；建不出 Worker 就同步算 */
+  const once = async (msg: RouteRequest & { id: number }): Promise<RouteReply | null> => {
+    const lane = createLane(spawn, true);
+    if (lane.ensure()) { const r = await lane.ask(msg); lane.kill(); return r; }
+    try { return handleRouteMsg({}, msg); } catch { return null; }
+  };
+
   return {
     get usingWorker() { return !!main.w; },
     setContext(ctx) {
@@ -127,14 +138,14 @@ export function createRouteClient(): RouteClient {
       handleRouteMsg(fallback, msg);          // 镜像到回退态（引用赋值,便宜;Worker 侧见 flushCtx）
       if (main.w) ctxMsg = msg;
     },
-    async route(A, B, arm) {
-      return as(await ask({ t: "route", id: ++seq, A, B, arm }), "route")?.res ?? null;
+    async route(A, B, arm, shoal) {
+      return as(await ask({ t: "route", id: ++seq, A, B, arm, shoal }), "route")?.res ?? null;
     },
     async legs(unit) {
       return as(await ask({ t: "legs", id: ++seq, unit }), "legs")?.legs ?? null;
     },
-    async marchRoute(A, B, arm) {
-      return as(await ask({ t: "marchRoute", id: ++seq, A, B, arm }), "marchRoute")?.res ?? null;
+    async marchRoute(A, B, arm, shoal) {
+      return as(await ask({ t: "marchRoute", id: ++seq, A, B, arm, shoal }), "marchRoute")?.res ?? null;
     },
     async march(unit) {
       return as(await ask({ t: "march", id: ++seq, unit }), "march")?.legs ?? null;
@@ -157,12 +168,12 @@ export function createRouteClient(): RouteClient {
       return as(await ask({ t: "peaks", id: ++seq }), "peaks")?.res ?? null;
     },
     async template(meta, geom) {
-      const msg = { t: "tpl" as const, id: ++seq, meta, geom }, lane = createLane(spawn, true);
-      let r: RouteReply | null;
-      if (lane.ensure()) { r = await lane.ask(msg); lane.kill(); }
-      else try { r = handleRouteMsg({}, msg); } catch { r = null; }
-      const t = as(r, "tpl");
+      const t = as(await once({ t: "tpl", id: ++seq, meta, geom }), "tpl");
       return t && t.snap ? { snap: t.snap, edges: t.edges } : null;
+    },
+    async raise(inp) {
+      const r = as(await once({ t: "raise", id: ++seq, inp }), "raise");
+      return r && { dz: r.dz, areas: r.areas };
     },
     /* 优先走侵蚀车道；它崩了退回主车道或同步算 */
     async erode(input) {

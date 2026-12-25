@@ -8,8 +8,12 @@ import { isGen2 } from "../core/gen2.ts";
 import { CLIMATE, CLIMATE_ORDER, DECOR, ECO, ECO_ORDER, EDGE_STYLE, LANDFORM, LANDFORM_ORDER, NODE_CATS, NODE_CAT_ORDER, NODE_STYLE, nodeCatOf, noteMarkChoices, parseComposite } from "../core/constants.ts";
 import { calOf, fmtWhenForm } from "../core/calendar.ts";
 import { fmtPeriod } from "../core/time.ts";
-import { DH_MAX_M, UPLIFT_FLOORS_M, UPLIFT_PEAKS_M, heightStepM, upliftOn } from "../core/elev.ts";
+import { DH_MAX_M, UPLIFT_FLOORS_M, UPLIFT_PEAKS_M, aimOn, heightStepM, raiseOn, upliftOn } from "../core/elev.ts";
 import { erodeMode, erodePending } from "../core/erode.ts";
+import { fmtBrushKm } from "../core/brush.ts";
+import { kmPerDeg } from "../core/geo.ts";
+import { gridStepDeg } from "../core/grid.ts";
+import { RAISE_VALLEY_CELLS } from "../core/raise.ts";
 import { scaleProfile } from "../core/scale.ts";
 import { spanIssue } from "../core/validate.ts";
 import { useLayoutEffect } from "preact/hooks";
@@ -19,7 +23,7 @@ import { SpanOwn } from "./FormParts.tsx";
 import { stampPoolSig, poolAdd, poolGet, poolRemove, fileToAsset } from "../app/stamps.ts";
 import { isModern } from "../core/units.ts";
 import type { Asset, Edge, Ecotype, Landform, Meta, NoteMark } from "../core/types.ts";
-import { addTypeSig, brushEraseSig, canRedoSig, canUndoSig, climPaintSig, commitEdit, decorKindSig, deleteAssetAt, editSubSig, eraNewSig, eraSinceNow, erodePhaseSig, heightStepMSig, heightWipeSig, upliftPeakMSig, upliftModeSig, basinFloorMSig, isTacSig, landedRuleField, linkFreeSig, linkFromSig, linkTypeSig, noteMarkSig,
+import { addTypeSig, brushEraseSig, canRedoSig, canUndoSig, climPaintSig, commitEdit, decorKindSig, deleteAssetAt, editSubSig, eraNewSig, eraSinceNow, erodePhaseSig, heightStepMSig, heightWipeSig, raiseReqSig, raisingSig, upliftModeOf, upliftPeakMSig, upliftModeSig, basinFloorMSig, isTacSig, landedRuleField, linkFreeSig, linkFromSig, linkTypeSig, noteMarkSig,
   mutateWorld, noteFormWarn, paintFactionSig, paintLayerSig, paintTerrainSig, pickAddType, pickEditSub, pickLinkType, redoWorld, selSig, setLinkFree, showToast, terrainAxisOf, terrainAxisSig, undoWorld, worldSig, yearSig,
   type EditSub } from "../app/state.ts";
 
@@ -113,7 +117,7 @@ function TerrainCtx() {
   const tac = isTacSig.value, axis = terrainAxisOf(terrainAxisSig.value, tac);
   const meta = worldSig.value?.meta || {};
   const stepM = heightStepM(meta, heightStepMSig.value);   // 生效的每笔米数（0=自动档）
-  const up = upliftOn(meta), pk = upliftPeakMSig.value, um = upliftModeSig.value, floor = um === "floor", fm = basinFloorMSig.value;
+  const up = aimOn(meta), raise = raiseOn(meta), pk = upliftPeakMSig.value, um = upliftModeOf(upliftModeSig.value, meta), floor = um === "floor", fm = basinFloorMSig.value, cellKm = gridStepDeg(meta) * kmPerDeg(meta);
   const setLf = (id: Landform) => { paintTerrainSig.value = eco === "none" ? id : id + "/" + eco; };
   const setEco = (id: Ecotype) => { paintTerrainSig.value = id === "none" ? lf : lf + "/" + id; };
   return (
@@ -121,7 +125,7 @@ function TerrainCtx() {
       <div class="seg2">
         <button aria-pressed={axis === "lf"} title="只改地貌（平原/丘陵/山地…），生态保留；涂到之处的手雕高程一并复位" onClick={() => { terrainAxisSig.value = "lf"; }}>地貌</button>
         <button aria-pressed={axis === "eco"} title="只改生态：地面色调与行军代价，边涂边落布景印章（可以单独选中调整）" onClick={() => { terrainAxisSig.value = "eco"; }}>生态</button>
-        <button aria-pressed={axis === "height"} title={up ? "雕刻＝直接抬升 / 下切地势；造山、造盆地＝涂目标再点应用，山形与盆形由生成器的流程长出来" : "抬升/下切地势：等高线、读数与视域随之变，地貌与寻路不变"} aria-label={worldSig.value?.upliftDraft ? "高程，有没应用的目标" : undefined} onClick={() => { terrainAxisSig.value = "height"; }}>⛰ 高程{worldSig.value?.upliftDraft && <span style={{ color: "var(--q-zhu)" }}> ●</span>}</button>
+        <button aria-pressed={axis === "height"} title={raise ? "雕刻＝直接抬升 / 下切地势；造山＝涂目标再点应用，长出带山脊与山谷的山" : up ? "雕刻＝直接抬升 / 下切地势；造山、造盆地＝涂目标再点应用，山形与盆形由生成器的流程长出来" : "抬升/下切地势：等高线、读数与视域随之变，地貌与寻路不变"} aria-label={worldSig.value?.upliftDraft ? "高程，有没应用的目标" : undefined} onClick={() => { terrainAxisSig.value = "height"; }}>⛰ 高程{worldSig.value?.upliftDraft && <span style={{ color: "var(--q-zhu)" }}> ●</span>}</button>
         {!tac && <button aria-pressed={axis === "clim"} title="把一片涂成某种气候：配色、林线与雪线随之变，地貌、生态与寻路不变" onClick={() => { terrainAxisSig.value = "clim"; }}>气候</button>}
       </div>
       {axis === "lf" ? (
@@ -146,7 +150,7 @@ function TerrainCtx() {
               </button>
             ))}
           </div>
-          <div class="hint">按住拖涂成所选气候，橡皮擦回未涂。没涂的地方{isGen2(meta) ? "照推出来的初稿（图上浅色），再照" : "照"}设置里的「气候」</div>
+          <div class="hint">按住拖涂成所选气候，橡皮擦回未涂。冰盖涂在陆上全白、涂在水上结冰，船照走。没涂的地方{isGen2(meta) ? "照推出来的初稿（图上浅色），再照" : "照"}设置里的「气候」</div>
         </>
       ) : axis === "eco" ? (
         <>
@@ -162,10 +166,10 @@ function TerrainCtx() {
         </>
       ) : up ? (
         <>
-          <div class="seg2" role="group" aria-label="高程页三态：雕刻、造山、造盆地" style={{ marginTop: "4px" }}>
+          <div class="seg2" role="group" aria-label={raise ? "高程页两态：雕刻、造山" : "高程页三态：雕刻、造山、造盆地"} style={{ marginTop: "4px" }}>
             <button aria-pressed={um === "sculpt"} title="直接抬升 / 下切，笔落即最终" onClick={() => { upliftModeSig.value = "sculpt"; }}>雕刻</button>
             <button aria-pressed={um === "peak"} title="涂出要长山的范围与目标峰高，点应用后长出来" onClick={() => { upliftModeSig.value = "peak"; }}>造山</button>
-            <button aria-pressed={floor} title="涂出要压成盆地的范围与目标盆底，点应用后沉下去" onClick={() => { upliftModeSig.value = "floor"; }}>造盆地</button>
+            {!raise && <button aria-pressed={floor} title="涂出要压成盆地的范围与目标盆底，点应用后沉下去" onClick={() => { upliftModeSig.value = "floor"; }}>造盆地</button>}
           </div>
           {um === "sculpt" ? sculptRows(meta, stepM) : floor ? (
             <>
@@ -197,7 +201,12 @@ function TerrainCtx() {
                   }} />
               </div>
               {applyRow()}
-              <div class="hint">先涂出范围，点<b>应用</b>才长出来：每一片最高的地方长到目标峰高（读数会略低一点）。已应用的也能擦，擦完再应用</div>
+              {raise ? (
+                <>
+                  <div class="hint">{`这张图一格 ${fmtBrushKm(cellKm)}：涂到约 ${fmtBrushKm(RAISE_VALLEY_CELLS * cellKm)} 宽才出得来山谷，窄了只有一道山脊`}</div>
+                  <div class="hint">先涂出范围，点<b>应用</b>才长出来：每一片最高的地方长到目标峰高，没涂到的地方不变。橡皮擦还没应用的目标；已经长出来的山用雕刻的<b>擦回原样</b>擦</div>
+                </>
+              ) : <div class="hint">先涂出范围，点<b>应用</b>才长出来：每一片最高的地方长到目标峰高（读数会略低一点）。已应用的也能擦，擦完再应用</div>}
             </>
           )}
         </>
@@ -231,17 +240,18 @@ function sculptRows(meta: Meta, stepM: number) {
 }
 /** 造山 / 造盆地的「应用 / 放弃」一行：有没应用的目标才可点；应用＝一步可撤销的命令（解中尺度、接着侵蚀，进度看顶栏） */
 function applyRow() {
-  const draft = !!worldSig.value?.upliftDraft, busy = erodePhaseSig.value === "work";
+  const draft = !!worldSig.value?.upliftDraft, raise = raiseOn(worldSig.value?.meta), raising = raisingSig.value, busy = raising || erodePhaseSig.value === "work";
   return (
     <div role="group" aria-label="应用或放弃没应用的目标" style={{ display: "flex", gap: "6px" }}>
       <button type="button" class={"bt tr" + (draft ? " zhu" : "")} id="upliftApply" style={{ flex: 1 }} disabled={!draft || busy}
-        title={busy ? "侵蚀计算中…" : draft ? "按涂好的目标长出山、压出盆地，并接着侵蚀（可撤销）" : "没有待应用的目标：先在图上涂"}
+        title={raising ? "正在算山形…" : busy ? "侵蚀计算中…" : draft ? raise ? "按涂好的目标长出山（可撤销）" : "按涂好的目标长出山、压出盆地，并接着侵蚀（可撤销）" : "没有待应用的目标：先在图上涂"}
         onClick={() => {
+          if (raise) { raiseReqSig.value = true; return; }
           const idle = idleBasins(worldSig.peek()!, yearSig.peek(), landedRuleField());
           mutateWorld(w => { applyUplift(w); }, { grid: true });
           showToast(`已应用，正在算地形（进度见顶栏）${idle ? `　⚠ 有 ${idle} 片盆地的目标不低于现在的地面，那里不会变` : ""}`, { undo: true });
-        }}>应用</button>
-      <button type="button" class="bt ghost tr" id="upliftDiscard" disabled={!draft} title="丢掉没应用的目标，已应用的不动"
+        }}>{raising ? "算着…" : "应用"}</button>
+      <button type="button" class="bt ghost tr" id="upliftDiscard" disabled={!draft || raising} title="丢掉没应用的目标，已应用的不动"
         onClick={() => { mutateWorld(w => { discardUplift(w); }); showToast("已放弃没应用的目标", { undo: true }); }}>放弃</button>
     </div>
   );
@@ -387,7 +397,7 @@ function EraCtx() {
   const cal = calOf((world.meta || {}).calendar);
   const era = eraNewSig.value;
   /* 造山 / 造盆地的橡皮擦的是目标，不看时段 */
-  const brush = editSubSig.value === "terrain" && !(terrainAxisSig.value === "height" && upliftOn(world.meta) && upliftModeSig.value !== "sculpt");
+  const brush = editSubSig.value === "terrain" && !(terrainAxisSig.value === "height" && upliftModeOf(upliftModeSig.value, world.meta) !== "sculpt");
   /* 倒置的时段会让之后新画的东西一件也不出现：改完一格或勾上时报 */
   const noteSpan = () => { const e = eraNewSig.peek(), bad = e.on && spanIssue(e, t => fmtWhenForm(cal, tac, t)); if (bad) noteFormWarn(`⏳ 新对象时间段　${bad}`); };
   return (

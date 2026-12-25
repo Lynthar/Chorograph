@@ -6,21 +6,27 @@ import type { ZoneField } from "../core/climzone.ts";
 import type { BBox, Climate, Meta } from "../core/types.ts";
 import { CLIM_STOPS, FX, climLook, climRampColor, rampColor, snowSpec, sstep01 } from "./material.ts";
 
-/** 档数：[0]＝未涂（meta.climate 那一档，可为出厂），1..6＝CLIMATE_ORDER */
+/** 档数：[0]＝未涂（meta.climate 那一档，可为出厂），1..7＝CLIMATE_ORDER */
 export const ZONE_N = 1 + CLIMATE_ORDER.length;
+/** 冰盖在权重里的序号 */
+const ICE_K = 1 + CLIMATE_ORDER.indexOf("ice");
 /** 档界过渡宽度（公里）：边界两侧权重自 10% 到 90% 的距离 */
 export const ZONE_BLEND_KM = 80;
+/** 过渡至少这么多个分区格宽：分区格比 80 公里还大的图（整球图）按公里算不到一格，档界会露出格子的直角 */
+export const ZONE_BLEND_CELLS = 2.5;
 
 /** id＝换代序号（GL 跳帧指纹与 CPU 瓦片判「权重换了」用） */
-export interface ZoneWeights { id: number; bb: BBox; pd: number; cols: number; rows: number; w: Float32Array; tex0: Uint8Array; tex1: Uint8Array }
+export interface ZoneWeights { id: number; bb: BBox; pd: number; cols: number; rows: number; w: Float32Array; tex0: Uint8Array; tex1: Uint8Array;
+  /** 图上有没有冰盖：没有就不必逐像素去问水面结不结冰 */
+  ice: boolean }
 let wSeq = 0;
 
 /* 权重按 ZoneField 对象记忆（栅格换代即换对象）；另留上一份：同几何同参数时只重算栅格变了的那片——笔刷每帧整幅模糊要 10–15 ms */
 const wMemo = new WeakMap<ZoneField, { k: string; W: ZoneWeights }>();
 let lastW: { z: Uint8Array; k: string; W: ZoneWeights } | null = null;
 
-/** 分区 → 各档权重：w[(j·cols+i)·ZONE_N + k]，每格和为 1；tex0/tex1 是 GL 的两张 RGBA8（档 0..3 / 4..6）。增量与整幅逐位相同 */
-export function zoneWeights(f: ZoneField, kmPerDeg: number, km = ZONE_BLEND_KM): ZoneWeights {
+/** 分区 → 各档权重：w[(j·cols+i)·ZONE_N + k]，每格和为 1；tex0/tex1 是 GL 的两张 RGBA8（档 0..3 / 4..7）。增量与整幅逐位相同 */
+export function zoneWeights(f: ZoneField, kmPerDeg: number, km = Math.max(ZONE_BLEND_KM, ZONE_BLEND_CELLS * f.pd * kmPerDeg)): ZoneWeights {
   const { cols, rows } = f, n = cols * rows, k = `${kmPerDeg}|${km}|${cols}x${rows}|${f.pd}|${f.bb.lonMin},${f.bb.latMin}`, hit = wMemo.get(f);
   if (hit && hit.k === k) return hit.W;
   const sigma = km / 2.56 / (f.pd * kmPerDeg);   // 阶跃过高斯：10%→90% 宽≈2.56σ
@@ -33,12 +39,12 @@ export function zoneWeights(f: ZoneField, kmPerDeg: number, km = ZONE_BLEND_KM):
   if (L && box === null) W = L.W;
   else if (L && box && (box[2] - box[0] + 1 + 2 * R) * (box[3] - box[1] + 1 + 2 * R) < n / 4) {
     const O = [Math.max(0, box[0] - R), Math.max(0, box[1] - R), Math.min(cols - 1, box[2] + R), Math.min(rows - 1, box[3] + R)];
-    W = { ...L.W, id: ++wSeq, w: L.W.w.slice(), tex0: L.W.tex0.slice(), tex1: L.W.tex1.slice() };
+    W = { ...L.W, id: ++wSeq, ice: f.z.includes(ICE_K), w: L.W.w.slice(), tex0: L.W.tex0.slice(), tex1: L.W.tex1.slice() };
     blurInto(f.z, cols, rows, ker, R, W.w, O, Array.from({ length: ZONE_N }, (_, c) => c));
     packInto(W, O);
   } else {
     const present = [...new Set(f.z)];
-    W = { id: ++wSeq, bb: f.bb, pd: f.pd, cols, rows, w: new Float32Array(n * ZONE_N), tex0: new Uint8Array(n * 4), tex1: new Uint8Array(n * 4) };
+    W = { id: ++wSeq, bb: f.bb, pd: f.pd, cols, rows, w: new Float32Array(n * ZONE_N), tex0: new Uint8Array(n * 4), tex1: new Uint8Array(n * 4), ice: present.includes(ICE_K) };
     const all = [0, 0, cols - 1, rows - 1];
     blurInto(f.z, cols, rows, ker, R, W.w, all, present);
     packInto(W, all);
@@ -92,19 +98,19 @@ export function zoneWeightsAt(Z: ZoneWeights, lon: number, lat: number, out: Flo
 }
 
 /** 每档观感：n=0＝沿用出厂色阶；tree＝有林线；snow＝雪线抽象高程；meadow 为 0..255 */
-export interface ZoneLook { n: number; ramp: Float32Array; tree: boolean; treeE: number; band: number; meadow: readonly [number, number, number]; snow: number }
+export interface ZoneLook { n: number; ramp: Float32Array; tree: boolean; treeE: number; band: number; meadow: readonly [number, number, number]; snow: number; ice: boolean }
 export interface ZoneLooks { L: ZoneLook[]; key: string }
 
 let looksMemo: ZoneLooks | null = null;
-/** [0]＝meta.climate 那一档（climLook/snowSpec 原样，球面图随纬度改正）；1..6 每档不随纬度（分区本身即作者对气候的声明）。按 key 单槽记忆（帧循环每帧调） */
+/** [0]＝meta.climate 那一档（climLook/snowSpec 原样，球面图随纬度改正）；1..7 每档不随纬度（分区本身即作者对气候的声明）。按 key 单槽记忆（帧循环每帧调） */
 export function zoneLooks(meta: Meta | undefined): ZoneLooks {
   const U = elevUnitM(meta), s0 = snowSpec(meta), m = meta || {};
   const key = JSON.stringify([m.climate ?? "", U, m.mapKind ?? "", s0]);
   if (looksMemo && looksMemo.key === key) return looksMemo;
   const of = (c: Climate | undefined, snow: number): ZoneLook => {
     const L = c ? climLook({ ...m, climate: c }) : climLook(meta);
-    return L ? { n: L.n, ramp: L.ramp, tree: true, treeE: L.treeE, band: L.band, meadow: L.meadow, snow }
-      : { n: 0, ramp: new Float32Array(CLIM_STOPS * 4), tree: false, treeE: 0, band: 1, meadow: [0, 0, 0], snow };
+    return L ? { n: L.n, ramp: L.ramp, tree: true, treeE: L.treeE, band: L.band, meadow: L.meadow, snow, ice: L.ice }
+      : { n: 0, ramp: new Float32Array(CLIM_STOPS * 4), tree: false, treeE: 0, band: 1, meadow: [0, 0, 0], snow, ice: false };
   };
   const L = [of(undefined, s0.base), ...CLIMATE_ORDER.map(c => of(c, CLIMATE[c].snowM / U))];
   return looksMemo = { L, key };
@@ -152,16 +158,20 @@ export function zoneColMix(Z: ZoneLooks, w: Float32Array, e: number, dl: number,
   return out;
 }
 
-/** 上面两个函数的 GLSL 同式（读 uZW0/uZW1/uZLook/uZoneBB；须排在 elevLand/elevLow 之后）。
-    按档的两个循环上界读 uZoneN（恒 ZONE_N）：写成常数＝D3D 编译器把 7 档连同每档的色阶全部展开，冷编译多约一秒 */
+/** 冰盖那一档的权重；未涂处的那一档（整张图的气候）也是冰盖时并进来。GL 的 zoneIce 同式，ice0＝未涂那一档是不是冰盖 */
+export function zoneIce(Z: ZoneLooks, w: Float32Array): number { return w[ICE_K] + (Z.L[0].ice ? w[0] : 0); }
+
+/** 上面几个函数的 GLSL 同式（读 uZW0/uZW1/uZLook/uZoneBB；须排在 elevLand/elevLow 之后）。
+    按档的两个循环上界读 uZoneN（恒 ZONE_N）：写成常数＝D3D 编译器把各档连同每档的色阶全部展开，冷编译多约一秒 */
 export function zoneGLSL(): string {
   return `float zw[${ZONE_N}];
 void zoneW(vec2 ll){
   vec2 uv=(ll-uZoneBB.xy)/uZoneBB.zw;
   vec4 a=textureLod(uZW0,uv,0.0), b=textureLod(uZW1,uv,0.0);
-  float s=max(1e-4,a.x+a.y+a.z+a.w+b.x+b.y+b.z);
-  zw[0]=a.x/s; zw[1]=a.y/s; zw[2]=a.z/s; zw[3]=a.w/s; zw[4]=b.x/s; zw[5]=b.y/s; zw[6]=b.z/s;
+  float s=max(1e-4,a.x+a.y+a.z+a.w+b.x+b.y+b.z+b.w);
+  zw[0]=a.x/s; zw[1]=a.y/s; zw[2]=a.z/s; zw[3]=a.w/s; zw[4]=b.x/s; zw[5]=b.y/s; zw[6]=b.z/s; zw[7]=b.w/s;
 }
+float zoneIce(float ice0){ return zw[${ICE_K}]+zw[0]*ice0; }
 vec3 zRamp(int k,float e0,float dl){
   int n=int(texelFetch(uZLook,ivec2(${CLIM_STOPS},k),0).x+0.5);
   if(n==0) return elevLand(e0);

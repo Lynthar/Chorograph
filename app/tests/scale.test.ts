@@ -9,10 +9,10 @@ describe("尺度参数表 SCALE_PROFILES", () => {
     assert.deepStrictEqual(Object.keys(SCALE_PROFILES), ["tactical", "strategic"]);
     assert.strictEqual(JSON.stringify(SCALE_PROFILES.tactical),
       '{"gridNMin":60,"gridNMax":1600,"cellKm":0.1,"cellCap":2600000,"fineCap":1500000,"ultraCapK":1,"tiles":false,' +
-      '"scaleFloorKm":0.55,"pxFloorM":1,"zoomDataCap":false,"brushLowKm":[0.1,0.3,0.5,0.7,1,1.5,2],"brushTopKm":20,"heightStepsM":[1,5,10,25,50],"heightAutoM":10}');
+      '"scaleFloorKm":0.55,"pxFloorM":1,"zoomDataCap":false,"brushLowKm":[0.1,0.3,0.5,0.7,1,1.5,2],"brushTopKm":20,"brushTopCells":0,"heightStepsM":[1,5,10,25,50],"heightAutoM":10}');
     assert.strictEqual(JSON.stringify(SCALE_PROFILES.strategic),
       '{"gridNMin":1,"gridNMax":1800,"cellKm":6.666666666666667,"cellCap":1500000,"fineCap":2400000,"ultraCapK":0.5,"tiles":true,' +
-      '"scaleFloorKm":50,"pxFloorM":5,"zoomDataCap":true,"brushLowKm":[20],"brushTopKm":500,"heightStepsM":[10,25,50,100,250],"heightAutoM":50}');
+      '"scaleFloorKm":50,"pxFloorM":5,"zoomDataCap":true,"brushLowKm":[20],"brushTopKm":500,"brushTopCells":40,"heightStepsM":[10,25,50,100,250],"heightAutoM":50}');
   });
 
   it("mapKind 恰为 tactical 才是战术图，缺 meta、缺键与拼错的值都是战略图", () => {

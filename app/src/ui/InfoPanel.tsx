@@ -474,7 +474,7 @@ function UnitCard({ u, world }: { u: Unit; world: World }) {
   const cal = calOf((world.meta || {}).calendar);
   const k = unitKind(u);
   const fid = unitFactionAt(u, T), f = fid ? world.factions.find(x => x.id === fid) : null;
-  const p = unitPos(u, T);
+  const p = unitPos(world.meta, u, T);
   const legs = unitLegsSig.value.get(u.id) || [];
   const bad = legs.filter(L => !L.ok), forced = legs.filter(isForced).length;
   const { men } = unitForce(u, T), gearN = unitGearAt(u, T);

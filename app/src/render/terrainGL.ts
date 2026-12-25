@@ -64,10 +64,12 @@ uniform vec4 uClimRamp[${CLIM_STOPS}];
 uniform float uTreeE, uTreeBand;  // 林线抽象高程与淡出带宽
 uniform vec3 uMeadow;             // 林线以上森林染色换成的高山草甸色
 uniform int uZone;                // 1＝气候分区在场（render/zones）：各档结果按权重混
-uniform sampler2D uZW0, uZW1;     // 各档权重 RGBA8（档 0..3 / 4..6）
+uniform float uIce;               // 1＝整张图（未涂处）的气候是冰盖
+uniform vec2 uFloeFK;             // 浮冰的频率与显隐（material.floeOf）
+uniform sampler2D uZW0, uZW1;     // 各档权重 RGBA8（档 0..3 / 4..7）
 uniform sampler2D uZLook;         // 每档观感 RGBA32F（zones.zoneLookTexels）
 uniform vec4 uZoneBB;             // 权重纹理覆盖范围：lonMin,latMin,经跨,纬跨
-uniform int uTaps, uZoneN;        // 恒 5 与 ZONE_N：循环上界走 uniform，D3D 编译器才不展开（展开＝冷编译慢约三倍）
+uniform int uTaps, uZoneN, uFloe; // 恒 5、ZONE_N、3：循环上界走 uniform，D3D 编译器才不展开（展开＝冷编译慢约三倍）
 uniform float uGain;              // 晕渲法线增益（material.shadeGain：夸张 E∈[4,8] 倍真实坡度）
 uniform float uSlopeK;            // 宏观坡 → 坡角正切（material.slopeKOf；0＝沼泽不按坡门控）
 uniform float uEroded;            // 1=场经侵蚀（ElevField.eroded）：装饰噪声按坡门控、宏观 fbm4 降到四分之一——真形自己带起伏
@@ -91,6 +93,7 @@ out vec4 fragColor;
 /* 细节噪声：整数哈希(PCG2D)值噪声 */
 uvec2 pcg2d(uvec2 v){ v=v*1664525u+1013904223u; v.x+=v.y*1664525u; v.y+=v.x*1664525u;
   v^=v>>16u; v.x+=v.y*1664525u; v.y+=v.x*1664525u; v^=v>>16u; return v; }
+vec3 cell3(vec2 p){ uvec2 h=pcg2d(uvec2(ivec2(p)+40000)), g=pcg2d(h); return vec3(float(h.x),float(h.y),float(g.x))*(1.0/4294967296.0); }
 float hashI(ivec2 p){ return float(pcg2d(uvec2(p+40000)).x)*(1.0/4294967296.0); }
 float vnoise2(vec2 x){ ivec2 i=ivec2(floor(x)); vec2 f=fract(x); vec2 u=f*f*(3.0-2.0*f);
   float a=hashI(i),b=hashI(i+ivec2(1,0)),c=hashI(i+ivec2(0,1)),d=hashI(i+ivec2(1,1));
@@ -329,7 +332,8 @@ void main(){
   if(uRiv==1){ float sdd=riverSD(ll); if(sdd<1e8) rsd=sdd*uPXPDY; }   // 河取未扭曲位置：河是数据，与叠加层的线、拾取同一个位置
   float ec=rsd<0.0 && e>=ws-${EPS} ? ws-${glF(WATER.riverE)} : e;   // 陆上的河面＝紧贴判据线下的浅水（水段色阶最浅一档、满近岸带）
   col=elevRamp(ec,ws,dLat);   // 赋外层 col（此处若写 vec3 col 即遮蔽＝观感底图整幅黑）
-  float zsn=0.0;
+  float zsn=0.0, iw=uZone==1 ? zoneIce(uIce) : uIce, ik=0.0; vec2 iq=vec2(0.0);
+  if(iw>${glF(FX.wMin)}){ iq=iceQ(ll,rel,float(uWrap)); ik=iceK(iw,iceN(iq)); }   // 冰的盖度：陆上并进雪盖，水上盖一层海冰
   if(ec>=ws-${EPS}){
     if(uZone==1) zoneCol(e,dLat,col,zsn);   // 气候分区：各档色阶与雪盖按权重混
     if(uBeach==1){ vec2 bd=bandAt(rws); col=mix(col, vec3(${FX.beachC.join(",")}), beachK(bd.x, e-bd.y)); }   // 滩带：水边的浅色带（先于类型色调：林地、沼泽照旧盖过它）
@@ -353,8 +357,8 @@ void main(){
     col=mix(col, rockC, rk*float(${FX.rockMix}));
     // 雪按米落（material.snowSpec 同式：气候档基准 + 球面图随纬度；陡坡挂不住雪打六折）——色阶顶带只剩灰岩，白色归雪
     float snE=snowLine(uSnowE,dLat);
-    float sn=(uZone==1 ? zsn : snowAt(snE,e))*snowSlope(slp);
-    col=mix(col, vec3(${FX.snowC.join(",")}), sn);
+    float sn=max(uZone==1 ? zsn : snowAt(snE,e), ik)*snowSlope(slp);
+    col=mix(col, mix(vec3(${FX.snowC.join(",")}),vec3(${FX.iceC.join(",")}),ik), sn);
     col=mix(col, vec3(${FX.airC.join(",")}), airK(e));   // 空气透视
     col*=sh*shT*(1.0-cav);
   } else {
@@ -363,6 +367,10 @@ void main(){
     vec3 LW=lodF(float(${FX.wavePx}));  // 静态波纹（横向拉伸；无动画，尊重空闲降频）
     col*=waveM(waveWv(rel,LW),gate(LW.x));
     col*=mix(1.0,sh/${glF(SHADE_FLAT)},seaShadeK(ec,ws));   // 海底晕渲：乘相对平地的明暗
+    if(ik>0.0){   // 海冰：一块块浮冰各有深浅，缝里露出底下的水
+      vec2 fl=floeAt(iq*uFloeFK.x);
+      col=mix(col, vec3(${FX.seaIceC.join(",")})*(1.0+(fl.y-0.5)*float(${FX.iceAlb})*uFloeFK.y), ik*(1.0-float(${FX.leadMix})*leadK(fl.x,iw)*uFloeFK.y));
+    }
   }
   }
   // 岸线（只给观感底图）描在岸值过零处：按高程梯度描会把重采样前的台阶再描一遍。fwidth 在分支外取＝一致控制流
@@ -609,7 +617,7 @@ export async function createTerrainGL(canvas: HTMLCanvasElement, onRestoreFail: 
     gl.uniform1i(U("uZW0"), 3); gl.uniform1i(U("uZW1"), 4); gl.uniform1i(U("uZLook"), 5);
     gl.uniform1i(U("uTAtlas"), 6); gl.uniform1i(U("uTPage"), 7);
     gl.uniform1i(U("uRSeg"), 8); gl.uniform1i(U("uRIdx"), 9); gl.uniform1i(U("uBand"), 10);
-    gl.uniform1i(U("uTaps"), 5); gl.uniform1i(U("uZoneN"), ZONE_N);
+    gl.uniform1i(U("uTaps"), 5); gl.uniform1i(U("uZoneN"), ZONE_N); gl.uniform1i(U("uFloe"), 3);
     riverTex(null); bandTex(null, 1, 1);
     placeTileTex(1, 1, 1, 1); atlasFor = null;   // 占位；块层来了按它的几何重建
     zw0 = zoneTex(3, null, 1, 1, new Uint8Array(4), false); zw1 = zoneTex(4, null, 1, 1, new Uint8Array(4), false);
@@ -754,7 +762,7 @@ export async function createTerrainGL(canvas: HTMLCanvasElement, onRestoreFail: 
       /* 门槛往水那边让百万分之一：Float32 的真宽与门槛舍入后与叠加层的判定差一点时，宁可水与线叠着也别空一截 */
       const RV = opts.flat ? undefined : opts.rivers, rthr = RV ? RV.thr * (1 - 1e-6) : 0, rivOn = !!RV && RV.set.gmax >= rthr;
       const key = `${viewBB.lonMin},${viewBB.latMin},${viewBB.lonMax},${viewBB.latMax}|${vw}x${vh}/${H}|${+!!opts.flat}${+!!opts.contour}${+!!opts.wrap}${+!!opts.paper}${+!!opts.pools}${+(opts.beach !== false)}`
-        + `|${opts.cStep}|${opts.dpr}|${opts.gain}|${opts.slopeK ?? 0}|${S ? `${S.base},${S.lat},${S.refM},${S.unitM}` : ""}|${opts.clim ? opts.clim.key : ""}|${Z ? `${Z.wt.id}:${Z.looks.key}` : ""}|${tw > 0 ? `${tVer}:${tw}` : ""}|${rivOn ? `${RV!.set.id}:${RV!.thr}` : ""}`;
+        + `|${opts.cStep}|${opts.dpr}|${opts.gain}|${opts.floe}|${opts.slopeK ?? 0}|${S ? `${S.base},${S.lat},${S.refM},${S.unitM}` : ""}|${opts.clim ? opts.clim.key : ""}|${Z ? `${Z.wt.id}:${Z.looks.key}` : ""}|${tw > 0 ? `${tVer}:${tw}` : ""}|${rivOn ? `${RV!.set.id}:${RV!.thr}` : ""}`;
       if (key === lastKey) return;   // 画布上已是这一帧
       lastKey = key;
       const bf = opts.beach !== false && !opts.flat ? bandField(g, lastWS) : null;
@@ -782,6 +790,7 @@ export async function createTerrainGL(canvas: HTMLCanvasElement, onRestoreFail: 
       const C = opts.clim;
       gl.uniform1i(U("uClim"), C ? 1 : 0);
       gl.uniform1i(U("uClimN"), C ? C.n : 0);
+      gl.uniform1f(U("uIce"), C && C.ice ? 1 : 0); if (opts.floe) gl.uniform2f(U("uFloeFK"), opts.floe[0], opts.floe[1]);
       if (C) {
         gl.uniform4fv(U("uClimRamp[0]"), C.ramp);
         gl.uniform1f(U("uTreeE"), C.treeE); gl.uniform1f(U("uTreeBand"), C.band);

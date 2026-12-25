@@ -7,11 +7,12 @@
    「开图批末恰好重建一次」（builtFor 键 + batch 冲刷共同保证）。 */
 import { batch, effect } from "@preact/signals-core";
 import { worldSig, yearSig, selSig, hoverSig, editVerSig, gridVerSig, isTacSig, unitLegsSig, setWorldState,
-  modeSig, armSig, routePtsSig, routeResSig, routeBusySig, routeStaleSig, cellsVerSig } from "../app/state.ts";
+  modeSig, armSig, draftSig, routePtsSig, routeResSig, routeBusySig, routeStaleSig, cellsVerSig } from "../app/state.ts";
 import { pace } from "./pace.ts";
 import { singleFlight } from "./singleflight.ts";
 import { marchStamped, type Leg } from "../core/units.ts";
-import type { ComputedRoute } from "../core/route.ts";
+import { shoalCells, type ComputedRoute } from "../core/route.ts";
+import { bedDepth } from "../core/elev.ts";
 import type { Unit, World } from "../core/types.ts";
 import type { ShellCtx } from "./ctx.ts";
 import type { Host } from "./host.ts";
@@ -86,7 +87,7 @@ export function wireOrchestration(ctx: ShellCtx, host: Pick<Host, "rebuildIfNeed
   return () => { due.cancel(); legsSeq++; dispose(); };
 }
 
-/** 行军计算：换点、换移动方式当场发单；拨年、改图、类型网格换代归并后重算——计时器落地时寻路上下文已经换成新的，直接在 effect 里发会按旧道路算。
+/** 行军计算：换点、换移动方式、改吃水当场发单；拨年、改图、类型网格换代归并后重算——计时器落地时寻路上下文已经换成新的，直接在 effect 里发会按旧道路算。
     重算期间旧结果留在面板上标着（routeStaleSig）。返回解除函数 */
 export function wireRoute(ctx: ShellCtx): () => void {
   let ticket = 0, changes = 0;   // ticket：换了点、换了移动方式、清空就加一，在飞的单对不上即丢，否则旧路线会写回；changes：世界变过几次
@@ -98,7 +99,9 @@ export function wireRoute(ctx: ShellCtx): () => void {
       if (my !== ticket) return;
       batch(() => { routeResSig.value = res; routeBusySig.value = false; routeStaleSig.value = at !== changes; });
     };
-    const ask: Promise<ComputedRoute | null> = marchStamped(ctx.meta) ? c.marchRoute(A, B, arm) : c.route(A, B, arm);
+    const draft = arm === "water" ? draftSig.peek() : 0, g = ctx.grid;
+    const shoal = draft > 0 && g ? shoalCells(g, bedDepth(ctx.meta, worldSig.peek()?.heightOverrides, g, yearSig.peek()), draft) : null;
+    const ask: Promise<ComputedRoute | null> = marchStamped(ctx.meta) ? c.marchRoute(A, B, arm, shoal) : c.route(A, B, arm, shoal);
     return ask.then(land, e => {   // 拒绝也要放闸——busy 卡 true＝面板永远「计算中…」
       if (my === ticket) console.warn("行军计算失败：", e);
       land(null);
@@ -107,7 +110,7 @@ export function wireRoute(ctx: ShellCtx): () => void {
   const due = pace(again, ROUTE_MS, ROUTE_PLAY_MS);
   const offAsk = effect(() => {
     const ok = modeSig.value === "route" && routePtsSig.value.length === 2;
-    armSig.value;
+    armSig.value; draftSig.value;
     ticket++;
     batch(() => { routeBusySig.value = ok; routeStaleSig.value = false; if (!ok) routeResSig.value = null; });
     if (ok) flight.fire(); else { due.cancel(); flight.clearDirty(); }

@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import * as M from "../src/render/material.ts";
 import {
+  cell3, floeAt, floeOf, iceK, iceN, iceQ, leadK,
   airK, albAv, albM, cavOf, contourK, fbmRough, gnoise, haloK, latShift, lodF, macroK, marshK, meadowK, micro, patchN, poolGate, poolMask, poolN,
   rockK, rockT, sandK, shadeOf, shoreK, slopeRidge, slopeRough, slopeSoft, snowAt, snowLine, snowSlope, texAt, texPatchK, tintK, treeFade,
   warp2Of, warpOf, waterT, waveM, waveWv, abyssT, seaShadeK, SHADE_FLAT, CONTOUR, FOREST_CANOPY, FX, MICRO_F0, WATER
@@ -24,7 +25,7 @@ interface Rule { name: string; at: Range[]; ts: (...a: number[]) => Out; gl?: (F
 /** 两份参数表相同的规则，各参数的取值范围：照着色器里实际收到的量程、两头多给一点，每个折点都要取得到 */
 const SAME: Record<string, Range[]> = {
   slopeSoft: [[0, 20]], treeFade: [[-1, 3], [-1, 1], [0.05, 0.2], [-1, 4]], meadowK: [[0, 1], [0, 1]], tintK: [[0, 1]], sandK: [[0, 1]], beachK: [[-3, 9], [-0.2, 0.2]],
-  marshK: [[0, 1]], poolGate: [[0, 12], [0, 1], [0, 1]], albM: [[-1, 1], [0, 0.1], [0, 1]], rockK: [[0, 5], [0, 1]], rockT: [[-1, 3]], snowLine: [[0, 3], [-3, 3]],
+  marshK: [[0, 1]], poolGate: [[0, 12], [0, 1], [0, 1]], iceK: [[0, 1], [0, 1]], leadK: [[0, 1], [0, 1]], albM: [[-1, 1], [0, 0.1], [0, 1]], rockK: [[0, 5], [0, 1]], rockT: [[-1, 3]], snowLine: [[0, 3], [-3, 3]],
   snowAt: [[0, 3], [0, 4]], snowSlope: [[0, 6]], airK: [[0, 3]], shoreK: [[-0.4, 0.4], [0, 0.4], [0, 12]], waveM: [[0, 1], [0, 1]], waterT: [[-3, 1], [0, 1]],
   abyssT: [[-5, 1], [0, 1]], seaShadeK: [[-3, 1], [0, 1]], haloK: [[0, 1], [0, 1], [0, 1]], slopeRough: [[0, 60], [0, 0.3]], slopeRidge: [[0, 60], [0, 1]], texPatchK: [[0, 1]],
   macroK: [[0.0001, 0.1], [0.01, 3]], marshGate: [[0, 60], [0, 0.02]], decoGate: [[0, 6], [0, 0.3], [0, 1], [0, 1]], cavOf: [[-1, 1], [0.0001, 0.1], [0.01, 3]],
@@ -35,7 +36,7 @@ const wrote = (n: number, f: (o: Float64Array) => void): number[] => { const o =
 
 /** 要比的全部规则。读 uniform 的那些在交出去之前把 U 摆好，所以要取一条比一条 */
 function* rules(U: Record<string, any>): Generator<Rule> {
-  U.MF0 = MICRO_F0;
+  U.MF0 = MICRO_F0; U.uFloe = 3;
   for (const [name, at] of Object.entries(SAME)) yield { name, at, ts: (M as unknown as Record<string, Rule["ts"]>)[name] };
   for (const eroded of [0, 1]) yield { name: "fbmRough", at: [[-1, 2]], ts: e => fbmRough(e, eroded), gl: (F, e) => F.fbmRough(e, eroded) };
   yield { name: "contourK", at: [[-0.1, 1], [0.05, 0.1], [0.002, 0.01], [0.0001, 0.001], [-40, 40], [0, 1]], ts: contourK };   // 坡缓、间曲线与助曲线都浮现的一段：上面那组量程里这两种线的虚线太少见
@@ -43,6 +44,8 @@ function* rules(U: Record<string, any>): Generator<Rule> {
   yield { name: "shadeOf", at: [[-1, 1]], ts: d => wrote(4, o => shadeOf(d, o)) };
   yield { name: "poolMask", at: [[0, 1]], ts: d => wrote(2, o => poolMask(d, o)) };
   yield { name: "shoreFix", at: [[-2, 4], [0, 1], [-0.5, 0.5]], ts: M.shoreElev };
+  for (const sph of [0, 1]) yield { name: "iceQ", at: [[-180, 180], [-90, 90], [0, 3], [0, 3]], ts: (lon, lat, x, y) => wrote(2, o => iceQ(lon, lat, x, y, !!sph, o)), gl: (F, lon, lat, x, y) => F.iceQ([lon, lat], [x, y], sph), tol: 1e-5 };
+  yield { name: "floeAt", at: [[-40, 40], [-40, 40]], ts: (x, y) => wrote(2, o => floeAt(x, y, o)), gl: (F, x, y) => F.floeAt([x, y]) };
   yield { name: "elevLand", at: [[-0.2, 2.5]], ts: e => M.rampColor(e).map(v => v / 255), tol: 2e-6 };
   for (const climate of CLIMATE_ORDER) {
     const L = M.climLook({ climate })!; if (!L.n) continue;
@@ -62,26 +65,28 @@ function* rules(U: Record<string, any>): Generator<Rule> {
     yield { name: "warp2Of", at: xy, ts: (x, y) => { const [a, b, c, d] = wrote(4, o => warp2Of(x, y, step, o)); return [a + c, b + d]; }, gl: (F, x, y) => F.warp2Of([x, y]) };
     yield { name: "texAt", at: [...xy, [0, 1], [0, 1], [0, 1], [0, 1]], ts: (x, y, c, d, r, m) => texAt(x, y, c, d, r, m, px), gl: (F, x, y, ...tw) => F.texAt([x, y], tw) };
     yield { name: "albAv", at: [...xy, lod], ts: (x, y, t) => albAv(x, y, ...lodF(px, t)), gl: (F, x, y, t) => F.albAv([x, y], F.lodF(t)) };
+    yield { name: "iceN", at: xy, ts: (x, y) => iceN(x, y, step), gl: (F, x, y) => F.iceN([x, y]) };
     yield { name: "waveWv", at: [...xy, lod], ts: (x, y, t) => waveWv(x, y, ...lodF(px, t)), gl: (F, x, y, t) => F.waveWv([x, y], F.lodF(t)) };
   }
   /* 气候分区：GLSL 读观感表的贴图，各档权重随机（约三分之一的档为零）、归一后两边同读单精度 */
-  const bbox = { lonMin: 0, lonMax: 40, latMin: 20, latMax: 60 }, metas: Meta[] = [{ bbox }, { bbox, climate: "boreal" }, { mapKind: "tactical", climate: "polar", elevUnitM: 700 }];
+  const bbox = { lonMin: 0, lonMax: 40, latMin: 20, latMax: 60 }, metas: Meta[] = [{ bbox }, { bbox, climate: "boreal" }, { mapKind: "tactical", climate: "polar", elevUnitM: 700 }, { bbox, climate: "ice" }];
   for (const meta of metas) {
     const L = Z.zoneLooks(meta), T = Z.zoneLookTexels(L), n = Z.ZONE_N, W = Z.ZLOOK_W, out = new Float32Array(4);
     U.uZLook = Array.from({ length: n }, (_, r) => Array.from({ length: W }, (_, c) => [...T.slice((r * W + c) * 4, (r * W + c) * 4 + 4)]));
     U.uZoneN = n; U.uZoneBB = [0, 0, 1, 1];
     const norm = (ws: number[]): Float32Array => { const w = ws.map(v => Math.max(0, v)), s = w.reduce((a, b) => a + b, 0); return Float32Array.from(s ? w.map(v => v / s) : w.fill(1 / n)); };
-    const setW = (F: Fns, ws: number[]): void => { const w = [...norm(ws)]; U.uZW0 = w.slice(0, 4); U.uZW1 = [...w.slice(4), 0]; F.zoneW([0, 0]); };
+    const setW = (F: Fns, ws: number[]): void => { const w = [...norm(ws)]; U.uZW0 = w.slice(0, 4); U.uZW1 = w.slice(4); F.zoneW([0, 0]); };
     const at: Range[] = [[-0.2, 4], [-1, 1], ...Array.from({ length: n }, (): Range => [-0.5, 1])];
     yield { name: "zoneCol", at, tol: 3e-6, ts: (e, dl, ...ws) => { Z.zoneColMix(L, norm(ws), e, dl, out); return [out[0] / 255, out[1] / 255, out[2] / 255, out[3]]; }, gl: (F, e, dl, ...ws) => { setW(F, ws); return F.zoneCol(e, dl); } };
     yield { name: "zoneTree", at, tol: 3e-6, ts: (e, dl, ...ws) => { Z.zoneTreeMix(L, norm(ws), e, dl, out); return [out[0], out[1] / 255, out[2] / 255, out[3] / 255]; }, gl: (F, e, dl, ...ws) => { setW(F, ws); return F.zoneTree(e, dl); } };
+    yield { name: "zoneIce", at: at.slice(2), tol: 3e-6, ts: (...ws) => Z.zoneIce(L, norm(ws)), gl: (F, ...ws) => { setW(F, ws); return F.zoneIce(L.L[0].ice ? 1 : 0); } };
   }
 }
 /** 只给别的规则当零件的 GLSL 函数：经用着它们的那条比到 */
 const PARTS = ["rg", "ridged", "cwMinor", "cwIndex", "oddK", "zoneW", "zRamp"];
 /** material 与 zones 里全部 xxxGLSL() 生成的函数（waterGLSL 出的是颜色字面量，不是函数） */
 const GLSL = [...Object.entries(M), ...Object.entries(Z)].flatMap(([k, f]) => k.endsWith("GLSL") ? [(f as () => unknown)()] : []).filter(g => typeof g === "string").join("\n");
-const HOST = { vnoise2: (p: number[]) => vnoise(p[0], p[1]), gnoise2: (p: number[]) => gnoise(p[0], p[1]), texelFetch: (t: number[][][], q: number[]) => t[q[1]][q[0]], textureLod: (t: number[]) => t };
+const HOST = { vnoise2: (p: number[]) => vnoise(p[0], p[1]), gnoise2: (p: number[]) => gnoise(p[0], p[1]), cell3: (p: number[]) => [...cell3(p[0], p[1])], texelFetch: (t: number[][][], q: number[]) => t[q[1]][q[0]], textureLod: (t: number[]) => t };
 
 /** 每条规则随机取 n 组参数，两份逐项比。bad＝对不上的规则与头一组对不上的数；seen＝比过的 GLSL 函数；defs＝src 里全部函数 */
 function compare(src: string, n = 1500): { bad: Map<string, string>; seen: Set<string>; defs: string[] } {
@@ -155,6 +160,19 @@ describe("两端同式的观感规则（render/material）", () => {
     assert.strictEqual(rockT(-1), 0); assert.strictEqual(rockT(1e3), 1);
     assert.strictEqual(albM(0, 1, 1), 1); assert.strictEqual(albM(0.3, 1, 0), 1, "门关＝不抖");
     assert.strictEqual(waveM(0.5, 1), 1);
+  });
+
+  it("冰：权重 0 恒无冰、1 恒满冰，噪声只啃过渡带；浮冰的缝在两块之间、越近冰缘越宽，整幅视角下淡出", () => {
+    for (let n = 0; n <= 1; n += 0.05) { assert.strictEqual(iceK(0, n), 0); assert.strictEqual(iceK(1, n), 1); }
+    assert.ok(iceK(0.5, 0.2) === 0 && iceK(0.5, 0.8) === 1, "过渡带里有的地方有冰、有的地方没有");
+    assert.strictEqual(leadK(0, 1), 1, "缝上"); assert.strictEqual(leadK(0.5, 1), 0, "冰块中间");
+    assert.ok(leadK(0.1, 0.5) > leadK(0.1, 1), "冰缘缝宽");
+    assert.strictEqual(floeOf(0.001, 111)[1], 1, "一像素百米：看得见浮冰"); assert.strictEqual(floeOf(0.2, 111)[1], 0, "整球");
+    for (const d of [0.3, 0.02, 0.004, 0.0002]) { const s = 1 / d / floeOf(d, 111)[0]; assert.ok(s >= FX.floePx && s < 2 * FX.floePx, `一块冰 ${s} 像素`); }
+    const o = new Float64Array(2), a = new Float64Array(2), b = new Float64Array(2);
+    for (let i = 0; i < 200; i++) { floeAt(i * 0.37, i * 0.11, o); assert.ok(o[0] >= 0 && o[1] >= 0 && o[1] <= 1); }
+    iceQ(-180, 72, 0, 0, true, a); iceQ(180, 72, 0, 0, true, b); assert.ok(Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-9, "±180° 两边接得上");
+    iceQ(10, 72, 0, 0, true, a); iceQ(13, 72, 0, 0, true, b); assert.ok(Math.abs(Math.hypot(a[0] - b[0], a[1] - b[1]) / (3 * Math.cos(72 * Math.PI / 180)) - 1) < 0.03, "高纬处东西向按真实比例");
   });
 
   it("水洼：只在战术图（poolsOf）、一格够几像素才显；积水与湿泥两份额互补地分在噪声两段", () => {

@@ -3,7 +3,10 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { scrimProps, useModalFocus } from "./modal.ts";
 import { closeDemImport, demBusySig, demImportSig, libActionsSig } from "../app/state.ts";
-import { demLonIssue, demTacSide, type DemFileInfo, type DemKind, type DemProgress } from "../core/demimport.ts";
+import { demAutoKind, demLonIssue, demTacSide, extKm, type DemFileInfo, type DemKind, type DemProgress } from "../core/demimport.ts";
+import { GEO_NEW } from "../core/geojson.ts";
+import { WORLD_RADIUS_KM } from "../core/world.ts";
+import { snapNumInput } from "./numfield.ts";
 
 const STAGE: Record<DemProgress["stage"], string> = { water: "画水体", dem: "读高程", cover: "读地类", build: "打包" };
 /** 块数过这么多就提醒可能读很久 */
@@ -44,14 +47,15 @@ function DemCard() {
   const [cover, setCover] = useState<Picked<DemFileInfo> | null>(null), [coverErr, setCoverErr] = useState("");
   const [water, setWater] = useState<Picked<number> | null>(null), [waterErr, setWaterErr] = useState("");
   const [kindSet, setKind] = useState<DemKind | null>(null), [name, setName] = useState("");
+  const [radius, setRadius] = useState(GEO_NEW.radiusKm), [radiusWarn, setRadiusWarn] = useState("");
   const [prog, setProg] = useState<DemProgress | null>(null), [runErr, setRunErr] = useState("");
   const ctrl = useRef<AbortController | null>(null), lastPct = useRef(-1);
   useEffect(() => () => ctrl.current?.abort(), []);   // 弹层被卸掉（出错换掉这一栏）＝导入也停
   const busy = prog !== null;
   useEffect(() => { demBusySig.value = busy; return () => { demBusySig.value = false; }; }, [busy]);
-  const kind: DemKind = kindSet || (dem ? dem.v.auto : "strategic");
+  const kind: DemKind = kindSet || (dem ? demAutoKind(dem.v.ext, radius) : "strategic");
   const lonBad = dem ? demLonIssue(dem.v.ext, kind) : null;
-  const est = dem && acts && !lonBad ? acts.demEstimate(dem.f, cover ? cover.f : null, kind) : null;
+  const est = dem && acts && !lonBad ? acts.demEstimate(dem.f, cover ? cover.f : null, kind, radius) : null;
 
   const pickTiff = (f: File, set: (p: Picked<DemFileInfo> | null) => void, setErr: (s: string) => void, isDem: boolean): void => {
     setErr("");
@@ -65,7 +69,7 @@ function DemCard() {
     const c = new AbortController();
     ctrl.current = c; lastPct.current = -1;
     setRunErr(""); setProg({ stage: "dem", done: 0, total: 1 });
-    acts.demImport({ dem: dem.f, cover: cover ? cover.f : null, water: water ? water.f : null, kind, name: name.trim() || dem.f.name },
+    acts.demImport({ dem: dem.f, cover: cover ? cover.f : null, water: water ? water.f : null, kind, name: name.trim() || dem.f.name, radiusKm: radius },
       p => {   // 逐块回报：只在换阶段或进了一个百分点时重绘
         const pct = Math.floor(p.done * 100 / Math.max(1, p.total)) + (p.stage === "dem" ? 0 : p.stage === "cover" ? 1000 : 2000);
         if (pct !== lastPct.current) { lastPct.current = pct; setProg(p); }
@@ -75,7 +79,7 @@ function DemCard() {
   };
 
   /* 战术图取较短边（钳进战术图的边长范围）：较长方向两头各丢多少 km */
-  const tac = dem ? demTacSide(dem.v.ext) : null, tacSide = tac ? tac.side : 0, tacDrop = dem ? (Math.max(dem.v.wKm, dem.v.hKm) - tacSide) / 2 : 0;
+  const size = dem ? extKm(dem.v.ext, radius) : { wKm: 0, hKm: 0 }, tac = dem ? demTacSide(dem.v.ext, radius) : null, tacSide = tac ? tac.side : 0, tacDrop = (Math.max(size.wKm, size.hKm) - tacSide) / 2;
   return (
     <div class="modal" ref={box} role="dialog" aria-modal="true" aria-labelledby="demTitle" tabIndex={-1}>
       <div class="mo-head">
@@ -103,6 +107,13 @@ function DemCard() {
             <input id="dem_name" type="text" value={name} disabled={busy} onInput={e => setName((e.currentTarget as HTMLInputElement).value)} />
           </div>
           <div class="setrow">
+            <label for="dem_radius">星球半径 km</label>
+            <input type="number" id="dem_radius" min={WORLD_RADIUS_KM[0]} max={WORLD_RADIUS_KM[1]} step={1} defaultValue={String(radius)} disabled={busy}
+              onChange={e => { const el = e.currentTarget as HTMLInputElement; setRadiusWarn(snapNumInput(el, WORLD_RADIUS_KM[0], WORLD_RADIUS_KM[1], GEO_NEW.radiusKm, "星球半径", " km")); setRadius(+el.value); }} />
+            {radiusWarn ? <span class="sub" style={{ color: "var(--q-zhu)" }}>⚠ {radiusWarn}</span>
+              : <span class="sub">地球 6371；架空的地形填那颗星球的半径。里程与行军天数都按它算，创建后锁定</span>}
+          </div>
+          <div class="setrow">
             <label id="dem_kind_lab">图种</label>
             <div class="seg" role="group" aria-labelledby="dem_kind_lab">
               <button type="button" class={"tbtn" + (kind === "tactical" ? " on" : "")} aria-pressed={kind === "tactical"} disabled={busy} onClick={() => setKind("tactical")}>战术图</button>
@@ -113,10 +124,10 @@ function DemCard() {
             <label></label>
             <span class="sub">
               范围 {deg(dem.v.ext.lonMin, "E", "W")}–{deg(dem.v.ext.lonMax, "E", "W")} · {deg(dem.v.ext.latMin, "N", "S")}–{deg(dem.v.ext.latMax, "N", "S")}
-              （约 {Math.round(dem.v.wKm)}×{Math.round(dem.v.hKm)} km）。
+              （约 {Math.round(size.wKm)}×{Math.round(size.hKm)} km）。
               {kind === "tactical" ? `战术图是平面的方图，以范围中心为中心、${tac?.grown ? `边长放大到下限 ${tacSide} km` : `边长取较短边（约 ${Math.round(tacSide)} km）`}${tacDrop >= 1 ? `，较长方向两头各有约 ${Math.round(tacDrop)} km 不进图；要整块就选战略图` : ""}。` : "战略图是球面的，图幅就是栅格范围。"}
               {kind === "tactical" && tac?.grown ? `⚠ 栅格较短边只有约 ${tac.short.toFixed(1)} km，不到下限：栅格之外的部分按最近的格补出来。不想要补出来的地，换一份至少 ${tacSide} km 见方的栅格。` : ""}
-              {kind === dem.v.auto ? "（按范围的缺省）" : ""}
+              {kind === demAutoKind(dem.v.ext, radius) ? "（按范围的缺省）" : ""}
             </span>
           </div>
           {lonBad && <div class="hint">⚠ {lonBad}</div>}

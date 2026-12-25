@@ -6,6 +6,7 @@ import { project, viewCosK, type Camera } from "../core/projection.ts";
 import { territoryLoops, paintStep } from "../core/territory.ts";
 import { convexHull, type Pt } from "../core/geometry.ts";
 import { hexA } from "../core/util.ts";
+import type { LabelField, LabelRect } from "./labels.ts";
 import type { Faction, Meta, PaintLayer, World, WorldNode } from "../core/types.ts";
 
 /* 每层的边界环按平铺数组记（[经, 纬, 经, 纬…]）连同各环的外框 [经小, 纬小, 经大, 纬大]：整国涂域的图上环有几十万个点，
@@ -34,11 +35,34 @@ const SEAM_EPS = 1e-6;
     spent 累计本帧首算耗时、done 计本帧算了几层，达 ms 后余下未缓存的层留到下一帧（skipped 计数，调用方据此续画）；
     至少算完一层才判额度＝每帧必前进（地形先吃掉整帧时间也不会饿死）。ms＝Infinity 即一次算全（出图要完整）。 */
 export interface LoopBudget { ms: number; spent: number; done: number; skipped: number }
-/** 派系名标签（对齐旧 drawFactionLabel）：楷体描白，落在疆域/凸包质心 */
-function drawFactionLabel(ctx: CanvasRenderingContext2D, f: Faction, cx: number, cy: number) {
+/** 一个派系的名字想写在哪：x / y＝疆域最大那一块（或据点围出的范围）的中心，box＝它在屏上的外框 [左, 上, 右, 下]，size＝它的屏上面积（px²）；
+    dots＝只有一两个据点，范围是示意的圆斑、不拿它的大小筛名字 */
+export interface FactionLabel { f: Faction; x: number; y: number; box: [number, number, number, number]; size: number; dots?: true }
+/** 名字一行占的高（px）与基线以上的部分 */
+const NAME_H = 17, NAME_UP = 13;
+/**
+ * 写派系名：楷体描白。疆域大的先挑地方，中心被占了就在自己疆域的外框之内挪一两行，都占着、或疆域在屏上还没有名字大就不写。
+ * 地名与部队标签已经占过位（field），地点与部队的记号另记在 marks 里：名字不压它们。
+ * @param selId 选中的派系：放不下也写
+ */
+export function drawFactionLabels(ctx: CanvasRenderingContext2D, labels: readonly FactionLabel[], field: LabelField, marks: LabelField, selId?: string | null): void {
+  if (!labels.length) return;
   ctx.font = "bold 15px KaiTi,楷体,serif"; ctx.textAlign = "center";
-  ctx.lineWidth = 4; ctx.strokeStyle = "rgba(255,255,255,.78)"; ctx.strokeText(f.名称 || "", cx, cy);
-  ctx.fillStyle = hexA(f.color || "#888", 0.95); ctx.fillText(f.名称 || "", cx, cy);
+  for (const l of labels.filter(q => (q.f.名称 || "").trim()).sort((a, b) => b.size - a.size)) {
+    const name = l.f.名称!, w = ctx.measureText(name).width, d = w / 2 + 14, picked = l.f.id === selId;
+    if (!picked && !l.dots && l.size < w * NAME_H) continue;
+    const rect = (x: number, y: number): LabelRect => ({ x: x - w / 2, y: y - NAME_UP, w, h: NAME_H });
+    let at: [number, number] | null = null;
+    for (const [dx, dy] of [[0, 0], [0, -20], [0, 20], [-d, 0], [d, 0], [0, -40], [0, 40], [-d, -20], [d, -20], [-d, 20], [d, 20]]) {
+      const x = l.x + dx, y = l.y + dy;
+      if ((dx || dy) && (x < l.box[0] || x > l.box[2] || y - NAME_UP < l.box[1] || y > l.box[3])) continue;
+      if (marks.free(rect(x, y)) && field.tryPlace(rect(x, y))) { at = [x, y]; break; }
+    }
+    if (!at && picked) { at = [l.x, l.y]; field.claim(rect(l.x, l.y)); }
+    if (!at) continue;
+    ctx.lineWidth = 4; ctx.strokeStyle = "rgba(255,255,255,.78)"; ctx.strokeText(name, at[0], at[1]);
+    ctx.fillStyle = hexA(l.f.color || "#888", 0.95); ctx.fillText(name, at[0], at[1]);
+  }
   ctx.textAlign = "start";
 }
 /** 没涂疆域的派系，范围由哪些地点围出来：指定了影响范围的按那份清单，否则是当刻归它的地点 */
@@ -58,7 +82,9 @@ export function realmAt(world: World, f: Faction, T: number): { paint: PaintLaye
   const nodes = rangeNodes(world, f, T);
   return nodes.length ? { nodes } : null;
 }
-export function drawFactions(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta | undefined, world: World, yearNow: number, smooth = 2, budget?: LoopBudget) {
+/** 画各派系的疆域（填色与边界）；名字不在这里写，返回给 drawFactionLabels，等地名与部队占完位再写 */
+export function drawFactions(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta | undefined, world: World, yearNow: number, smooth = 2, budget?: LoopBudget): FactionLabel[] {
+  const names: FactionLabel[] = [];
   for (const f of world.factions) {
     const realm = realmAt(world, f, yearNow), col = f.color || "#888";
     if (!realm) continue;
@@ -108,9 +134,14 @@ export function drawFactions(ctx: CanvasRenderingContext2D, cam: Camera, meta: M
       }
       ctx.lineWidth = 2.4; ctx.strokeStyle = hexA(col, 0.85); ctx.stroke();
       if (big) {   // 标签落在最大环的质心（投影后各点的平均）
-        let sx = 0, sy = 0;
-        for (let i = 0; i < big.length; i += 2) { sx += cx + (big[i] + sh - cam.lon0) * k * cosk; sy += cy - (big[i + 1] - cam.lat0) * k; }
-        drawFactionLabel(ctx, f, sx / labMax, sy / labMax);
+        let sx = 0, sy = 0, a2 = 0, px = cx + (big[big.length - 2] + sh - cam.lon0) * k * cosk, py = cy - (big[big.length - 1] - cam.lat0) * k;
+        const box: FactionLabel["box"] = [Infinity, Infinity, -Infinity, -Infinity];
+        for (let i = 0; i < big.length; i += 2) {
+          const x = cx + (big[i] + sh - cam.lon0) * k * cosk, y = cy - (big[i + 1] - cam.lat0) * k;
+          sx += x; sy += y; a2 += px * y - x * py; px = x; py = y;
+          if (x < box[0]) box[0] = x; if (x > box[2]) box[2] = x; if (y < box[1]) box[1] = y; if (y > box[3]) box[3] = y;
+        }
+        names.push({ f, x: sx / labMax, y: sy / labMax, box, size: Math.abs(a2) / 2 });
       }
       continue;
     }
@@ -126,6 +157,9 @@ export function drawFactions(ctx: CanvasRenderingContext2D, cam: Camera, meta: M
       if (influence) ctx.setLineDash([6, 4]);
       ctx.stroke(); ctx.setLineDash([]);
       hull.forEach(p => { cx += p[0]; cy += p[1]; }); cx /= hull.length; cy /= hull.length;
+      const xs = hull.map(p => p[0]), ys = hull.map(p => p[1]);
+      names.push({ f, x: cx, y: cy, box: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)],
+        size: Math.abs(hull.reduce((s, p, i) => { const q = hull[(i + 1) % hull.length]; return s + p[0] * q[1] - q[0] * p[1]; }, 0)) / 2 });
     } else {
       /* 1–2 个据点：画圆斑示意（对齐旧退化分支），标签抬高 30px */
       for (const p of pts) {
@@ -135,7 +169,8 @@ export function drawFactions(ctx: CanvasRenderingContext2D, cam: Camera, meta: M
       }
       cx = pts.reduce((s, p) => s + p[0], 0) / pts.length;
       cy = pts.reduce((s, p) => s + p[1], 0) / pts.length - 30;
+      names.push({ f, x: cx, y: cy, box: [cx - 60, cy - 60, cx + 60, cy + 60], size: Math.PI * 26 * 26, dots: true });
     }
-    drawFactionLabel(ctx, f, cx, cy);
   }
+  return names;
 }

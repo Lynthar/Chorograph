@@ -11,14 +11,14 @@ import { strikeTick } from "../render/notemarks.ts";
 import { contourStepOf, riverSet, terrainOpts } from "../render/renderer.ts";
 import { drawAnalysis } from "../render/analysis.ts";
 import { drawPaintCells, drawBrushRing, drawSelectBox, drawClimZones, drawUpliftDraft } from "../render/editHud.ts";
-import { upliftDraftMarks, upliftOn, type UpliftMarks } from "../core/elev.ts";
+import { upliftDraftMarks, type UpliftMarks } from "../core/elev.ts";
 import { paintStep } from "../core/territory.ts";
 import { zoneField, zoneStep } from "../core/climzone.ts";
 import { brushRadiusCells } from "../core/brush.ts";
 import { OP_W0, opPts, dataLon } from "../app/editops.ts";
 import { worldSig, yearSig, selSig, hoverSig, layersSig, selNode, selEdge, selUnit,
   modeSig, editSubSig, linkTypeSig, linkFromSig, opDrawSig, opSelSig,
-  paintFactionSig, paintLayerSig, brushSizeSig, brushEraseSig, brushSmoothSig, decorEraseSig, decorEraseRadiusPx, terrainAxisSig, terrainAxisOf, isTacSig, upliftModeSig, heightWipeSig, heightWiping,
+  paintFactionSig, paintLayerSig, brushSizeSig, brushEraseSig, brushSmoothSig, decorEraseSig, decorEraseRadiusPx, terrainAxisSig, terrainAxisOf, isTacSig, upliftModeSig, upliftModeOf, heightWipeSig, heightWiping,
   playingSig, playClockSig, routePtsSig, routeResSig, unitLegsSig, visMaskSig, detectSig, ruleFieldSig, landedRuleField, spotTableSig, peaksShownSig, editVerSig, gridVerSig, saveConflictSig, erodePhaseSig, erodeProgSig, erodeDownSig, tilesDownSig, readOnlySig, uiPrefsSig, terrainStyleSig }
   from "../app/state.ts";
 import { $ } from "./dom.ts";
@@ -64,6 +64,7 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
       const multiUnitIds = (selSig.value && selSig.value.kind === "multi") ? selSig.value.unitIds || null : null;
       const unitSelId = (selSig.value && selSig.value.kind === "unit") ? selSig.value.id : null;
       const edgeSelIdx = (selSig.value && selSig.value.kind === "edge") ? selSig.value.idx : null;
+      const facSelId = (selSig.value && selSig.value.kind === "faction") ? selSig.value.id : null;
       const decorSelId = (selSig.value && selSig.value.kind === "decor") ? selSig.value.id : null;
       const decorMultiIds = (selSig.value && selSig.value.kind === "multi") ? selSig.value.decorIds || null : null;
       const loopBudget: LoopBudget = { ms: full ? Infinity : terrMs, spent: 0, done: 0, skipped: 0 };
@@ -71,7 +72,7 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
       if (clock == null) { fireRun.clear(); strikeRun.clear(); }
       const fire = clock != null && !full ? fireTick(fireRun, world.ops || [], yearNow, clock) : undefined;   // 出图恒画停着的样子
       const strike = clock != null && !full ? strikeTick(strikeRun, world.nodes, yearNow, clock) : undefined;
-      const seen = drawOverlay(octx, cam(), ctx.meta, world, yearNow, ctx.DPR, { layers, selId: selIdForOps, opSel: opSelSig.value, grid: ctx.grid || undefined, shown, multiIds, multiUnitIds, unitSelId, unitLegs: unitLegsSig.value, visMasks: visMaskSig.value, detect: detectSig.value, spotTable, contourStep: cstep, fire, strike, smooth: brushSmoothSig.value, edgeSelIdx, rivers: to ? to.rivers : undefined, editing: modeSig.value === "edit", decorSelId, decorMultiIds, loopBudget, chrome });
+      const seen = drawOverlay(octx, cam(), ctx.meta, world, yearNow, ctx.DPR, { layers, selId: selIdForOps, opSel: opSelSig.value, grid: ctx.grid || undefined, shown, multiIds, multiUnitIds, unitSelId, unitLegs: unitLegsSig.value, visMasks: visMaskSig.value, detect: detectSig.value, spotTable, contourStep: cstep, fire, strike, smooth: brushSmoothSig.value, edgeSelIdx, facSelId, rivers: to ? to.rivers : undefined, editing: modeSig.value === "edit", decorSelId, decorMultiIds, loopBudget, chrome });
       if (!full) peaksShownSig.value = seen.peaks;   // 出图的临时取景不算
       if (loopBudget.skipped) terrPass++;
       terrMs = Math.max(TERR_FRAME_MS, performance.now() - tp - loopBudget.spent);
@@ -91,7 +92,7 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
         if (zf) for (const c of copies()) drawClimZones(octx, c, zf, ctx.DPR);
       }
       /* 造山 / 造盆地两态：涂了还没应用的目标画成色块（地形在点「应用」之前不动，这层示意是唯一的回执） */
-      if (m === "edit" && editSubSig.value === "terrain" && terrainAxisSig.value === "height" && upliftModeSig.value !== "sculpt" && ctx.grid && world.upliftDraft && upliftOn(ctx.meta)) {
+      if (m === "edit" && editSubSig.value === "terrain" && terrainAxisSig.value === "height" && upliftModeOf(upliftModeSig.value, ctx.meta) !== "sculpt" && ctx.grid && world.upliftDraft) {
         const g = ctx.grid, a = world.upliftOverrides, d = world.upliftDraft;
         if (!draftMemo || draftMemo.a !== a || draftMemo.d !== d || draftMemo.g !== g || draftMemo.y !== yearNow) draftMemo = { a, d, g, y: yearNow, m: upliftDraftMarks(ctx.meta, a, d, g, yearNow) };
         if (draftMemo.m) for (const c of copies()) drawUpliftDraft(octx, c, draftMemo.m, g, ctx.DPR);

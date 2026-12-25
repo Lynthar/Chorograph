@@ -15,12 +15,13 @@ import { segIntersectsRect } from "./geometry.ts";
 import { climateAt } from "./climzone.ts";
 import { autoGridN, buildGridCells, gridGeom, stampRect, type Grid } from "./grid.ts";
 import { ERODE_STAMP, terrainProps } from "./constants.ts";
-import { baseElev, buildSurface, elevUnitM, landformRel, waterMask, waterTopo, type ElevField, type FieldGeom } from "./elev.ts";
+import { baseElev, bedDepth, buildSurface, elevUnitM, landformRel, waterMask, waterTopo, type ElevField, type FieldGeom } from "./elev.ts";
 import { COAST_MAX_M, MARSH_MAX_M, gen2Macro, gen2Params, isGen2, treeOf, uplandOf, type Gen2MesoField } from "./gen2.ts";
 import { packSnap, snapField, SNAP_H_CELLS, type SnapField } from "./snap.ts";
 import { routeLines, vnoise } from "./rivroute.ts";
 import { activeAt, ownerAt, paintLayersAt } from "./time.ts";
-import { paintStep, resamplePaintRuns } from "./territory.ts";
+import { FIT_PAD, paintStep, resamplePaintRuns, smoothPaintRuns } from "./territory.ts";
+import { fitMask, inMask, splineW } from "./maskfit.ts";
 import { calOf, fmtYear, yearSpanT } from "./calendar.ts";
 import { erodeMode, upscaleOf, type ErodeInput, type ErodeMode } from "./erode.ts";
 import { nestWindow, tileAcrit } from "./tiles.ts";
@@ -169,9 +170,10 @@ function snapFace(meta: Meta, sf: SnapField): { grid: Grid; wat: Uint8Array; z: 
  * @param m 母图的 meta（v2）
  * @param meta 子图的 meta（网格已盖章）
  * @param invLon 子图平面经度 → 母图经度；fwdLon 是它的逆
- * @returns snap＝快照；shift＝母图上一点（子图坐标）在这份扭曲过的底稿上落在哪（子图坐标）——带过来的河先经它挪到位再重走
+ * @returns snap＝快照；shift＝母图上一点（子图坐标）在这份扭曲过的底稿上落在哪（子图坐标）——带过来的河先经它挪到位再重走；
+ *   at＝子图上一点取的是母图格坐标的哪里（shift 的逆）：疆域照它取，边界才跟着岸线一起扭
  */
-function bakeSnap(m: Meta, S: SnapSource, meta: Meta, invLon: (lon: number) => number, fwdLon: (lon: number) => number): { snap: TerrainSnap; shift: (lon: number, lat: number) => [number, number] } {
+function bakeSnap(m: Meta, S: SnapSource, meta: Meta, invLon: (lon: number) => number, fwdLon: (lon: number) => number): { snap: TerrainSnap; shift: (lon: number, lat: number) => [number, number]; at: (lon: number, lat: number) => [number, number] } {
   const P = S.grid, F = S.field, pw = waterMask(P), U = elevUnitM(m), cg = gridGeom(meta), { cols, rows, step } = cg, n = cols * rows;
   const pc = (c: number): number => c < 0 ? 0 : c >= P.cols ? P.cols - 1 : c, pr = (r: number): number => r < 0 ? 0 : r >= P.rows ? P.rows - 1 : r;
   const fxOf = (lon: number): number => (invLon(lon) - P.bb.lonMin) / P.step - 0.5, fyOf = (lat: number): number => (lat - P.bb.latMin) / P.step - 0.5;
@@ -276,7 +278,7 @@ function bakeSnap(m: Meta, S: SnapSource, meta: Meta, invLon: (lon: number) => n
     const fx = fxOf(lon), fy = fyOf(lat), g = warpS(fx, fy);
     return [fwdLon(P.bb.lonMin + (2 * fx - g[0] + 0.5) * P.step), P.bb.latMin + (2 * fy - g[1] + 0.5) * P.step];
   };
-  return { snap: packSnap(bb, step, cols, rows, names, SEA, cls, hstep, hcols, hrows, hm), shift };
+  return { snap: packSnap(bb, step, cols, rows, names, SEA, cls, hstep, hcols, hrows, hm), shift, at: (lon, lat) => warpS(fxOf(lon), fyOf(lat)) };
 }
 
 /**
@@ -307,23 +309,58 @@ function snapRivers(meta: Meta, s0: TerrainSnap, edges: Edge[], shift: (lon: num
 }
 
 /**
- * 球面快照图（导入高程建的战略图）上的一块，换成子图平面上的快照。底稿按经纬存，子图的经度按战场纬度压过：照搬同一份，地形就比地点宽 1/cosφ。
- * 类别逐子图格取母图那一格；陆上样点取母图屏上那一面的双三次，水域样点存水底（母图没有水底数据的照旧没有）。母图上的涂改不在里面。
- * @param invLon 子图平面经度 → 母图经度  @param cosc 经度压缩比
+ * 导入高程建的图上的一块，换成子图平面上的快照：子图比母图细得多，照搬同一份，岸线与地类的边就是母图格子的直角台阶；球面母图的子图经度还按战场纬度压过。
+ * 岸线与地类的边按母图格磨圆（core/maskfit），不加扭曲：细节只来自数据。陆上样点取母图屏上那一面的双三次；
+ * 水域样点存水底，按四角的水格插值（没有水底数据的照旧没有）。母图当年的涂改一起烘进来，不再另带：带过去是一枚枚母图格大的方章，边又是台阶。
+ * @param src 母图；yr 战役年份  @param invLon 子图平面经度 → 母图经度  @param cosc 经度压缩比
  * @returns 坏档＝undefined
  */
-function reprojSnap(m: Meta, s: TerrainSnap, meta: Meta, invLon: (lon: number) => number, cosc: number): TerrainSnap | undefined {
-  const pg = gridGeom(m), sf = snapField(s, pg);
+function reprojSnap(src: World, yr: number, meta: Meta, invLon: (lon: number) => number, cosc: number): TerrainSnap | undefined {
+  const m = src.meta, s = src.terrainSnap!, pg = gridGeom(m), sf = snapField(s, pg);
   if (!sf) return undefined;
-  const { grid: P, wat, z } = snapFace(m, sf), { bb, step, cols, rows } = gridGeom(meta), names = ["water", "water"], SEA = 0, LAKE = 1, idOf = new Map<string, number>();   // 两个水类：头一个是海，第二个是湖
+  const tov = src.terrainOverrides, hov = src.heightOverrides, P = buildGridCells(m, tov, yr, undefined, sf), wat = waterMask(P), face = buildSurface(m, hov, P, yr), U = elevUnitM(m);
+  const edited = !!((tov && tov.length) || (hov && hov.length)), dep = bedDepth(m, hov, P, yr);   // dep＝水格的水深（米）；没有数据的是 NaN
+  const z = Float32Array.from(wat, (w, i) => (w ? face.wsurf[i] : edited ? face.field[i] : sf.m[i] / U) * U);   // 没涂改时屏上那一面就是快照的基底
+  const isSea = (i: number): boolean => !!sf.sea[i] || z[i] === 0;   // 后一样是涂出来、通着海的水
+  const { bb, step, cols, rows } = gridGeom(meta), names = ["water", "water"], SEA = 0, LAKE = 1, idOf = new Map<string, number>();   // 两个水类：头一个是海，第二个是湖
   const lonAt = (c: number): number => invLon(bb.lonMin + (c + 0.5) * step), latAt = (r: number): number => bb.latMin + (r + 0.5) * step;
-  const pcOf = (lon: number): number => Math.max(0, Math.min(pg.cols - 1, Math.floor((lon - pg.bb.lonMin) / pg.step))), prOf = (lat: number): number => Math.max(0, Math.min(pg.rows - 1, Math.floor((lat - pg.bb.latMin) / pg.step)));
-  const pcs = Int32Array.from({ length: cols }, (_, c) => pcOf(lonAt(c))), prs = Int32Array.from({ length: rows }, (_, r) => prOf(latAt(r))), cls = new Uint16Array(cols * rows);
+  const pc = (c: number): number => c < 0 ? 0 : c >= pg.cols ? pg.cols - 1 : c, pr = (r: number): number => r < 0 ? 0 : r >= pg.rows ? pg.rows - 1 : r;
+  const xs = Float64Array.from({ length: cols }, (_, c) => (lonAt(c) - pg.bb.lonMin) / pg.step - 0.5), ys = Float64Array.from({ length: rows }, (_, r) => (latAt(r) - pg.bb.latMin) / pg.step - 0.5);   // 子图格心在母图的格坐标
+  const c0 = Math.floor(xs[0]) - FIT_PAD, r0 = Math.floor(ys[0]) - FIT_PAD, fit = fitMask((c, r) => !wat[pr(r) * pg.cols + pc(c)], c0, r0, Math.ceil(xs[cols - 1]) + FIT_PAD - c0 + 1, Math.ceil(ys[rows - 1]) + FIT_PAD - r0 + 1);
+  const body = waterTopo(wat, pg.cols, pg.rows).lab, cls = new Uint16Array(cols * rows), from = new Int32Array(cols * rows);   // from＝水格的水取自母图哪一格
+  const wx = Array.from({ length: cols }, (_, c) => { const w = new Float64Array(4); splineW(xs[c] - Math.floor(xs[c]), w); return w; }), wy = Array.from({ length: rows }, (_, r) => { const w = new Float64Array(4); splineW(ys[r] - Math.floor(ys[r]), w); return w; });
+  const idFor = (t: string): number => { let id = idOf.get(t); if (id === undefined) { id = names.length; names.push(t); idOf.set(t, id); } return id; };
+  /* 一格周围 4×4 母图格的票（样条权）：want＝要水还是要陆。水取票最多的那一片水里最近的格，陆取票最多的地类；一票都没有＝−1 */
+  const votes = new Map<number | string, [number, number, number]>();   // 键 → [票数, 权最大的格, 它的权]
+  const pick = (r: number, c: number, want: boolean): [number, number] => {
+    const X = Math.floor(xs[c]), Y = Math.floor(ys[r]);
+    votes.clear();
+    for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++) {
+      const pk = pr(Y - 1 + j) * pg.cols + pc(X - 1 + i), w = wy[r][j] * wx[c][i];
+      if (!!wat[pk] !== want || !(w > 0)) continue;
+      const key = want ? body[pk] : P.cells[(pk / pg.cols) | 0][pk % pg.cols], v = votes.get(key);
+      if (!v) votes.set(key, [w, pk, w]); else { v[0] += w; if (w > v[2]) { v[1] = pk; v[2] = w; } }
+    }
+    let k = -1, id = -1, top = -1;
+    for (const [key, v] of votes) if (v[0] > top) { top = v[0]; k = v[1]; id = want ? (isSea(k) ? SEA : LAKE) : idFor(key as string); }
+    return [id, k];
+  };
   for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
-    const k = prs[r] * pg.cols + pcs[c], t = P.cells[prs[r]][pcs[c]];
-    let id = wat[k] ? (sf.sea[k] ? SEA : LAKE) : idOf.get(t);
-    if (id === undefined) { id = names.length; names.push(t); idOf.set(t, id); }
-    cls[r * cols + c] = id;
+    const land = inMask(fit, xs[c], ys[r]);
+    let v = pick(r, c, !land);
+    if (v[0] < 0) v = pick(r, c, land);
+    cls[r * cols + c] = v[0]; from[r * cols + c] = v[1];
+  }
+  /* 母图上不相通的两片水，磨圆之后不许在斜角上碰着：碰着就算一片，湖面跟着变。水面高的那片退一格 */
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    const i = r * cols + c;
+    if (cls[i] !== SEA && cls[i] !== LAKE) continue;
+    for (let y = Math.max(0, r - 1); y <= Math.min(rows - 1, r + 1); y++) for (let x = Math.max(0, c - 1); x <= Math.min(cols - 1, c + 1); x++) {
+      const j = y * cols + x;
+      if ((cls[j] !== SEA && cls[j] !== LAKE) || (cls[i] !== SEA && cls[i] !== LAKE) || body[from[j]] === body[from[i]]) continue;
+      const hi = z[from[j]] > z[from[i]] || (z[from[j]] === z[from[i]] && body[from[j]] > body[from[i]]) ? j : i, v = pick((hi / cols) | 0, hi % cols, false);
+      cls[hi] = v[0] < 0 ? idFor("plain") : v[0];
+    }
   }
   /* 样点间距取母图格宽（压过之后）装得下的整格数，不粗过它；样点落在哪一格就随哪一格是水是陆，出了图幅的那一排只给插值用、当陆 */
   const k = Math.max(1, Math.min(SNAP_H_CELLS, Math.floor(pg.step * cosc / step))), hcols = Math.ceil(cols / k), hrows = Math.ceil(rows / k), n = hcols * hrows;
@@ -331,9 +368,16 @@ function reprojSnap(m: Meta, s: TerrainSnap, meta: Meta, invLon: (lon: number) =
   for (let r = 0; r < hrows; r++) for (let c = 0; c < hcols; c++) {
     const i = r * hcols + c, x = Math.floor((c + 0.5) * k), y = Math.floor((r + 0.5) * k), id = x < cols && y < rows ? cls[y * cols + x] : -1;
     if (id !== SEA && id !== LAKE) { hm[i] = bicubic(z, pg, lonAt((c + 0.5) * k - 0.5), latAt((r + 0.5) * k - 0.5)); continue; }
-    const q = prs[y] * pg.cols + pcs[x];
+    const q = from[y * cols + x];
     if (id === LAKE) { lake[i] = 1; lvl[i] = z[q]; }
-    hm[i] = sf.bed && sf.wl ? z[q] + sf.bed[q] - sf.wl[q] : z[q];
+    if (!dep) { hm[i] = z[q]; continue; }
+    const X = Math.floor(xs[x]), Y = Math.floor(ys[y]), tx = xs[x] - X, ty = ys[y] - Y;
+    let sw = 0, sd = 0;   // 四角里同一片水、有水底数据的格按双线性权平均水深；一角都没有就用 from 那一格的
+    for (let j = 0; j < 2; j++) for (let e = 0; e < 2; e++) {
+      const pk = pr(Y + j) * pg.cols + pc(X + e), w = (e ? tx : 1 - tx) * (j ? ty : 1 - ty);
+      if (w > 0 && wat[pk] && body[pk] === body[q] && dep[pk] === dep[pk]) { sw += w; sd += w * dep[pk]; }
+    }
+    hm[i] = z[q] - (sw > 0 ? sd / sw : dep[q]);
   }
   /* 读端按岸上最低的样点定湖面：比湖面低的岸样点抬到湖面，每片湖最低的那个恰为湖面 */
   const { lab, edge, rim } = waterTopo(lake, hcols, hrows), low = new Int32Array(edge.length).fill(-1), at = new Float32Array(edge.length);
@@ -525,7 +569,12 @@ export function createTacticalWorld(src: World, ev: WorldNode, dia: number, opts
       else { const q = Math.floor(h / w); for (let i = 0; i < q; i++) put(c, r + i * w, w); r += q * w; h -= q * w; }
     }
   };
-  const terrainOverrides = sn ? [] : bakeTerrain(src.terrainOverrides), heightOverrides = sn ? [] : bakeHeights(src.heightOverrides);
+  /* 母图是导入高程建的（第四版快照）：球面的经度要压，格子比子图粗的边界要磨圆，都得重取一份；不粗的平面底稿按经纬取、同一份接着用 */
+  const re = !sn && m.terrain === "snapshot" && src.terrainSnap && (cosc < 1 || (src.terrainSnap.v === 4 && pg.step > 1.5 * cg.step)) ? reprojSnap(src, yr, meta, invLon, cosc) : undefined;
+  const bk = sn ? bakeSnap(m, sn, meta, invLon, lon => ev.lon + (lon - ev.lon) * cosc) : null, whole = !!(sn || re);   // whole＝母图屏上那一份（连涂改）整个进了快照
+  /* 子图上一点落在母图格坐标的哪里：岸线磨圆过的图，疆域照同一个位置取、同样磨圆，两条边才对得上 */
+  const paintAt = bk ? bk.at : re ? (lon: number, lat: number): [number, number] => [(invLon(lon) - pg.bb.lonMin) / pg.step - 0.5, (lat - pg.bb.latMin) / pg.step - 0.5] : null;
+  const terrainOverrides = whole ? [] : bakeTerrain(src.terrainOverrides), heightOverrides = whole ? [] : bakeHeights(src.heightOverrides);
 
   /* 涂域随图重采样：源格按「母图 bbox/pd」解读（cells/runs 双认）,目标格心**逆投影回母图空间**
      采样（lon_src=心+(lon−心)/cosφ）,产物直接写 runs（写新之约）。空层保留（「有涂域」即不回退
@@ -536,7 +585,7 @@ export function createTacticalWorld(src: World, ev: WorldNode, dia: number, opts
     const c = strip(clone(f));
     const paint = paintLayersAt(f, yr).map(L => {
       const p = strip(clone(L)) as PaintLayer;
-      const rr = resamplePaintRuns(L, m.bbox, srcPd, bbox, dstPd, invLon);
+      const rr = paintAt ? smoothPaintRuns(L, m.bbox, srcPd, bbox, dstPd, paintAt) : resamplePaintRuns(L, m.bbox, srcPd, bbox, dstPd, invLon);
       delete p.cells; delete p.runs;
       if (rr) p.runs = rr; else p.cells = [];
       return p;
@@ -547,22 +596,20 @@ export function createTacticalWorld(src: World, ev: WorldNode, dia: number, opts
 
   const out: World = { meta, factions, nodes, edges, decor, terrainOverrides, units: [] };
   if (heightOverrides.length) out.heightOverrides = heightOverrides;
-  if (sn) {
-    const bk = bakeSnap(m, sn, meta, invLon, lon => ev.lon + (lon - ev.lon) * cosc), s0: TerrainSnap = { ...bk.snap, v: 3 }, rr = snapRivers(meta, s0, edges, bk.shift);
+  if (bk) {
+    const s0: TerrainSnap = { ...bk.snap, v: 3 }, rr = snapRivers(meta, s0, edges, bk.shift);
     out.terrainSnap = rr ? rr.snap : s0;
     if (rr) out.edges = rr.edges;
   }
-  else if (m.terrain === "snapshot" && src.terrainSnap) {   // 母图自己就是快照图：平面的底稿按经纬取、同一份接着用；球面的要随经度一起压
-    const s = cosc < 1 ? reprojSnap(m, src.terrainSnap, meta, invLon, cosc) : src.terrainSnap;
-    if (s) out.terrainSnap = s;
-  }
+  else if (re) out.terrainSnap = re;
+  else if (m.terrain === "snapshot" && src.terrainSnap && cosc === 1) out.terrainSnap = src.terrainSnap;
   /* 手动档的子图继承母图「哪些涂改收进了侵蚀」：自动档母图＝全收；手动档母图＝它记的那份照样烘一遍（没记就不带，子图照缺键读）。
      不带过来，母图上还没侵蚀的手画山在子图上被刻出谷网。画抬升不随图（战术图不读它） */
   const pb = src.baseOverrides, pm = erodeMode(m);
   if (er === "base" && (pm === "all" || (pm === "base" && pb))) {
     const b: BaseOverrides = {};
-    if (pm === "base" && pb!.terrain && !sn) b.terrain = bakeTerrain(pb!.terrain);   // 快照图：屏上那一份整个算收进了底图
-    if (pm === "base" && pb!.height && !sn) b.height = bakeHeights(pb!.height);
+    if (pm === "base" && pb!.terrain && !whole) b.terrain = bakeTerrain(pb!.terrain);   // 快照图：屏上那一份整个算收进了底图
+    if (pm === "base" && pb!.height && !whole) b.height = bakeHeights(pb!.height);
     out.baseOverrides = b;
   }
   if (assets.length) out.assets = assets;

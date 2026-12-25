@@ -11,6 +11,7 @@
 import { PD } from "./constants.ts";
 import { gridStepDeg } from "./grid.ts";
 import { chaikin, type Pt } from "./geometry.ts";
+import { fitMask, inMask } from "./maskfit.ts";
 import { DEFAULT_BBOX, type BBox, type Meta, type PaintRuns } from "./types.ts";
 
 /** 涂域数据来源：裸坐标对（旧签名兼容/黄金用例）或层对象（cells/runs 双认） */
@@ -141,6 +142,35 @@ export function resamplePaintRuns(
   }
   return d.length ? { pd: dstPd, d } : null;
 }
+
+/**
+ * 涂域搬到细得多的网格上，边界磨圆（core/maskfit）：母图格边几公里、子图一两百米时用它，照抄源格的 resamplePaintRuns 会留下一级一级的台阶。
+ * 各处用同一套磨法，所以沿海岸涂的疆域与同样磨出来的岸线对得上。空涂域返 null。
+ * @param at 目标格心经纬 → 源网格坐标（格心＝整数；源网格＝srcBB 按 srcPd 切）
+ */
+export function smoothPaintRuns(src: PaintSrc, srcBB: BBox | undefined, srcPd: number, dstBB: BBox, dstPd: number, at: (lon: number, lat: number) => [number, number]): PaintRuns | null {
+  const s = paintCellSet(src, srcBB, srcPd);
+  if (!s.size) return null;
+  const { cols, rows } = paintDims(dstBB, dstPd), g = paintDims(srcBB, srcPd), W = dstBB.lonMin + cols * dstPd, N = dstBB.latMin + rows * dstPd;
+  const cs = [at(dstBB.lonMin, dstBB.latMin), at(W, dstBB.latMin), at(dstBB.lonMin, N), at(W, N)], xs = cs.map(p => p[0]), ys = cs.map(p => p[1]);
+  const c0 = Math.max(0, Math.floor(Math.min(...xs)) - FIT_PAD), c1 = Math.min(g.cols - 1, Math.ceil(Math.max(...xs)) + FIT_PAD);
+  const r0 = Math.max(0, Math.floor(Math.min(...ys)) - FIT_PAD), r1 = Math.min(g.rows - 1, Math.ceil(Math.max(...ys)) + FIT_PAD);
+  if (c1 < c0 || r1 < r0) return null;
+  const f = fitMask((c, r) => s.has(c + "," + r), c0, r0, c1 - c0 + 1, r1 - r0 + 1), d: number[] = [];
+  for (let j = 0; j < rows; j++) {
+    const lat = dstBB.latMin + (j + 0.5) * dstPd;
+    let run = -1;
+    for (let i = 0; i < cols; i++) {
+      const [x, y] = at(dstBB.lonMin + (i + 0.5) * dstPd, lat), hit = inMask(f, x, y);
+      if (hit && run < 0) run = i;
+      else if (!hit && run >= 0) { d.push(j, run, i - run); run = -1; }
+    }
+    if (run >= 0) d.push(j, run, cols - run);
+  }
+  return d.length ? { pd: dstPd, d } : null;
+}
+/** 拟合的窗比用得到的范围每边多留的源格数：样条的支撑与磨平、按回格心都要看邻格，岸线与疆域各取各的窗也得算出同一条边 */
+export const FIT_PAD = 8;
 
 const LUT: Record<number, [string, string][]> = {
   1: [["L", "B"]], 2: [["B", "R"]], 3: [["L", "R"]], 4: [["T", "R"]], 5: [["T", "L"], ["B", "R"]],

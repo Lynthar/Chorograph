@@ -5,9 +5,9 @@
    弹出序被 (f, 首入序) 字典序逐位复刻（证明见 astar 内注），黄金基准与随机夹具对照双锁——
    改堆序/tie-break 即改平手路径。 */
 import { terrainProps, flattenTerrain } from "./constants.ts";
-import { distKm } from "./geo.ts";
+import { distKm, shortLon } from "./geo.ts";
 import { activeAt } from "./time.ts";
-import { roadCellSet, type Grid } from "./grid.ts";
+import { roadCellSet, turnLon, type Grid } from "./grid.ts";
 import type { Arm, Meta, World, WorldNode } from "./types.ts";
 
 export type LL = [number, number];
@@ -25,16 +25,43 @@ export function cellCost(grid: Grid, roads: Set<string> | undefined, r: number, 
   return base;
 }
 
+/**
+ * 吃水 draftM 米的船走不了的格（1＝不走）：水深不够的水格，连同能行船却不是水面的格（沼泽、沿海的地，没有水深可言）。
+ * 没有水深数据的水格照走。
+ * @param depth core/elev.bedDepth 给的水深；这张图没有水深数据＝null，此时返回 null（不设限）
+ */
+export function shoalCells(grid: Grid, depth: Float32Array | null, draftM: number): Uint8Array | null {
+  if (!depth || !(draftM > 0)) return null;
+  const { cols, rows } = grid, out = new Uint8Array(cols * rows);
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    const i = r * cols + c, p = terrainProps(grid.cells[r][c]);
+    if (p.lf === "water" ? depth[i] < draftM : p.water) out[i] = 1;
+  }
+  return out;
+}
+/** 把这些格换成陆地的网格，只给水行寻路用：里程、折合里程与沿途地形都照它算 */
+export function withShoals(grid: Grid, shoal: Uint8Array): Grid {
+  const { cols } = grid;
+  return { ...grid, cells: grid.cells.map((row, r) => {
+    const b = r * cols, k = shoal.subarray(b, b + cols);
+    return k.includes(1) ? row.map((t, c) => (k[c] ? "plain" : t)) : row;
+  }) };
+}
+
 export function cellCenter(grid: Grid, r: number, c: number): LL {
   return [grid.bb.lonMin + (c + 0.5) * grid.step, grid.bb.latMin + (r + 0.5) * grid.step];
 }
 
 export function lonlatToCell(grid: Grid, lon: number, lat: number): [number, number] {
   return [Math.max(0, Math.min(grid.rows - 1, Math.floor((lat - grid.bb.latMin) / grid.step))),
-          Math.max(0, Math.min(grid.cols - 1, Math.floor((lon - grid.bb.lonMin) / grid.step)))];
+          Math.max(0, Math.min(grid.cols - 1, Math.floor((turnLon(grid, lon) - grid.bb.lonMin) / grid.step)))];
+}
+/** 相邻两点之间那一小段落在哪一格：取中点。铺满一圈的图上两点可能各在图廓一边，按短边取 */
+function midCell(grid: Grid, p: LL, q: LL): [number, number] {
+  return lonlatToCell(grid, grid.wrap ? p[0] + shortLon(q[0] - p[0]) / 2 : (p[0] + q[0]) / 2, (p[1] + q[1]) / 2);
 }
 
-/** A*：八向、代价=两格均值×大圆里程；返回途经格心折线与总里程，不可达=null */
+/** A*：八向、代价=两格均值×大圆里程；返回途经格心折线与总里程，不可达=null。铺满一圈的图（grid.wrap）左右两列相邻 */
 export function astar(meta: Meta | undefined, grid: Grid, roads: Set<string> | undefined,
   startLL: LL, goalLL: LL, arm: Arm): RouteResult | null {
   const [sr, sc] = lonlatToCell(grid, startLL[0], startLL[1]);
@@ -116,7 +143,7 @@ export function astar(meta: Meta | undefined, grid: Grid, roads: Set<string> | u
       return { path, dist };
     }
     for (const [dr, dc] of dirs) {
-      const nr = cur.r + dr, nc = cur.c + dc;
+      const nr = cur.r + dr, nc = grid.wrap ? (cur.c + dc + grid.cols) % grid.cols : cur.c + dc;
       if (nr < 0 || nc < 0 || nr >= grid.rows || nc >= grid.cols) continue;
       const cost = cellCost(grid, roads, nr, nc, arm);
       if (!isFinite(cost)) continue;
@@ -166,13 +193,18 @@ export function pathEffort(meta: Meta | undefined, grid: Grid, roads: Set<string
 }
 
 /** a 到 b 的直线在每条格线处切开，相邻两点之间恰在一格里（图幅外的部分并进进出图幅的那一格）。
+    铺满一圈的图上直线走短边，跨过图廓的那截经度接着往外数（不折回来），返回的点因此是连续的。
     走格借官道标格那一套：roadCellSet 返回的集合按走到的先后排，相邻两格隔着的那条格线就是切点 */
 function cutLine(grid: Grid, a: LL, b: LL): LL[] {
-  const { bb, step } = grid, dx = b[0] - a[0], dy = b[1] - a[1], eps = 1e-9 * step / Math.hypot(dx, dy);
+  const { bb, step, cols } = grid;
+  if (grid.wrap) { const x = turnLon(grid, a[0]); b = [x + shortLon(b[0] - a[0]), b[1]]; a = [x, a[1]]; }
+  const dx = b[0] - a[0], dy = b[1] - a[1], eps = 1e-9 * step / Math.hypot(dx, dy);
   const out: LL[] = [a];
-  let last = 0, p: number[] | null = null;
+  let last = 0, off = 0, p: number[] | null = null;
   for (const key of roadCellSet([], [{ type: "road", pts: [a, b] }], 0, grid)) {
     const q = key.split(",").map(Number);
+    q[1] += off;
+    if (p && grid.wrap && Math.abs(q[1] - p[1]) > cols / 2) { const s = q[1] < p[1] ? cols : -cols; off += s; q[1] += s; }   // 跨过图廓：列号接着数
     if (p) {
       const k = q[1] !== p[1] ? (bb.lonMin + Math.max(q[1], p[1]) * step - a[0]) / dx : (bb.latMin + Math.max(q[0], p[0]) * step - a[1]) / dy;
       if (k > last + eps && k < 1 - eps) { out.push([a[0] + dx * k, a[1] + dy * k]); last = k; }   // 只擦着格角的格不单独成段：它走不了也不算挡路
@@ -187,7 +219,7 @@ function cutLine(grid: Grid, a: LL, b: LL): LL[] {
 function lineEffort(meta: Meta | undefined, grid: Grid, roads: Set<string> | undefined, line: LL[], arm: Arm): number {
   let eff = 0;
   for (let i = 1; i < line.length; i++) {
-    const [p, q] = [line[i - 1], line[i]], [r, c] = lonlatToCell(grid, (p[0] + q[0]) / 2, (p[1] + q[1]) / 2);
+    const [p, q] = [line[i - 1], line[i]], [r, c] = midCell(grid, p, q);
     eff += distKm(meta, p[0], p[1], q[0], q[1]) * cellCost(grid, roads, r, c, arm);
   }
   return eff;
@@ -223,7 +255,7 @@ export function routeReport(meta: Meta | undefined, grid: Grid, nodes: WorldNode
   const terr: Record<string, number> = {};
   for (let i = 1; i < p.length; i++) {
     const km = distKm(meta, p[i - 1][0], p[i - 1][1], p[i][0], p[i][1]);
-    const [r, c] = lonlatToCell(grid, (p[i - 1][0] + p[i][0]) / 2, (p[i - 1][1] + p[i][1]) / 2);
+    const [r, c] = midCell(grid, p[i - 1], p[i]);
     const t = grid.cells[r] && grid.cells[r][c];
     if (t) { const ft = flattenTerrain(t); terr[ft] = (terr[ft] || 0) + km; }   // 沿途报告按旧 8 类归并（P6 可改 terrainProps.名 显示）
   }
@@ -235,7 +267,7 @@ export function routeReport(meta: Meta | undefined, grid: Grid, nodes: WorldNode
     if (endIds && endIds.has(n.id)) return;
     if (!activeAt(n, yearNow)) return;   // 途经报告只列当年存在的地点
     for (let i = 0; i < p.length; i++) {
-      if (Math.abs(n.lon - p[i][0]) <= near && Math.abs(n.lat - p[i][1]) <= near) { via.push({ n, idx: i }); break; }
+      if (Math.abs(grid.wrap ? shortLon(n.lon - p[i][0]) : n.lon - p[i][0]) <= near && Math.abs(n.lat - p[i][1]) <= near) { via.push({ n, idx: i }); break; }
     }
   });
   via.sort((a, b) => a.idx - b.idx);

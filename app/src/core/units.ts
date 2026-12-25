@@ -3,7 +3,7 @@
    缓存与失效由调用层管理，同旧版 state._legs 的角色）。 */
 import { ALL_KINDS, ARC_DEG, ARR_L, ARR_W, EYE_M, EYE_M_KIND, EYE_M_NODE, FIRE_DIRECT_KIND, RADAR_M, RADAR_TGT_M, VANTAGE_M } from "./constants.ts";
 import { tget } from "./util.ts";
-import { distKm, kmPerDeg, lonCos, toRad } from "./geo.ts";
+import { distKm, kmPerDeg, lonCos, shortLon, toRad, wrapLon } from "./geo.ts";
 import { astar, effortRoute, endToEnd, type RouteVia } from "./route.ts";
 import type { Grid } from "./grid.ts";
 import type { Arm, MarkShape, Meta, NodeRange, TrackPt, Unit, WorldNode } from "./types.ts";
@@ -47,7 +47,12 @@ function trackText(u: Unit, idx: number, key: TrackText): string | null {
   return null;
 }
 /** 当刻所在航点的序号；未入场/已离场＝-1（回溯不到任何航点，读数落到部队级基线） */
-function idxAt(u: Unit, T: number): number { const p = unitPos(u, T); return p ? p.i : -1; }
+export function idxAt(u: Unit, T: number): number {
+  const tr = u.track || [];
+  if (!tr.length || (u.until != null && T >= u.until) || (u.since != null && T < u.since) || T < tr[0].t) return -1;
+  for (let i = tr.length - 1; i >= 0; i--) if (T >= tr[i].t) return i;
+  return -1;
+}
 
 /** 当刻兵力（人）：航点声明优先，回落部队级基线；无从可取＝null（不显示） */
 export function unitStrengthAt(u: Unit, T: number): number | null {
@@ -89,11 +94,11 @@ function altOfPt(u: Unit, i: number): number | null { return trackNum(u, i, "alt
 /** 当刻飞行高度（海拔 m）：航段内按两端生效值线性插值（爬升/下滑是连续的，同位置插值之规）；
     一端没有高度就取起点的值；未入场或无从可取＝null＝不判视线 */
 export function unitAltAt(u: Unit, T: number): number | null {
-  const p = unitPos(u, T);
-  if (!p) return null;
-  const tr = u.track || [], a = altOfPt(u, p.i), q = tr[p.i + 1];
-  if (a == null || !q || q.t === tr[p.i].t) return a;
-  const b = altOfPt(u, p.i + 1)!, k = Math.min(1, Math.max(0, (T - tr[p.i].t) / (q.t - tr[p.i].t)));
+  const i = idxAt(u, T);
+  if (i < 0) return null;
+  const tr = u.track || [], a = altOfPt(u, i), q = tr[i + 1];
+  if (a == null || !q || q.t === tr[i].t) return a;
+  const b = altOfPt(u, i + 1)!, k = Math.min(1, Math.max(0, (T - tr[i].t) / (q.t - tr[i].t)));
   return a + (b - a) * k;
 }
 
@@ -107,9 +112,9 @@ export function unitFactionAt(u: Unit, T: number): string { return trackText(u, 
 export function isCmd(u: Unit): boolean { return u.kind === "cmd"; }
 /** 当刻所在的航段，两端不在同一点才算在走；驻止、未入场＝null */
 export function unitLegAt(u: Unit, T: number): [TrackPt, TrackPt] | null {
-  const p = unitPos(u, T), tr = u.track || [];
-  if (!p || p.i + 1 >= tr.length) return null;
-  const a = tr[p.i], b = tr[p.i + 1];
+  const i = idxAt(u, T), tr = u.track || [];
+  if (i < 0 || i + 1 >= tr.length) return null;
+  const a = tr[i], b = tr[i + 1];
   return a.lon === b.lon && a.lat === b.lat ? null : [a, b];
 }
 /** 记号形状：没设或认不得＝方块 */
@@ -162,7 +167,7 @@ export function unitStateAt(u: Unit, T: number): string | null {
 }
 /** 当刻朝向箭头的长短与粗细（倍数）：取所处航段起点那一航点上记的（同 facing），没记或未入场＝1 */
 export function unitArrowAt(u: Unit, T: number): { L: number; W: number } {
-  const p = unitPos(u, T), q = p ? (u.track || [])[p.i] : null;
+  const q = (u.track || [])[idxAt(u, T)];
   return { L: arrowMul(q && q.arrL, ARR_L), W: arrowMul(q && q.arrW, ARR_W) };
 }
 /** 箭头倍数的读法（清洗与表单同钳）：正数钳进 [lo, hi]，其余＝1 */
@@ -273,21 +278,16 @@ export function isModern(meta: Meta | undefined): boolean { return (meta || {}).
 
 export interface UnitPos { lon: number; lat: number; i: number }
 
-/** 部队在日戳 T 的位置：首航点前=未入场(null)；航点间=线性插值；末航点后=停驻；until 后=离场 */
-export function unitPos(u: Unit, T: number): UnitPos | null {
-  const tr = u.track || [];
-  if (!tr.length) return null;
-  if (u.until != null && T >= u.until) return null;
-  if (u.since != null && T < u.since) return null;
-  if (T < tr[0].t) return null;
-  for (let i = tr.length - 1; i >= 0; i--) {
-    if (T >= tr[i].t) {
-      if (i === tr.length - 1 || tr[i + 1].t === tr[i].t) return { lon: tr[i].lon, lat: tr[i].lat, i };
-      const a = tr[i], b = tr[i + 1], k = (T - a.t) / (b.t - a.t);
-      return { lon: a.lon + (b.lon - a.lon) * k, lat: a.lat + (b.lat - a.lat) * k, i };
-    }
-  }
-  return null;
+/** 部队在日戳 T 的位置：首航点前=未入场(null)；航点间=线性插值；末航点后=停驻；until 后=离场。
+    球面图上两个航点隔着 ±180° 经线的走短边，同画出来的轨迹 */
+export function unitPos(meta: Meta | undefined, u: Unit, T: number): UnitPos | null {
+  const tr = u.track || [], i = idxAt(u, T);
+  if (i < 0) return null;
+  const a = tr[i], b = tr[i + 1];
+  if (!b || b.t === a.t) return { lon: a.lon, lat: a.lat, i };
+  const k = (T - a.t) / (b.t - a.t), d = b.lon - a.lon, lat = a.lat + (b.lat - a.lat) * k;
+  if (Math.abs(d) > 180 && (meta || {}).worldModel !== "flat") return { lon: wrapLon(a.lon + shortLon(d) * k, false), lat, i };
+  return { lon: a.lon + d * k, lat, i };
 }
 
 /** 写/改某日航点：同日=只改坐标（其余键全保留），异日=插入并按日排序（夹在两点中间的接着前一点的状态与朝向）（原地修改；调用层负责失效 legs 缓存）。
@@ -309,9 +309,7 @@ export function setUnitPoint(u: Unit, T: number, lon: number, lat: number): void
 
 /** 部队在日戳 T 的状态（UNIT_STATUS 键）：取所处航段起点航点的 st；未入场/无状态=null */
 export function unitStatusAt(u: Unit, T: number): string | null {
-  const p = unitPos(u, T);
-  if (!p) return null;
-  const q = (u.track || [])[p.i];
+  const q = (u.track || [])[idxAt(u, T)];
   return (q && q.st) || null;
 }
 
@@ -338,7 +336,7 @@ function kmScale(meta: Meta | undefined, lat: number): { kpd: number; cosn: numb
 /** 两点间方位角（度，0=正北顺时针）：经差按 cos 纬度折算＝与图面观感同向；零长返回 null */
 export function bearingDeg(meta: Meta | undefined, lon1: number, lat1: number, lon2: number, lat2: number): number | null {
   const { cosn } = kmScale(meta, (lat1 + lat2) / 2);
-  const e = (lon2 - lon1) * cosn, n = lat2 - lat1;
+  const d = lon2 - lon1, e = ((meta || {}).worldModel === "flat" ? d : shortLon(d)) * cosn, n = lat2 - lat1;
   if (Math.abs(e) < 1e-12 && Math.abs(n) < 1e-12) return null;
   return ((Math.atan2(e, n) * 180 / Math.PI) % 360 + 360) % 360;
 }
@@ -347,15 +345,15 @@ export function bearingDeg(meta: Meta | undefined, lon1: number, lat1: number, l
     否则取行进方向——行军纵队本就朝行进向；驻止（末航点后）沿用上一段方向；未入场或无从可取（没设过、也没走过）＝null。
     要一个方位画阵位的调用方自己兜正北；朝向箭头见 null 就不画 */
 export function unitFacingAt(meta: Meta | undefined, u: Unit, T: number): number | null {
-  const p = unitPos(u, T);
-  if (!p) return null;
+  const i = idxAt(u, T);
+  if (i < 0) return null;
   const tr = u.track || [];
-  const f = +(tr[p.i] || {}).facing!;
+  const f = +(tr[i] || {}).facing!;
   if (isFinite(f)) return ((f % 360) + 360) % 360;
-  const nxt = tr[p.i + 1];
-  const fwd = nxt ? bearingDeg(meta, tr[p.i].lon, tr[p.i].lat, nxt.lon, nxt.lat) : null;
+  const nxt = tr[i + 1];
+  const fwd = nxt ? bearingDeg(meta, tr[i].lon, tr[i].lat, nxt.lon, nxt.lat) : null;
   if (fwd != null) return fwd;
-  return p.i > 0 ? bearingDeg(meta, tr[p.i - 1].lon, tr[p.i - 1].lat, tr[p.i].lon, tr[p.i].lat) : null;
+  return i > 0 ? bearingDeg(meta, tr[i - 1].lon, tr[i - 1].lat, tr[i].lon, tr[i].lat) : null;
 }
 
 /** 阵位条四角的经纬（绘制与拾取同源）：在地面 km 空间按朝向转出再折回度——

@@ -217,10 +217,10 @@ describe("寻路（战术尺度）", () => {
 describe("部队（语义）", () => {
   it("unitPos：入场前 null / 航点间插值 / 末点停驻 / until 后离场", () => {
     const u: Unit = { id: "u", kind: "inf", until: 200, track: [{ t: 100, lon: 100, lat: 30 }, { t: 110, lon: 101, lat: 31 }] };
-    assert.strictEqual(unitPos(u, 99), null);
-    assert.deepStrictEqual(unitPos(u, 105), { lon: 100.5, lat: 30.5, i: 0 });
-    assert.deepStrictEqual(unitPos(u, 150), { lon: 101, lat: 31, i: 1 });
-    assert.strictEqual(unitPos(u, 200), null);
+    assert.strictEqual(unitPos(undefined, u, 99), null);
+    assert.deepStrictEqual(unitPos(undefined, u, 105), { lon: 100.5, lat: 30.5, i: 0 });
+    assert.deepStrictEqual(unitPos(undefined, u, 150), { lon: 101, lat: 31, i: 1 });
+    assert.strictEqual(unitPos(undefined, u, 200), null);
   });
   it("setUnitPoint：同日改写、异日按日戳插入", () => {
     const u: Unit = { id: "u", kind: "inf", track: [{ t: 100, lon: 100, lat: 30 }] };

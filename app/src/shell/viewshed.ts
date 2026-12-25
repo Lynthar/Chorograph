@@ -44,7 +44,7 @@ export function visObservers(w: World, T: number, layers: Record<string, boolean
     const vk = unitVisionKmAt(u, T), fk = unitFireKmAt(u, T), rk = unitRadarKmAt(u, T);
     const wantV = vision && vk > 0, wantF = fire && fk > 0, wantR = radar && rk > 0;
     if (!wantV && !wantF && !wantR) continue;
-    const p = unitPos(u, T), alt = unitArm(u) === "air" ? unitAltAt(u, T) : null;
+    const p = unitPos(w.meta, u, T), alt = unitArm(u) === "air" ? unitAltAt(u, T) : null;
     if (!p || (unitArm(u) === "air" && alt == null)) continue;
     const s: Site = alt != null ? { lon: p.lon, lat: p.lat, eyeM: 0, vantageM: 0, eyeAbsM: alt }
       : { lon: p.lon, lat: p.lat, eyeM: unitEyeM(u), vantageM: unitVantageM(u, T) };
@@ -72,7 +72,7 @@ export function sightReqs(w: World, T: number, obs: VisReq[]): SightReq[] {
   const tgts: { id: string; fac: string | null; lon: number; lat: number; altM: number }[] = [];
   for (const u of w.units || []) {
     if (unitArm(u) !== "air") continue;
-    const p = unitPos(u, T), altM = unitAltAt(u, T);
+    const p = unitPos(w.meta, u, T), altM = unitAltAt(u, T);
     if (p && altM != null) tgts.push({ id: u.id, fac: unitFactionAt(u, T) || null, lon: p.lon, lat: p.lat, altM });
   }
   if (!tgts.length) return [];

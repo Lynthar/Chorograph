@@ -251,10 +251,14 @@ export function dhOf(o: { dh?: unknown }, meta: Meta | undefined): number {
 }
 /** 画抬升生效的图（v2 战略图）：高程笔在这里画目标峰高与目标盆底、读端只在这里读 upliftOverrides。笔、读端与校验同判 */
 export const upliftOn = (meta: Meta | undefined): boolean => isGen2(meta) && (meta as Meta).mapKind !== "tactical";
+/** 导入高程建的战略图：造山在这里点「应用」就写成高程与地貌涂改（core/raise），不留目标，也没有造盆地 */
+export const raiseOn = (meta: Meta | undefined): boolean => (meta || {}).terrain === "snapshot" && (meta as Meta).mapKind !== "tactical";
+/** 高程页能涂造山目标的图 */
+export const aimOn = (meta: Meta | undefined): boolean => upliftOn(meta) || raiseOn(meta);
 /** 当年生效的画抬升栅到网格（格号升序；同格峰取最大、盆取最小，一格既有峰又有盆按盆；坏值跳过、超限钳到 ±DH_MAX_M）。
     不生效的图或一格没有＝null；没有盆时不带 fidx / floorM */
 export function upliftCells(meta: Meta | undefined, ups: UpliftOverride[] | undefined, grid: FieldGeom, yearNow: number): UpliftCells | null {
-  if (!ups || !ups.length || !upliftOn(meta)) return null;
+  if (!ups || !ups.length || !aimOn(meta)) return null;
   const pk = new Map<number, number>(), fl = new Map<number, number>();
   for (const o of ups) {
     if (!isFinite(o.lon) || !isFinite(o.lat) || !activeAt(o, yearNow)) continue;
@@ -279,7 +283,7 @@ export interface UpliftMarks {
 }
 /** 草稿与已应用的那份逐格比（都栅到 grid、只看当年生效的）：一样的格不标；没有不同＝null */
 export function upliftDraftMarks(meta: Meta | undefined, applied: UpliftOverride[] | undefined, draft: UpliftOverride[] | undefined, grid: FieldGeom, yearNow: number): UpliftMarks | null {
-  if (!draft || !upliftOn(meta)) return null;
+  if (!draft || !aimOn(meta)) return null;
   const { cols, rows, bb, step } = grid, kind = new Uint8Array(cols * rows), val = new Float64Array(cols * rows);   // kind：1 peak / 2 floor / 3 erase
   const A = upliftCells(meta, applied, grid, yearNow), D = upliftCells(meta, draft, grid, yearNow);
   const was = new Map<number, number>(), wasF = new Map<number, number>();   // 已应用的：格 → 峰高 / 格 → 盆底；草稿里对上的逐个划掉，剩下的就是被擦的
@@ -811,6 +815,27 @@ export function hovCover(meta: Meta | undefined, hov: readonly HeightOverride[] 
   return m;
 }
 
+const bedDepthMemo = new WeakMap<Grid, { hov: readonly HeightOverride[] | undefined; len: number; year: number; d: Float32Array }>();
+/**
+ * 水格的水深（米，行主序）：只有存了床面的快照（第四版）给得出，别的图返 null。高程涂改把床面抬高或挖低多少，水就浅或深多少；
+ * 抬出水面的 ≤ 0。陆格与没有床面数据的水格是 NaN。结果只读，按网格、涂改数组、长度与年份记忆。
+ */
+export function bedDepth(meta: Meta | undefined, hov: readonly HeightOverride[] | undefined, grid: Grid, yearNow: number): Float32Array | null {
+  const sn = grid.snap;
+  if (!sn || !sn.bed || !sn.wl) return null;
+  const len = hov ? hov.length : 0, hit = bedDepthMemo.get(grid);
+  if (hit && hit.hov === hov && hit.len === len && hit.year === yearNow) return hit.d;
+  const { cols, rows } = grid, U = elevUnitM(meta), water = waterMask(grid), d = new Float32Array(cols * rows).fill(NaN);
+  for (let i = 0; i < d.length; i++) if (water[i]) d[i] = sn.wl[i] - sn.bed[i];
+  for (const o of hov || []) {
+    if (!activeAt(o, yearNow)) continue;
+    const dm = dhOf(o, meta) * U, rc = dm ? stampRect(o, grid) : null;
+    if (rc) for (let r = rc.r0; r <= rc.r1; r++) for (let c = rc.c0; c <= rc.c1; c++) d[r * cols + c] -= dm;
+  }
+  bedDepthMemo.set(grid, { hov, len, year: yearNow, d });
+  return d;
+}
+
 export interface Surface {
   /** 整幅高程场（行主序，与 grid.cells 对齐） */
   field: Float32Array;
@@ -958,7 +983,7 @@ export function snapDh(meta: Meta | undefined, grid: Grid): Float32Array | null 
   const hit = snapMemo.get(grid);
   if (hit !== undefined) return hit;
   const m = meta || {}, { cols, rows, cells } = grid, rel = reliefField(m, grid), water = waterMask(grid), U = elevUnitM(m);
-  const sw = snapSwap(grid), fill = snapFill(grid), fb = fill ? snapFillBase(sn) : null;
+  const sw = snapSwap(grid), fill = snapFill(grid), fb = fill ? snapFillBase(sn, fill) : null;
   let out: Float32Array | null = null, lvl: Float32Array | null = null;
   for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
     const i = r * cols + c;
@@ -966,7 +991,7 @@ export function snapDh(meta: Meta | undefined, grid: Grid): Float32Array | null 
     if (!sn.v2 && cells[r][c] !== sn.cells[r][c] && terrainProps(cells[r][c]).lf !== terrainProps(sn.cells[r][c]).lf) continue;
     out ||= new Float32Array(cols * rows);
     if (fill && fill[i]) out[i] = fb![i] / U - LANDFORM.plain.elev;
-    else if (sw && sw[i] && !(sn.chan && sn.chan[i] < Infinity)) { lvl ||= snapBase(sn)!; out[i] = lvl[i] / U - LANDFORM.plain.elev; }
+    else if (sw && sw[i] && !(sn.chan && sn.chan[i] < Infinity)) { lvl ||= snapBase(sn, sw)!; out[i] = lvl[i] / U - LANDFORM.plain.elev; }
     else out[i] = sn.m[i] / U - rel[i];
   }
   snapMemo.set(grid, out);

@@ -7,9 +7,10 @@ import { calOf } from "../core/calendar.ts";
 import { fmtDur } from "../core/march.ts";
 import { distKm } from "../core/geo.ts";
 import { measureLegs } from "../core/route.ts";
+import { hasBed } from "../core/snap.ts";
 import { costNote, marchOf, pointName, routeText, tierNeed } from "./marchread.ts";
 import type { Arm, Meta } from "../core/types.ts";
-import { armSig, modeSig, readOnlySig, routeBusySig, routePtsSig, routeResSig, routeStaleSig, setMode, setRailTool, editSubSig, worldSig } from "../app/state.ts";
+import { armSig, draftSig, modeSig, readOnlySig, routeBusySig, routePtsSig, routeResSig, routeStaleSig, setMode, setRailTool, editSubSig, worldSig } from "../app/state.ts";
 
 function Measure({ meta }: { meta: Meta }) {
   const pts = routePtsSig.value;
@@ -35,9 +36,12 @@ function Measure({ meta }: { meta: Meta }) {
   );
 }
 
+/** 吃水框的上限（米）：再大的船也没有这么深，只挡手滑多敲的零 */
+const DRAFT_MAX_M = 1000;
+
 function Route({ meta }: { meta: Meta }) {
   const pts = routePtsSig.value;
-  const arm = armSig.value;
+  const arm = armSig.value, bed = arm === "water" && hasBed(worldSig.value!), draft = bed ? draftSig.value : 0;
   const res = routeResSig.value;
   const busy = routeBusySig.value, stale = routeStaleSig.value;
   const [A, B] = pts;
@@ -51,6 +55,14 @@ function Route({ meta }: { meta: Meta }) {
           <button key={a} aria-pressed={arm === a} onClick={() => { armSig.value = a; }}>{ARM_NAME[a]}</button>
         ))}
       </div>
+      {bed && (
+        <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+          <label for="rt_draft">吃水</label>
+          <input class="fld" type="number" id="rt_draft" min={0} max={DRAFT_MAX_M} step={1} value={draft || ""} placeholder="不限" style={{ width: "5em" }} title="比它浅的水不走；没有水深数据的水照走"
+            onChange={e => { const el = e.currentTarget as HTMLInputElement, v = parseFloat(el.value); draftSig.value = v > 0 ? Math.min(DRAFT_MAX_M, v) : 0; el.value = draftSig.peek() ? String(draftSig.peek()) : ""; }} />
+          <span style={{ color: "var(--q-faint)", fontSize: "var(--fs-xs)" }}>米，比它浅的水不走</span>
+        </div>
+      )}
       <div class="kv2">
         <b>起</b><span>{A ? pointName(meta, A) : "（点地图选起点）"}</span>
         <b>终</b><span>{B ? pointName(meta, B) : "（点地图选终点）"}</span>
@@ -59,8 +71,9 @@ function Route({ meta }: { meta: Meta }) {
       {busy && <div class="hint">算路中…</div>}
       {!busy && res && res.fail && (
         <>
-          <div class="err"><b>这种移动方式走不通。</b>{stale && "（年份或图变了，重算中…）"}{readOnlySig.value ? "换一种试试。" : "换一种，或在「绘 → 地形」里涂出一条路。"}</div>
+          <div class="err"><b>{draft ? `吃水 ${draft} 米走不通。` : "这种移动方式走不通。"}</b>{stale && "（年份或图变了，重算中…）"}{draft ? "起点或终点太浅，或者路上没有够深的水。" : readOnlySig.value ? "换一种试试。" : "换一种，或在「绘 → 地形」里涂出一条路。"}</div>
           <div style={{ display: "flex", gap: "5px" }}>
+            {draft > 0 && <button class="ghostbt tr" onClick={() => { draftSig.value = 0; }}>不限吃水</button>}
             {arm !== "land" && <button class="ghostbt tr" onClick={() => { armSig.value = "land"; }}>换 {ARM_NAME.land}</button>}
             {!readOnlySig.value && <button class="ghostbt tr" onClick={() => { setRailTool("draw"); editSubSig.value = "terrain"; }}>去涂地形</button>}
           </div>

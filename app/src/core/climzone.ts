@@ -1,4 +1,4 @@
-/* 气候分区（world.climateZones，战略图专有）：作者涂的六档气候 → 分区栅格；未涂处依次取 v2 派生（不落盘）与 meta.climate。
+/* 气候分区（world.climateZones，战略图专有）：作者涂的七档气候 → 分区栅格；未涂处依次取 v2 派生（不落盘）与 meta.climate。
    只进观感（配色、林线、雪线），不进地类、寻路与 terrKey。 */
 import { CLIMATE, CLIMATE_ORDER } from "./constants.ts";
 import { gen2Zones, isGen2, type Gen2Zones } from "./gen2.ts";
@@ -13,7 +13,7 @@ export function zoneStep(meta: Meta | undefined): number { return ZONE_MUL * gri
 
 /** 分区示意色（数据色，编辑时的分区示意层与气候页签的色块共用）：大类沿用柯本图的惯用色相 */
 export const CLIMATE_SWATCH: Record<Climate, string> = {
-  polar: "#9aa4ad", boreal: "#7a5ea8", temperate: "#3e9b4f", subtropical: "#9cc63f", tropical: "#2f74b5", arid: "#e0723c"
+  polar: "#9aa4ad", boreal: "#7a5ea8", temperate: "#3e9b4f", subtropical: "#9cc63f", tropical: "#2f74b5", arid: "#e0723c", ice: "#5cbfd2"
 };
 
 export interface ZoneGeom { bb: BBox; pd: number; cols: number; rows: number }
@@ -89,12 +89,12 @@ export function brushZones(g: ZoneGrid, lon: number, lat: number, R: number, k: 
 export interface ZoneField extends ZoneGrid { key: string; painted: ZoneGrid | null; derivedLand: Uint8Array | null }
 let fieldMemo: { p: ZoneGrid | null; d: Gen2Zones | null; f: ZoneField } | null = null, fieldSeq = 0;
 
-/** 战术图、或既没涂过也不是 v2 的图＝null：两个渲染器走无分区的旧路径 */
+/** 战术图、或既没涂过也不是 v2 的图＝null：两个渲染器走无分区的旧路径。整张图设成冰盖时不取 v2 派生（冰原上不冒荒漠） */
 export function zoneField(w: World | null | undefined): ZoneField | null {
   if (!w) return null;
   const m = w.meta || {};
   if (m.mapKind === "tactical") return null;
-  const p = paintedZones(m, w.climateZones), geo = p || zoneGeom(m), d = isGen2(m) ? gen2Zones(m, geo) : null;
+  const p = paintedZones(m, w.climateZones), geo = p || zoneGeom(m), d = isGen2(m) && m.climate !== "ice" ? gen2Zones(m, geo) : null;
   if (!p && !d) return null;
   if (fieldMemo && fieldMemo.p === p && fieldMemo.d === d) return fieldMemo.f;
   let z: Uint8Array;

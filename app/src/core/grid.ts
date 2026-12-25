@@ -6,7 +6,7 @@ import { gen2Fine, isGen2 } from "./gen2.ts";
 import { allComposites, canonComposite } from "./constants.ts";
 import { activeAt } from "./time.ts";
 import { segClipRect } from "./geometry.ts";
-import { kmPerDeg } from "./geo.ts";
+import { kmPerDeg, shortLon } from "./geo.ts";
 import { SCALE_PROFILES, scaleProfile } from "./scale.ts";
 import type { FieldGeom } from "./elev.ts";
 import type { Gen2MesoField } from "./gen2.ts";
@@ -20,7 +20,13 @@ export interface Grid { bb: BBox; step: number; cols: number; rows: number; cell
       只经 buildGridCells 挂上——cells 的底稿随它变，按 Grid 实例记忆的基底、水面与起伏也只认新实例 */
   meso?: Gen2MesoField;
   /** 母图快照在这张网格上的展开（core/snap.snapField）：有它，底稿地类取它、没改过地貌的陆格高程取它。同样只经 buildGridCells 挂上 */
-  snap?: SnapField }
+  snap?: SnapField;
+  /** 经度铺满一圈的球面图才有：最东与最西两列相接，寻路与道路标格跨得过图廓。只由 buildGridCells 判 */
+  wrap?: true }
+
+/** 经度折进这张网格的图幅（铺满一圈的图；别的图与本来就在图幅里的原样返回） */
+export const turnLon = (g: Pick<Grid, "bb" | "wrap">, lon: number): number =>
+  !g.wrap || (lon >= g.bb.lonMin && lon <= g.bb.lonMax) ? lon : g.bb.lonMin + ((lon - g.bb.lonMin) % 360 + 360) % 360;
 
 /* 地形网格的格边度数——**格边即最小笔刷**（笔刷只能整格地涂），也是涂改块与寻路格的粒度。
    缺 `meta.gridN` 走自动档（见下），写了就照写、只钳到各自域内。
@@ -154,7 +160,9 @@ export function buildGridCells(meta: Meta | undefined, overrides: TerrainOverrid
     if (!rc) return;
     for (let r = rc.r0; r <= rc.r1; r++) for (let c = rc.c0; c <= rc.c1; c++) cells[r][c] = ot;
   });
-  return sn ? { bb, step, cols, rows, cells, snap: sn } : ms ? { bb, step, cols, rows, cells, meso: ms } : { bb, step, cols, rows, cells };
+  const g: Grid = sn ? { bb, step, cols, rows, cells, snap: sn } : ms ? { bb, step, cols, rows, cells, meso: ms } : { bb, step, cols, rows, cells };
+  if (m.worldModel !== "flat" && Math.abs(cols * step - 360) < 1e-6) g.wrap = true;
+  return g;
 }
 
 /** 涂改章覆盖的格矩形（闭区间、已裁进图幅；一格都罩不住＝null）。`step` 缺省＝本图格边＝单格章（点所在格），
@@ -206,11 +214,16 @@ export function roadCellSet(nodes: WorldNode[], edges: Edge[], yearNow: number, 
   const byId = (id: string) => idx.get(id);
   const s = new Set<string>(), { bb, cols, rows } = grid, seen = new Uint8Array(cols * rows);
   /* 图幅外的格没有人查，不记；先认位图再进集合，同一段路重复多少条都便宜 */
-  const put = (r: number, c: number): void => {
+  const put = (r: number, c0: number): void => {
+    const c = grid.wrap ? (c0 % cols + cols) % cols : c0;
     if (!(r >= 0 && c >= 0 && r < rows && c < cols) || seen[r * cols + c]) return;
     seen[r * cols + c] = 1; s.add(r + "," + c);
   };
   const mark = (a: { lon: number; lat: number }, b: { lon: number; lat: number }): void => {
+    if (grid.wrap) {   // 画出来的路走短边（projectSeq），标的格也走短边：越过图廓的那截由 put 折回来
+      const lon = turnLon(grid, +a.lon), d = shortLon(b.lon - a.lon);
+      a = { lon, lat: a.lat }; b = { lon: lon + d, lat: b.lat };
+    }
     if (grid.step >= 1) {
       /* 1° 及更粗的网格：40 段定数采样（黄金基准逐位不变）。⚠ 判据是**格粗不粗**不是图种
          （2026-08-12 正名）——战略图开了网格密度即走下面的精确走格，那正是对的：40 段在细网格上
@@ -252,7 +265,8 @@ export function roadCellSet(nodes: WorldNode[], edges: Edge[], yearNow: number, 
     if (Array.isArray(e.pts) && e.pts.length >= 2) {
       /* 折线先裁进图幅再逐格走：点的坐标来自存档，一段伸到天边的线不裁＝逐格走到停不下来 */
       for (let i = 1; i < e.pts.length; i++) {
-        const [x0, y0] = e.pts[i - 1], [x1, y1] = e.pts[i], t = segClipRect(x0, y0, x1, y1, bb.lonMin, bb.latMin, bb.lonMax, bb.latMax);
+        const [xa, y0] = e.pts[i - 1], [xb, y1] = e.pts[i], x0 = turnLon(grid, xa), x1 = grid.wrap ? x0 + shortLon(xb - xa) : xb, W = grid.wrap ? 360 : 0;
+        const t = segClipRect(x0, y0, x1, y1, bb.lonMin - W, bb.latMin, bb.lonMax + W, bb.latMax);
         if (t) mark({ lon: x0 + (x1 - x0) * t[0], lat: y0 + (y1 - y0) * t[0] }, { lon: x0 + (x1 - x0) * t[1], lat: y0 + (y1 - y0) * t[1] });
       }
       continue;

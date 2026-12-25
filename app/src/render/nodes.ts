@@ -288,7 +288,7 @@ function offscreenNode(cam: Camera, n: WorldNode): boolean {
 export function drawNodes(
   ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta | undefined, world: World, yearNow: number,
   opts: OverlayOpts, multiSet: Set<string>, fcolor: (id: string | null) => string,
-  field: LabelField
+  field: LabelField, marks?: LabelField   // marks：给了就把各地点的记号登记进去（派系名不压记号；地名的摆法不看它）
 ) {
   const on = (id: string) => (opts.layers || {})[id] !== false;
   const sel = new Set(multiSet);
@@ -323,6 +323,7 @@ export function drawNodes(
     const fid = ownerAt(n, yearNow);
     const col = fid ? fcolor(fid) : (isEv ? "#b0202a" : "#555");
     drawNodeMark(ctx, n.type, x, y, col, cs.dash);
+    if (marks) marks.claim({ x: x - s.r, y: y - s.r, w: 2 * s.r, h: 2 * s.r });
     if (hasTacMap(n)) {
       const b = tacBadgeBox(x, y);
       drawTacBadge(ctx, x, y, col); field.claim({ x: b.x0, y: b.y0, w: b.x1 - b.x0, h: b.y1 - b.y0 });   // 名字让开它；避让场自带间隙，再外扩就占到自己名字的首选位

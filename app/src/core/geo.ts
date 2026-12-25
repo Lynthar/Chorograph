@@ -75,6 +75,9 @@ export function distKm(meta: Meta | undefined, lon1: number, lat1: number, lon2:
   return haversine(lon1, lat1, lon2, lat2, +(m.planetRadiusKm ?? 0) || 10000);
 }
 
+/** 经差取短边（度）：不超过半圈的原样返回。只给球面用 */
+export const shortLon = (d: number): number => Math.abs(d) <= 180 ? d : d - 360 * Math.round(d / 360);
+
 /** 经度归一到 [-180,180)；平面世界不折返（有"世界之涯"） */
 export function wrapLon(l: number, flat: boolean): number {
   if (flat) return l;

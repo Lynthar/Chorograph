@@ -2687,7 +2687,8 @@ describe("渲染材质表", () => {
       assert.ok(L.ramp[0] === 0 && Math.abs(L.ramp[4] - 180 / 2000) < 1e-7, `${k}：自海平面起、180 m 接本档低地色`);
       const T = climLook({ climate: k, mapKind: "tactical" })!;
       assert.deepStrictEqual(Array.from(T.ramp), Array.from(L.ramp), `${k}：两种图同一色阶（滩带不在色阶里，按离水远近另画）`);
-      assert.ok(Math.abs(L.ramp[(L.n - 2) * 4] - CLIMATE[k].snowM / 2000) < 1e-6, `${k}：岩灰落在雪线`);
+      const rockM = k === "ice" ? 200 : CLIMATE[k].snowM;   // 冰盖的雪线在海面，岩灰排在低地色之后
+      assert.ok(Math.abs(L.ramp[(L.n - 2) * 4] - rockM / 2000) < 1e-6, `${k}：岩灰落在雪线`);
       const px = (i: number): number[] => [1, 2, 3].map(j => L.ramp[i * 4 + j] * 255);
       for (let i = 1; i < L.n; i++) if (L.ramp[i * 4] > L.ramp[(i - 1) * 4]) {
         const lo = L.ramp[(i - 1) * 4], hi = L.ramp[i * 4], mid = climRampColor(L, (lo + hi) / 2);
@@ -3386,11 +3387,11 @@ describe("涂域环首算按帧限时（drawFactions 的 LoopBudget）", () => {
     }
     assert.deepStrictEqual(frames, [[1, 2], [1, 1], [1, 0], [0, 0]]);
   });
-  it("屏内的环逐点等于 project() 的结果；整环在屏外的不进路径；标签照旧落在最大环的质心（在不在屏上都算）", () => {
+  it("屏内的环逐点等于 project() 的结果；整环在屏外的不进路径；名字的中心照旧是最大环的质心（在不在屏上都算），这里只报不写", () => {
     const w = mkWorld(), near = { lon0: 2, lat0: 0.75, degPerPx: 0.002, w: 400, h: 400, flat: true };   // 400 px 只够看见最下面那个派系
     const r = recorder();
-    drawFactions(r.ctx, near, meta, w, 0, 2);
-    const ref: string[] = [], labs: string[] = [];
+    const names = drawFactions(r.ctx, near, meta, w, 0, 2);
+    const ref: string[] = [], labs: [string, number, number][] = [];
     let culled = 0;
     for (const fa of (w as World).factions) {
       let best: [number, number][] = [];
@@ -3401,11 +3402,12 @@ describe("涂域环首算按帧限时（drawFactions 的 LoopBudget）", () => {
         pts.forEach((q, i) => ref.push((i ? "lineTo" : "moveTo") + JSON.stringify(q)));
         ref.push("closePath[]");
       }
-      labs.push("fillText" + JSON.stringify([fa.名称, best.reduce((t, q) => t + q[0], 0) / best.length, best.reduce((t, q) => t + q[1], 0) / best.length]));
+      labs.push([fa.名称!, best.reduce((t, q) => t + q[0], 0) / best.length, best.reduce((t, q) => t + q[1], 0) / best.length]);
     }
     assert.ok(culled > 0 && ref.length > 0, "前置：这个机位有的环在屏外、有的在屏内");
     assert.deepStrictEqual(r.log.filter(x => /^(moveTo|lineTo|closePath)/.test(x)), ref);
-    assert.deepStrictEqual(r.log.filter(x => x.startsWith("fillText")), labs);
+    assert.deepStrictEqual(names.map(q => [q.f.名称, q.x, q.y]), labs);
+    assert.ok(!r.log.some(x => x.startsWith("fillText")));
   });
   it("分帧算完后画出的与一次算全逐位相同；额度无限＝一帧算全", () => {
     const a = mkWorld(), b = mkWorld();
@@ -3476,9 +3478,9 @@ describe("同刻航点：改写与显示指同一点", () => {
     ({ id: "u", kind: "inf", track }) as unknown as Parameters<typeof setUnitPoint>[0];
   it("拖动改的是 unitPos 显示的那一个", () => {
     const u = mkU([{ t: 5, lon: 1, lat: 1 }, { t: 5, lon: 9, lat: 9 }]);
-    assert.deepStrictEqual(unitPos(u, 5), { lon: 9, lat: 9, i: 1 });
+    assert.deepStrictEqual(unitPos(undefined, u, 5), { lon: 9, lat: 9, i: 1 });
     setUnitPoint(u, 5, 4, 4);
-    assert.deepStrictEqual(unitPos(u, 5), { lon: 4, lat: 4, i: 1 });
+    assert.deepStrictEqual(unitPos(undefined, u, 5), { lon: 4, lat: 4, i: 1 });
   });
   it("无重复时刻时行为不变（异日插入仍按日排序、同日只改坐标）", () => {
     const u = mkU([{ t: 1, lon: 1, lat: 1 }]);

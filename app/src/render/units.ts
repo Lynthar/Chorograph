@@ -622,7 +622,7 @@ export function drawRanges(ctx: CanvasRenderingContext2D, cam: Camera, meta: Met
   /* 斜纹只给**火力圈**（2026-09-10 用户拍板）：视野与雷达圈大得多（雷达 30 km），铺上斜纹既盖住地形又与火力圈抢眼。
      部队的圈没选中一律按陪衬画（只留描边）：几十支部队的圈全填色带标签，图面就只剩圈。 */
   (world.units || []).forEach(u => {
-    const p = unitPos(u, T); if (!p) return;
+    const p = unitPos(meta, u, T); if (!p) return;
     const fk = unitFireKmAt(u, T), vk = unitVisionKmAt(u, T), rk = unitRadarKmAt(u, T);
     if (!((fire && fk > 0) || (vision && vk > 0) || (radar && rk > 0))) return;
     const col = boxColor(world, u, T), withHandle = u.id === opts.handleUnit, mk = opts.masks && opts.masks.unit.get(u.id);
@@ -681,7 +681,7 @@ export function pickRangeHandle(cam: Camera, meta: Meta | undefined, world: Worl
     const c2: Camera = { ...cam, lonShift: shift };
     if (unitId) {
       const u = (world.units || []).find(q => q.id === unitId);
-      const p = u ? unitPos(u, T) : null;
+      const p = u ? unitPos(meta, u, T) : null;
       if (u && p) {
         const fk = unitFireKmAt(u, T);
         if (fire && fk > 0) {

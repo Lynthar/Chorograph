@@ -436,7 +436,7 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
         {/* 初值落在 option 的 selected 上（同 sw_relief）；档外/缺键一律「未设定」＝旧图逐位不变 */}
         <select id="sw_climate">
           <option value="" selected={!shown.climate}>{gen2On && terr === "auto" ? ((create ? model === "sphere" : m.worldModel !== "flat") ? "自动（按纬度带与干湿分区）" : `未设定（出厂配色 · 雪线 ${SNOW_M} m · 干旱处自动分区）`) : `未设定（出厂配色 · 雪线 ${SNOW_M} m · 不随纬度）`}</option>
-          {CLIMATE_ORDER.map(k => <option key={k} value={k} selected={shown.climate === k}>{CLIMATE[k].名}（{CLIMATE[k].treeM == null ? "无林" : `林线约 ${CLIMATE[k].treeM} m`} · 雪线约 {CLIMATE[k].snowM} m）</option>)}
+          {CLIMATE_ORDER.map(k => <option key={k} value={k} selected={shown.climate === k}>{CLIMATE[k].名}（{k === "ice" ? "陆地全白 · 水面结冰" : `${CLIMATE[k].treeM == null ? "无林" : `林线约 ${CLIMATE[k].treeM} m`} · 雪线约 ${CLIMATE[k].snowM} m`}）</option>)}
         </select>
         <span class="sub" title={"林线以上手涂的森林画成高山草甸；球面图再随纬度在图幅内变化（高纬低、低纬高），平面图不随纬度。" + (gen2On && terr === "auto" ? "自动生成的图另按干湿分出干旱区，球面图选「自动」时还按纬度分带；" : "") + "地形工具的「气候」页可把某一片改涂成别的气候"}>定配色、林线与雪线；只动观感，随时可改</span>
       </div>

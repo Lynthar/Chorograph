@@ -4,7 +4,7 @@
 import { CERTAINTY, CERTAINTY_ORDER, EDGE_STYLE, hasTacMap, MARK_SHAPES, NODE_STYLE, NODE_TYPES, NOTE_MARKS, OP_KIND, UNIT_STATUS } from "../core/constants.ts";
 import { activeAt, opVisibleAt, ownerAt } from "../core/time.ts";
 import { tget } from "../core/util.ts";
-import { isModern, nodeVisionKm, radarKmOf, unitFacingAt, unitFactionAt, unitFireKmAt, unitFootKmAt, unitMainAt, unitPos, unitRadarKmAt, unitShape, unitStateAt, unitVisionKmAt } from "../core/units.ts";
+import { isModern, nodeVisionKm, radarKmOf, unitFacingAt, unitFactionAt, unitFireKmAt, unitFootKmAt, unitMainAt, idxAt, unitRadarKmAt, unitShape, unitStateAt, unitVisionKmAt } from "../core/units.ts";
 import { detectedBy } from "../core/viewshed.ts";
 import type { Camera } from "../core/projection.ts";
 import { drawEdges, drawOp, edgeFaction } from "./edges.ts";
@@ -33,7 +33,7 @@ export interface LegendSeen { detect?: ReadonlyMap<string, SightRes[]>; peaks?: 
 export function legendItems(world: World, T: number, layers?: Record<string, boolean>, meta?: Meta, seen: LegendSeen = {}) {
   const on = (id: string) => layerOn(layers, meta, id);
   const nodes = (world.nodes || []).filter(n => activeAt(n, T)), edges = (world.edges || []).filter(e => activeAt(e, T) && on(e.type));
-  const here = (world.units || []).filter(u => unitPos(u, T)), live = on("units") ? here : [];   // 未入场/已离场的部队不进图例
+  const here = (world.units || []).filter(u => idxAt(u, T) >= 0), live = on("units") ? here : [];   // 未入场/已离场的部队不进图例
   const names = (meta || world.meta || {}).markNames || {};
   const used = (Object.keys(MARK_SHAPES) as MarkShape[]).filter(k => live.some(u => unitShape(u) === k));
   const stats = [...new Set(live.map(u => unitStateAt(u, T) || ""))].filter(s => { const d = tget(UNIT_STATUS, s); return d && !d.old; });

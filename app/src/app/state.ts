@@ -20,7 +20,7 @@ import type { DemEstimate, DemFileInfo, DemImportReq, DemKind, DemProgress } fro
 import type { ComputedRoute, RoutePoint } from "../core/route.ts";
 import type { Leg } from "../core/units.ts";
 import type { MarchIssue, MarchShift } from "../core/march.ts";
-import { upliftOn, type RuleField } from "../core/elev.ts";
+import { aimOn, upliftOn, type RuleField } from "../core/elev.ts";
 import type { SpotTable } from "../core/spots.ts";
 import type { ErodeMode } from "../core/erode.ts";
 import { noMasks, type VisMasks } from "../core/viewshed.ts";
@@ -140,7 +140,7 @@ export interface LibActions {
   /* 「导入高程栅格」弹层：看文件（读目录）→ 估算 → 导入建新图并打开；读文件与建图都在 shell/demimport */
   demInspect(f: File): Promise<DemFileInfo>;            // 抛的错 message 给用户看
   demWater(f: File): Promise<number>;                   // 水体 GeoJSON 的面要素数
-  demEstimate(dem: File, cover: File | null, kind: DemKind): DemEstimate | null;
+  demEstimate(dem: File, cover: File | null, kind: DemKind, radiusKm: number): DemEstimate | null;
   demImport(req: DemImportReq, onProgress: (p: DemProgress) => void, signal: AbortSignal): Promise<boolean>;
   createWorld(w: World, note?: string): void;           // 设置弹层「创建此地图」→ 入库并打开；note＝有框被收过时的说明，图开好了随回执说
   replaceCurrent(json: unknown, srcName: string): void; // 设置弹层「导入 JSON」→ 替换当前图内容（可撤销）
@@ -922,6 +922,8 @@ export const linkTypeSig = signal<Edge["type"]>("road");
 export const linkFromSig = signal<string | null>(null);   // 连线工具：已选起点地点 id
 export const linkFreeSig = signal(false);                 // 连线工具：道路 / 轨道 / 商路手画折线（缺省连两地）；读它走 linkFreeNow
 export const armSig = signal<Arm>("land");
+/** 量测面板水行的吃水（米；0＝不限）：只在存了水底的图上有用，不进存档 */
+export const draftSig = signal(0);
 /* —— 派系涂域画笔 —— */
 export const paintFactionSig = signal<string | null>(null);   // 涂给谁
 export const paintLayerSig = signal(0);                       // 涂进第几个时段层
@@ -935,7 +937,7 @@ export const heightWipeSig = signal(false);
 effect(() => { void brushEraseSig.value; heightWipeSig.value = false; });
 /** 正在用的是不是「擦回原样」：高程页的雕刻态才有（造山 / 造盆地的橡皮擦的是目标） */
 export const heightWiping = (): boolean => heightWipeSig.value && editSubSig.value === "terrain" && terrainAxisSig.value === "height"
-  && !(upliftOn(worldSig.value?.meta) && upliftModeSig.value !== "sculpt");
+  && upliftModeOf(upliftModeSig.value, worldSig.value?.meta) === "sculpt";
 export const brushSmoothSig = signal(2);                      // 涂域边界平滑（Chaikin 轮数 0–3；笔刷框调）
 /** 「⏳ 新对象时间段」（编辑左栏）：勾选后新画的地点/连线/布景/地形涂改带 since/until（对齐旧 eraNew） */
 export const eraNewSig = signal<{ on: boolean; since: number | null; until: number | null }>({ on: false, since: null, until: null });
@@ -953,6 +955,11 @@ export const climPaintSig = signal<Climate>("temperate");      // 气候笔：�
 export const heightStepMSig = signal(0);                      // 高程笔幅度 米/笔；0=自动（战术 10/战略 50），生效值走 core/elev.heightStepM
 export const upliftPeakMSig = signal(3000);                   // 画抬升（v2 战略图的高程笔）：目标峰高（米）
 export const upliftModeSig = signal<"sculpt" | "peak" | "floor">("sculpt");   // v2 战略图高程页三态：雕刻（直接改高低）/ 造山 / 造盆地（涂目标，点应用才长）
+/** 高程页这张图上真正生效的一态：不能造山的图恒为雕刻，导入高程建的图没有造盆地 */
+export const upliftModeOf = (m: "sculpt" | "peak" | "floor", meta: Meta | undefined): "sculpt" | "peak" | "floor" =>
+  !aimOn(meta) ? "sculpt" : m === "floor" && !upliftOn(meta) ? "peak" : m;
+/** 导入图上点了造山的「应用」：shell/raise 收下、算完一次写回；raisingSig＝正在算 */
+export const raiseReqSig = signal(false), raisingSig = signal(false);
 export const basinFloorMSig = signal(300);                    // 画盆地：目标盆底（米，可为负）
 export const noteMarkSig = signal<NoteMark | "">("");           // 标注：落点预选的战场记号（""＝只有文字；只在战术图用）
 export const addTypeSig = signal<string>("city");             // 地点：落点预选类型（柱B——同布景选印章之例；缺省城市=旧行为；"event"＝事件点）

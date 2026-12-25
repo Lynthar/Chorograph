@@ -18,6 +18,7 @@ import { wireInteractions } from "./pointer.ts";
 import { wireOrchestration, wireRoute } from "./orchestrate.ts";
 import { wireViewshed } from "./viewshed.ts";
 import { wireSpots } from "./spots.ts";
+import { wireRaise } from "./raise.ts";
 import { wireMarchCheck } from "./marchcheck.ts";
 import { startFrameLoop } from "./frame.ts";
 import { startRenderer } from "./startrenderer.ts";
@@ -96,6 +97,7 @@ export async function startApp(ctx: ShellCtx, dl: DeepLink, host: Host, libio: L
   wireOrchestration(ctx, host);
   wireViewshed(ctx);   // 视域：落定的规则场 × 当刻部队 → 视线掩膜（shell/viewshed.ts 头注）
   wireSpots(ctx);      // 标高点：落定的规则场 → Worker 算全场峰表（shell/spots.ts 头注）
+  wireRaise(ctx);      // 导入图上造山：面板点应用 → Worker 解山形 → 一次写回（shell/raise.ts 头注）
   wireMarchCheck(ctx); // 核对行军：面板点一下 → 逐支算行程账（shell/marchcheck.ts 头注）
   /* 编辑改动 → 自动保存 + 寻路上下文重发（官道格随连线增删重算）。
      meta 直取 w.meta（不靠 ctx.meta 由编排 effect 先同步——batch 冲刷顺序不保证谁先跑）；

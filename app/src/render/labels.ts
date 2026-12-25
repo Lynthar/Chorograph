@@ -1,4 +1,4 @@
-/* 帧内标签避让场：地名/标注/部队三方共用一个占位格局（先占先得，每个世界拷贝一场）。
+/* 帧内标签避让场：地名/标注/部队/派系名共用一个占位格局（先占先得，每个世界拷贝一场）。
    语义：tryPlace＝试位（撞则调用方换候选位/弃标）、claim＝无条件占位（标注「作者摆哪是哪」、
    选中标签强制显示时也要登记，让后来者绕开）。碰撞余量 +2/+1 与旧 drawNodes.collide 逐位一致；
    网格哈希把全量互撞降为邻格查询（数百标签的 O(n²) 尾巴剪掉）。 */
@@ -6,6 +6,8 @@
 export interface LabelRect { x: number; y: number; w: number; h: number }
 
 export interface LabelField {
+  /** 这块地方空着没有（只看，不占） */
+  free(r: LabelRect): boolean;
   /** 空位则占并返回 true；撞位返回 false */
   tryPlace(r: LabelRect): boolean;
   /** 无条件占位（不检查冲突） */
@@ -34,6 +36,7 @@ export function createLabelField(cell = 96): LabelField {
     for (const k of keysOf(r)) { const b = grid.get(k); if (b) b.push(r); else grid.set(k, [r]); }
   };
   return {
+    free(r) { return !hits(r); },
     tryPlace(r) { if (hits(r)) return false; put(r); return true; },
     claim(r) { put(r); }
   };

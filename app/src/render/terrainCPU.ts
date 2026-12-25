@@ -10,8 +10,8 @@
 import { fbm } from "../core/noise.ts";
 import { terrainProps, compositeIndex, WATER_EPS } from "../core/constants.ts";
 import { elevBilinear, elevSmooth, waterMask, type ElevField, type RuleField } from "../core/elev.ts";
-import { zoneColMix, zoneTreeMix, zoneWeightsAt, ZONE_N, type ZoneWeights } from "./zones.ts";
-import { airK, albM, beachK, blendSharp, cavOf, climRampColor, contourK, fbmRough, haloK, latShift, lodF, macroK, marshK, materialFor, meadowK, micro, octaveGate, decoGate, marshGate, patchN, poolGate, poolMask, rampColor, rockK, rockT,
+import { zoneColMix, zoneIce, zoneTreeMix, zoneWeightsAt, ZONE_N, type ZoneWeights } from "./zones.ts";
+import { airK, albM, beachK, blendSharp, iceK, iceN, iceQ, floeAt, leadK, cavOf, climRampColor, contourK, fbmRough, haloK, latShift, lodF, macroK, marshK, materialFor, meadowK, micro, octaveGate, decoGate, marshGate, patchN, poolGate, poolMask, rampColor, rockK, rockT,
   sandK, shadeOf, shoreElev, shoreK, slopeRidge, slopeRough, slopeSoft, snowAt, snowLine, snowSlope, texAt, texPatchK, tintK, treeFade, warp2Of, warpOf, waterT, waveM,
   albAv, poolN, sstep01 as sstep, waveWv, CONTOUR, PAPER, PAPER_RGB, FINE_STEP_K, FULL_WRAP_DEG, MICRO_F0, NRM_K, NRM_PX, FX, SHADE_LIGHT, WATER, type ClimLook, SHADE_FLAT, abyssT, seaShadeK } from "./material.ts";
 import { riverDirty, riverSD } from "./rivers.ts";
@@ -317,7 +317,7 @@ export function createTerrainCPU(canvas: HTMLCanvasElement): TerrainRenderer | n
     if (snow && snow.lat) for (let y = 0; y < H; y++) rowShift[y] = latShift(L2P(0, y)[1], snow.refM, snow.unitM);
     const tfade = clim || opts.zones ? new Float32Array(W * H) : null;
     const Z = opts.zones, zw = new Float32Array(ZONE_N), zt = new Float32Array(4), zc = new Float32Array(4);   // 气候分区（同 GL：各档结果按权重混）
-    const tmead = Z ? new Float32Array(W * H * 3) : null;
+    const tmead = Z ? new Float32Array(W * H * 3) : null, ice0 = !!clim && clim.ice, icy = Z ? Z.wt.ice || ice0 : ice0, IQ = new Float64Array(2), SI = new Float64Array(2), [fF, fg] = opts.floe ?? [0, 0];   // icy＝这张图上有没有冰盖
     const RV = opts.rivers && opts.rivers.set.gmax >= opts.rivers.thr ? opts.rivers : null, rsd = RV ? new Float32Array(W * H) : null;   // 到当水画的河面（瓦片像素；同 GL rsd）
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
       const i = y * W + x, p = L2P(x, y);
@@ -375,7 +375,8 @@ export function createTerrainCPU(canvas: HTMLCanvasElement): TerrainRenderer | n
       shadeOf(dn, SH);
       const sh = SH[0], shR = SH[1], shG = SH[2], shB = SH[3];
       const ec = rsd && rsd[i] < 0 && e >= ws - WATER_EPS ? ws - WATER.riverE : e;   // 陆上的河面＝紧贴判据线下的浅水（同 GL）
-      let col = elevRamp(ec, ws, clim, rowShift[y]), zsn = 0;
+      let col = elevRamp(ec, ws, clim, rowShift[y]), zsn = 0, ik = 0, iw = 0;
+      if (icy) { iw = Z ? zoneIce(Z.looks, zoneWeightsAt(Z.wt, p[0], p[1], zw)) : 1; if (iw > FX.wMin) { iceQ(p[0], p[1], rx, ry, !!opts.wrap, IQ); ik = iceK(iw, iceN(IQ[0], IQ[1], step)); } }   // 冰的盖度（同 GL）
       if (ec >= ws - WATER_EPS) {
         if (Z) { zoneColMix(Z.looks, zoneWeightsAt(Z.wt, p[0], p[1], zw), e, rowShift[y], zc); col = [zc[0], zc[1], zc[2]]; zsn = zc[3]; }
         if (bkv) {   // 滩带：水边的浅色带（同 GL；先于类型色调）
@@ -427,8 +428,11 @@ export function createTerrainCPU(canvas: HTMLCanvasElement): TerrainRenderer | n
         }
         const S = opts.snow;   // 雪按米落（同 GL：material.snowSpec 同式，随纬度只在球面图且设了气候档；陡坡挂不住雪打六折）
         const snE = S ? snowLine(S.base, rowShift[y]) : 1e9;
-        const sn = (Z ? zsn : snowAt(snE, e)) * snowSlope(slp);
-        if (sn > 0) col = [col[0] + (FX.snowC[0] * 255 - col[0]) * sn, col[1] + (FX.snowC[1] * 255 - col[1]) * sn, col[2] + (FX.snowC[2] * 255 - col[2]) * sn];
+        const sn = Math.max(Z ? zsn : snowAt(snE, e), ik) * snowSlope(slp);
+        if (sn > 0) {
+          const C = FX.snowC, I = FX.iceC, q = (k: 0 | 1 | 2): number => (C[k] + (I[k] - C[k]) * ik) * 255;
+          col = [col[0] + (q(0) - col[0]) * sn, col[1] + (q(1) - col[1]) * sn, col[2] + (q(2) - col[2]) * sn];
+        }
         const ak = airK(e);   // 空气透视（同 GL）
         if (ak > 0) col = [col[0] + (FX.airC[0] * 255 - col[0]) * ak, col[1] + (FX.airC[1] * 255 - col[1]) * ak, col[2] + (FX.airC[2] * 255 - col[2]) * ak];
         const s2 = sh * (1 - cav[i]);
@@ -446,6 +450,11 @@ export function createTerrainCPU(canvas: HTMLCanvasElement): TerrainRenderer | n
         }
         const bk = seaShadeK(ec, ws);   // 海底晕渲：乘相对平地的明暗（同 GL）
         if (bk > 0) { const m = 1 + (sh / SHADE_FLAT - 1) * bk; col = [col[0] * m, col[1] * m, col[2] * m]; }
+        if (ik > 0) {   // 海冰（同 GL）
+          floeAt(IQ[0] * fF, IQ[1] * fF, SI);
+          const a = ik * (1 - FX.leadMix * leadK(SI[0], iw) * fg), m = 255 * (1 + (SI[1] - 0.5) * FX.iceAlb * fg), I = FX.seaIceC;
+          col = [col[0] + (I[0] * m - col[0]) * a, col[1] + (I[1] * m - col[1]) * a, col[2] + (I[2] * m - col[2]) * a];
+        }
       }
       const q = i * 4; d[q] = col[0]; d[q + 1] = col[1]; d[q + 2] = col[2]; d[q + 3] = 255;
     }
@@ -544,7 +553,7 @@ export function createTerrainCPU(canvas: HTMLCanvasElement): TerrainRenderer | n
       /* 键须罩住瓦片读到的每个选项（增益随缩放变）：数据不变时瓦片留用，漏一项＝改那项设置后画面不动 */
       const S = opts.snow, Z = opts.zones;
       const key = `g${(opts.gain ?? 1).toFixed(2)}d${opts.dpr ?? 1}` + (opts.contour ? `c${opts.cStep || CONTOUR.stepDef}` : "") + (opts.paper ? "p" : "") + (opts.pools ? "w" : "") + (opts.beach !== false ? "b" : "") + `m${opts.slopeK ?? 0}`
-        + (S ? `s${S.base},${S.lat ? 1 : 0},${S.refM},${S.unitM}` : "") + (opts.clim ? `k${opts.clim.key}` : "")
+        + (S ? `s${S.base},${S.lat ? 1 : 0},${S.refM},${S.unitM}` : "") + (opts.clim ? `k${opts.clim.key}` : "") + (Z || (opts.clim && opts.clim.ice) ? `f${opts.floe}` : "")
         + (Z ? `z${Z.looks.key}@${Z.wt.cols}x${Z.wt.rows},${Z.wt.pd},${Z.wt.bb.lonMin},${Z.wt.bb.latMin}` : "") + (tw > 0 ? `t${tw}` : "");   // 权重换代不进键：同几何走下面的补画
       if (Z && lastZW && Z.wt !== lastZW && Z.wt.cols === lastZW.cols && Z.wt.rows === lastZW.rows && Z.wt.pd === lastZW.pd) {
         const b = changedBox(lastZW.w, Z.wt.w, Z.wt.cols, Z.wt.rows, ZONE_N), wb = Z.wt.bb, pd = Z.wt.pd;

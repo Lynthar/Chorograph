@@ -20,7 +20,7 @@ const BUILTIN: Record<string, Fn> = {
   pick: (v: number[], ix: number[]) => ix.map(i => v[i]),
   float: x => +x, int: x => Math.trunc(x), vec2: vec(2), vec3: vec(3), vec4: vec(4), ivec2: vec(2), mat2: (...m) => new Mat2(m),
   abs: each(Math.abs), floor: each(Math.floor), fract: each(x => x - Math.floor(x)), round: each(Math.round), exp2: each(x => 2 ** x), log2: each(Math.log2),
-  atan: each(Math.atan), degrees: each(x => x * 180 / Math.PI), min: zip(Math.min), max: zip(Math.max), mod: zip((a, b) => a - b * Math.floor(a / b)),
+  sqrt: each(Math.sqrt), cos: each(Math.cos), sin: each(Math.sin), atan: each(Math.atan), degrees: each(x => x * 180 / Math.PI), min: zip(Math.min), max: zip(Math.max), mod: zip((a, b) => a - b * Math.floor(a / b)),
   clamp: (x: number, a: number, b: number) => Math.min(Math.max(x, a), b), step: (e: number, x: number) => x < e ? 0 : 1,
   mix: (a, b, t: number) => add(a, times(sub(b, a), t)),
   smoothstep: (a: number, b: number, x: number) => { const t = Math.min(Math.max((x - a) / (b - a), 0), 1); return t * t * (3 - 2 * t); }

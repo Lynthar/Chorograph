@@ -859,7 +859,7 @@ describe("取样与落章", () => {
 describe("半路插航点", () => {
   it("在两个航点中间拖一下：后半段的状态、朝向与箭头照旧；接在最后一个航点之后的是新的一段，不带", () => {
     const r = bootPointer(tacWorld({ units: [unit("u", 100.1, 30.1, { track: [{ t: 0, lon: 100.1, lat: 30.1, st: "rout", facing: 200, arrL: 2, arrW: 1.5, strength: 900 }, { t: 10, lon: 100.2, lat: 30.1, st: "hold" }] })] })); S.setRailTool("units");
-    const dragAt = (T: number): void => { S.yearSig.value = T; const p = unitPos(r.world().units![0], T)!, [x, y] = r.xy(p.lon, p.lat); r.drag(x, y, x, y - 40); };
+    const dragAt = (T: number): void => { S.yearSig.value = T; const p = unitPos(r.world().meta, r.world().units![0], T)!, [x, y] = r.xy(p.lon, p.lat); r.drag(x, y, x, y - 40); };
     dragAt(4);
     const tr = r.world().units![0].track!;
     assert.deepEqual(tr.map(q => [q.t, q.st, q.facing, q.arrL, q.arrW, q.strength]), [[0, "rout", 200, 2, 1.5, 900], [4, "rout", 200, 2, 1.5, undefined], [10, "hold", undefined, undefined, undefined, undefined]]);

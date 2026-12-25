@@ -4,8 +4,7 @@
 import { measureLegs } from "../core/route.ts";
 import { fmtKm } from "../core/util.ts";
 import { BRUSH_NOTCHES, brushActualKm, brushRadiusCells, fmtBrushKm } from "../core/brush.ts";
-import { upliftOn } from "../core/elev.ts";
-import { brushEraseSig, brushSizeSig, brushSmoothSig, decorEraseSig, decorSizeSig, editSubSig, heightWipeSig, isTacSig, modeSig, routePtsSig, routeResSig, terrainAxisOf, terrainAxisSig, upliftModeSig, worldSig } from "../app/state.ts";
+import { brushEraseSig, brushSizeSig, brushSmoothSig, decorEraseSig, decorSizeSig, editSubSig, heightWipeSig, isTacSig, modeSig, routePtsSig, routeResSig, terrainAxisOf, terrainAxisSig, upliftModeOf, upliftModeSig, worldSig } from "../app/state.ts";
 
 export function FpropsBar() {
   const mode = modeSig.value, sub = editSubSig.value;
@@ -30,7 +29,7 @@ export function FpropsBar() {
      1°≈111km，前十余档必然同落一格），不必猜是不是坏了。 */
   const axis = terrainAxisOf(terrainAxisSig.value, isTacSig.value), bsub = sub === "terrain" && axis === "clim" ? "clim" : sub;   // 气候页按分区格计
   const R = brushRadiusCells(world.meta, bsub, size), across = 2 * R + 1;
-  const sculpt = sub === "terrain" && axis === "height" && (!upliftOn(world.meta) || upliftModeSig.value === "sculpt");
+  const sculpt = sub === "terrain" && axis === "height" && upliftModeOf(upliftModeSig.value, world.meta) === "sculpt";
   const wipe = sculpt && heightWipeSig.value;
   return (
     <div class="fprops" id="fprops">

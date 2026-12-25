@@ -5,7 +5,7 @@ import type { Grid } from "../core/grid.ts";
 import type { TileLayer } from "../core/tiles.ts";
 import { contourStats, contourStepFor, type ContourStep, type ElevField, type FieldRect, type RuleField } from "../core/elev.ts";
 import type { BBox, Meta } from "../core/types.ts";
-import { beachOf, climLook, paperOf, poolsOf, shadeGain, slopeKOf, snowSpec, type ClimLook, type SnowSpec } from "./material.ts";
+import { beachOf, climLook, floeOf, paperOf, poolsOf, shadeGain, slopeKOf, snowSpec, type ClimLook, type SnowSpec } from "./material.ts";
 import { zoneLooks, zoneWeights, type ZoneLooks, type ZoneWeights } from "./zones.ts";
 import { riverThr, type RiverSet, type TerrainRivers } from "./rivers.ts";
 import { kmPerDeg } from "../core/geo.ts";
@@ -28,19 +28,19 @@ export type TerrainStyle = "shaded" | "flat";
     gain=晕渲法线增益（material.shadeGain 按 meta 与 degPerPx 算；缺省 1＝旧式 64 倍夸张，调用点必须传）；
     dpr=设备像素比：等高线的线宽、挤线门、间曲线浮现门与虚线节距按 CSS 像素锚定（缺省 1＝物理像素；出图放大随 composeFrame 的临时 DPR 同变）；
     px=可见区物理像素 [宽, 高]（缺省整幅画布）：画布后备存储可大于可见区（host.resize 只增不减），只画左上这一块，viewBB 就是它的取景。 */
-export interface TerrainRenderOpts { flat?: boolean; contour?: boolean; wrap?: boolean; cStep?: number; paper?: boolean; pools?: boolean; beach?: boolean; slopeK?: number; snow?: SnowSpec; clim?: ClimLook; zones?: TerrainZones; rivers?: TerrainRivers; gain?: number; dpr?: number; px?: [number, number] }
+export interface TerrainRenderOpts { flat?: boolean; contour?: boolean; wrap?: boolean; cStep?: number; paper?: boolean; pools?: boolean; beach?: boolean; slopeK?: number; snow?: SnowSpec; clim?: ClimLook; zones?: TerrainZones; rivers?: TerrainRivers; floe?: readonly [number, number]; gain?: number; dpr?: number; px?: [number, number] }
 /** 气候分区的渲染输入：wt 随分区栅格换代（CPU 按它补画变了的那片），looks 随 meta（key 进两端的跳帧指纹与瓦片键） */
 export interface TerrainZones { wt: ZoneWeights; looks: ZoneLooks }
 
 /** 渲染选项唯一装配点（只有帧绘制调它；出图与缩略图取帧绘制画好的画布，不另画地形）：等高距＝调用方经 contourStepOf 取的那一档（抽象单位）、纸色与雪线按 meta、气候分区＝core/climzone.zoneField、
     河＝rivers.riverSet（只给观感底图且河流层开着；叠加层按同一份跳过这些段，推演底图上宽河照旧是线）、
-    增益＝shadeGain × 本机「山影深浅」、flat 按底图样式、dpr＝画布当前设备像素比、px＝可见区物理像素（host.pxSize）。等高线仍是独立图层，推演底图不替它做主。 */
+    floe＝浮冰的频率与显隐、增益＝shadeGain × 本机「山影深浅」、flat 按底图样式、dpr＝画布当前设备像素比、px＝可见区物理像素（host.pxSize）。等高线仍是独立图层，推演底图不替它做主。 */
 export function terrainOpts(meta: Meta, degPerPx: number, layers: Record<string, boolean>, relief: number, style: TerrainStyle, dpr: number, px: [number, number], cStep: number, zones: ZoneField | null, rivers: RiverSet | null): TerrainRenderOpts {
   return { flat: style === "flat", contour: layers.contour, cStep, wrap: meta.worldModel !== "flat",
     paper: paperOf(meta), pools: poolsOf(meta), beach: beachOf(meta), slopeK: slopeKOf(meta), snow: snowSpec(meta), clim: climLook(meta),
     zones: zones ? { wt: zoneWeights(zones, kmPerDeg(meta)), looks: zoneLooks(meta) } : undefined,
     rivers: rivers && style === "shaded" && layers.river !== false ? { set: rivers, thr: riverThr(degPerPx) } : undefined,
-    gain: shadeGain(meta, degPerPx) * relief, dpr, px };
+    floe: floeOf(degPerPx, kmPerDeg(meta)), gain: shadeGain(meta, degPerPx) * relief, dpr, px };
 }
 /** 等距的取场与取档：渲染器与注记吃同一次取的档，等距才不会「落笔即变、落地又变」，注记也才与线同一档。
     场＝落定的规则场优先（演算中沿用上一份），没有就用当前规则场；ws＝屏上粗格场所出的水面（与 grid 成对）；坡度按**视口窗**统计（放大进山不再按整图的 75 分位算＝线距不随放大变密），

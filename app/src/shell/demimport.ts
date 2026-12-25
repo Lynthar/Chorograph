@@ -1,7 +1,7 @@
 /* 导入高程栅格的编排：读文件（按块、流式）、挑概览层、把块喂给 core/demimport 累加、报进度、可取消。
    不碰图库与信号——入库、开图与回执由调用方给（shell/library 经 demActions 接上）。 */
 import { openTiff, readBlock, type GeoTiff, type TiffImage, type TiffInflate, type TiffRead } from "../core/tiff.ts";
-import { blocksIn, COVER_MIN_PX, coverAcc, coverAdd, demAcc, demAdd, demAutoKind, demBlankWorld, demFinish, demGrid, demLonIssue, DEM_MIN_PX, demTacSide, extKm, lakeMask, lakeMaskOk,
+import { blocksIn, COVER_MIN_PX, coverAcc, coverAdd, demAcc, demAdd, demBlankWorld, demFinish, demGrid, demLonIssue, DEM_MIN_PX, demTacSide, lakeMask, lakeMaskOk,
   levelGeo, pickLevel, rasterExt, type DemEstimate, type DemFileInfo, type DemGrid, type DemImportReq, type DemKind, type DemProgress, type DemStats } from "../core/demimport.ts";
 import { GEO_CAPS, scanGeoJSON } from "../core/geojson.ts";
 import type { BBox, World } from "../core/types.ts";
@@ -42,12 +42,10 @@ export function readPlan(src: DemSource, d: DemGrid, minPx: number): ReadPlan {
   return { level, W: L.W, H: L.H, blocks, bytes };
 }
 /** 按图种建出空白图与聚合网格，给界面报估算（还没读块） */
-export function planImport(dem: DemSource, kind: DemKind, name: string, today: string): { world: World; grid: DemGrid; kmW: number; kmH: number } {
-  const world = demBlankWorld(dem.ext, kind, name, today), grid = demGrid(world, dem.tiff.dy);
-  const { wKm, hKm } = extKm(dem.ext);
-  return { world, grid, kmW: wKm, kmH: hKm };
+export function planImport(dem: DemSource, kind: DemKind, name: string, today: string, radiusKm: number): { world: World; grid: DemGrid } {
+  const world = demBlankWorld(dem.ext, kind, name, today, radiusKm);
+  return { world, grid: demGrid(world, dem.tiff.dy) };
 }
-export const autoKind = (dem: DemSource): DemKind => demAutoKind(dem.ext);
 
 async function eachBlock(src: DemSource, plan: ReadPlan, fn: (v: Float64Array, L: TiffImage, k: number) => void,
                          stage: DemProgress["stage"], onProgress: (p: DemProgress) => void, signal?: AbortSignal): Promise<void> {
@@ -72,13 +70,13 @@ async function eachBlock(src: DemSource, plan: ReadPlan, fn: (v: Float64Array, L
  * @param water 已解析的水体 GeoJSON（可选）
  * @throws TiffError（读块失败）· AbortError（signal 取消）
  */
-export async function runImport(opts: { dem: DemSource; cover?: DemSource | null; water?: unknown; waterName?: string; kind: DemKind; name: string; today: string },
+export async function runImport(opts: { dem: DemSource; cover?: DemSource | null; water?: unknown; waterName?: string; kind: DemKind; name: string; today: string; radiusKm: number },
                                 onProgress: (p: DemProgress) => void, signal?: AbortSignal): Promise<{ world: World; stats: DemStats; notes: string[] }> {
   const bad = demLonIssue(opts.dem.ext, opts.kind);
   if (bad) throw new Error(bad);
-  const { world, grid } = planImport(opts.dem, opts.kind, opts.name, opts.today), notes: string[] = [];
+  const { world, grid } = planImport(opts.dem, opts.kind, opts.name, opts.today, opts.radiusKm), notes: string[] = [];
   if (opts.dem.tiff.guessed) notes.push("高程栅格没写坐标系，按经纬度读了");
-  const tac = demTacSide(opts.dem.ext);
+  const tac = demTacSide(opts.dem.ext, opts.radiusKm);
   if (opts.kind === "tactical" && tac.grown) notes.push(`栅格较短边约 ${tac.short.toFixed(1)} km，不到战术图的下限：图幅放大到了 ${tac.side} km`);
   let lake: Uint8Array | null = null;
   if (opts.water != null) {
@@ -119,9 +117,9 @@ export async function runImport(opts: { dem: DemSource; cover?: DemSource | null
 export function demActions(deps: { importWorld(w: World, name: string): Promise<string | null>; today(): string; toast(msg: string): void }) {
   const srcs = new WeakMap<Blob, DemSource>(), waters = new WeakMap<Blob, unknown>();
   const info = (s: DemSource): DemFileInfo => {
-    const L = s.tiff.levels[0], { wKm, hKm } = extKm(s.ext);
+    const L = s.tiff.levels[0];
     return { name: s.name, sizeMB: s.blob.size / 1048576, W: L.W, H: L.H, pxSec: s.pxSec, dtype: s.dtype, comp: s.comp, levels: s.tiff.levels.length,
-      ext: s.ext, wKm, hKm, auto: demAutoKind(s.ext), guessed: s.tiff.guessed };
+      ext: s.ext, guessed: s.tiff.guessed };
   };
   return {
     /** @throws TiffError（message 给用户看） */
@@ -132,10 +130,10 @@ export function demActions(deps: { importWorld(w: World, name: string): Promise<
       waters.set(f, raw);
       return scanGeoJSON(raw, GEO_CAPS).counts.poly;
     },
-    demEstimate(dem: File, cover: File | null, kind: DemKind): DemEstimate | null {
+    demEstimate(dem: File, cover: File | null, kind: DemKind, radiusKm: number): DemEstimate | null {
       const s = srcs.get(dem), c = cover ? srcs.get(cover) : undefined;
       if (!s) return null;
-      const { grid } = planImport(s, kind, "", deps.today()), dp = readPlan(s, grid, DEM_MIN_PX), cp = c ? readPlan(c, grid, COVER_MIN_PX) : null;
+      const { grid } = planImport(s, kind, "", deps.today(), radiusKm), dp = readPlan(s, grid, DEM_MIN_PX), cp = c ? readPlan(c, grid, COVER_MIN_PX) : null;
       return { cols: grid.cols, rows: grid.rows, k: grid.k, demBlocks: dp.blocks.length, demMB: dp.bytes / 1048576,
         coverBlocks: cp ? cp.blocks.length : 0, coverMB: cp ? cp.bytes / 1048576 : 0 };
     },
@@ -144,7 +142,7 @@ export function demActions(deps: { importWorld(w: World, name: string): Promise<
       const dem = srcs.get(req.dem) || await openSource(req.dem, req.dem.name);
       const cover = req.cover ? srcs.get(req.cover) || await openSource(req.cover, req.cover.name) : null;
       const water = req.water ? (waters.has(req.water) ? waters.get(req.water) : JSON.parse(await req.water.text())) : undefined;
-      const r = await runImport({ dem, cover, water, waterName: req.water?.name, kind: req.kind, name: req.name, today: deps.today() }, onProgress, signal);
+      const r = await runImport({ dem, cover, water, waterName: req.water?.name, kind: req.kind, name: req.name, today: deps.today(), radiusKm: req.radiusKm }, onProgress, signal);
       signal.throwIfAborted();
       if (!await deps.importWorld(r.world, req.name)) return false;
       const g = r.world.terrainSnap!, st = r.stats, lakes = st.lakesSurface + st.lakesBed;

@@ -413,7 +413,7 @@ describe("补给线的沿线小箭头", () => {
     const meta: Meta = { mapKind: "tactical", worldModel: "flat", kmPerDeg: 111, terrain: "plain", bbox: { lonMin: -1, lonMax: 1, latMin: -1, latMax: 1 } };
     const uw = { ...mk([U("x", 0, { frontKm: 1e6, depthKm: 1, track: [{ t: 0, lon: 0, lat: 0, facing: 0 }] })]), meta }, f = createLabelField();
     let claims = 0;
-    const field = { tryPlace: f.tryPlace, claim: (r: Parameters<typeof f.claim>[0]) => { if (++claims > 5000) throw new Error("沿整条前沿线占位"); f.claim(r); } };
+    const field = { free: f.free, tryPlace: f.tryPlace, claim: (r: Parameters<typeof f.claim>[0]) => { if (++claims > 5000) throw new Error("沿整条前沿线占位"); f.claim(r); } };
     calls = 0; drawUnits(ctx, c, meta, uw, 0, layoutUnits(c, meta, uw, 0), { labels: true, labelField: field });
     assert.ok(claims > 10);
     assert.equal(f.tryPlace({ x: 300, y: 53, w: 6, h: 4 }), false, "看得见的那截照样占着");

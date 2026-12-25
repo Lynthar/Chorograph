@@ -11,7 +11,7 @@ import { climateAt, zoneIndex, zoneStep } from "../core/climzone.ts";
 import { BRUSH_NOTCHES, brushRadiusCells, brushDabStepDeg, interpolatePath } from "../core/brush.ts";
 import { activeAt, adjacentPhaseT, ownerAt, phasesIn } from "../core/time.ts";
 import { calOf, fmtWhen } from "../core/calendar.ts";
-import { elevUnitM, elevSmooth, heightStepM, hovCover, upliftOn } from "../core/elev.ts";
+import { bedDepth, elevUnitM, elevSmooth, heightStepM, hovCover } from "../core/elev.ts";
 import { isGen2 } from "../core/gen2.ts";
 import { distKm, geoLon } from "../core/geo.ts";
 import { esc, fmtKm, tget } from "../core/util.ts";
@@ -26,7 +26,7 @@ import { worldSig, yearSig, selSig, hoverSig, layersSig, selNode, selEdge, selUn
   inspEditSig, settingsSig, closeSettings, loadStageSig, helpOpenSig, calOverlaySig, geoImportSig, prefsOpenSig, importOpenSig, demImportSig, closeDemImport, saveConflictSig, togglePlay, stopPlay,
   opDrawSig, opSelSig, selectOp, clearOpSel, cancelOpDraw, routePtsSig,
   addTypeSig, paintFactionSig, paintLayerSig, paintTerrainSig, terrainAxisSig, terrainAxisOf, climPaintSig, decorKindSig, decorSizeSig,
-  brushSizeSig, brushEraseSig, decorEraseSig, decorEraseRadiusPx, eraNewSig, heightStepMSig, heightWiping, upliftPeakMSig, upliftModeSig, basinFloorMSig,
+  brushSizeSig, brushEraseSig, decorEraseSig, decorEraseRadiusPx, eraNewSig, heightStepMSig, heightWiping, upliftPeakMSig, upliftModeSig, upliftModeOf, basinFloorMSig,
   mutateWorld, mutateWorldLive, pushHistoryOnce, beginStroke, endStroke, cancelStep, undoWorld, redoWorld,
   deleteNodeAt, deleteUnitAt, deleteEdgeIdx, deleteDecorAt, deleteSelOp, rangeSig,
   type EditSub, type Sel }
@@ -328,7 +328,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     if (n) showToast(`本笔复位了 ${n} 处手雕高程（${eraSpan(eraNewSig.peek()) ? "只在新画的时段里，时段之外原样" : "地貌笔会清掉笔下的高程涂改"}）`, { undo: true });
   };
   /** 高程页的造山 / 造盆地：只改草稿（地形等点「应用」） */
-  const drafting = (): boolean => terrainAxisOf(terrainAxisSig.peek(), isTacSig.peek()) === "height" && upliftOn(ctx.meta) && upliftModeSig.peek() !== "sculpt";
+  const drafting = (): boolean => terrainAxisOf(terrainAxisSig.peek(), isTacSig.peek()) === "height" && upliftModeOf(upliftModeSig.peek(), ctx.meta) !== "sculpt";
   const terrainPath = (pts: readonly [number, number][]): void => {
     const grid = ctx.grid;
     if (!grid) return;
@@ -350,7 +350,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     const draft = drafting(), wipe = heightWiping();   // 改草稿不重建：重建在自动档下会白发一张侵蚀单
     mutateWorldLive(w => {
       changed = draft
-        ? paintUpliftPath(w, grid, yearSig.peek(), path, upliftModeSig.peek() === "floor" ? { floorM: basinFloorMSig.peek() } : { peakM: upliftPeakMSig.peek() }, R + 1, brushEraseSig.peek(), eraNewSig.peek())
+        ? paintUpliftPath(w, grid, yearSig.peek(), path, upliftModeOf(upliftModeSig.peek(), ctx.meta) === "floor" ? { floorM: basinFloorMSig.peek() } : { peakM: upliftPeakMSig.peek() }, R + 1, brushEraseSig.peek(), eraNewSig.peek())
         : wipe ? wipeHeightPath(w, grid, yearSig.peek(), path, R + 1, eraNewSig.peek(), terrainStroke?.sum)
         : axis === "height"
         ? paintHeightPath(w, grid, path, brushEraseSig.peek() ? -dhAbs : dhAbs, R + 1, eraNewSig.peek(), terrainStroke?.sum)
@@ -501,7 +501,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
       }
       for (const id of unitIds) {          // 部队＝改写当前时刻航点（同单部队拖动 / 整组拖移语义）
         const u = (w.units || []).find(x => x.id === id);
-        const p = u ? unitPos(u, T) : null;
+        const p = u ? unitPos(ctx.meta, u, T) : null;
         if (p) setUnitWaypoint(w, id, T, p.lon + dLon, p.lat + dLat);
       }
       for (const id of decorIds) {         // 布景＝直接平移（同 startMultiDrag 的 dorig）
@@ -527,7 +527,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     moveDrag = { sx: ll0[0], sy: ll0[1], t: T, pushed: false, x0: e.offsetX, y0: e.offsetY, next,
       orig: nodeIds.map(id => { const nd = world.nodes.find(n => n.id === id); return nd ? { id, lon0: nd.lon, lat0: nd.lat } : null; }).filter(alive),
       uorig: unitIds.map(id => {
-        const un = (world.units || []).find(x => x.id === id), p = un && unitPos(un, T);
+        const un = (world.units || []).find(x => x.id === id), p = un && unitPos(ctx.meta, un, T);
         return p ? { id, lon0: p.lon, lat0: p.lat } : null;
       }).filter(alive),
       dorig: decorIds.map(id => { const d = (world.decor || []).find(x => x.id === id); return d ? { id, lon0: d.lon, lat0: d.lat } : null; }).filter(alive) };
@@ -724,8 +724,8 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
             const ws = ctx.wsurf && cell && terrainProps(cell).lf === "water" && k < 0 ? ctx.wsurf[gi] : null;
             if (ws == null) hTxt = ` ｜ 高程≈${Math.round(e * U)}m`;
             else {   // 水上报水面；湖底与海底是数据给的（v2 生成、第四版快照存了床面、高程涂改）才报水深，类型表推出来的不报
-              const w = worldSig.peek(), sn = g.snap, dug = !!(w && hovCover(ctx.meta, w.heightOverrides, g, yearSig.peek())?.[gi]);
-              const real = sn && sn.bed && sn.wl && !dug ? sn.wl[gi] - sn.bed[gi] : NaN;   // 场里的水不浅于 60 m（渲染端判水要这么深），浅水的真数只在快照里
+              const w = worldSig.peek(), hov = w ? w.heightOverrides : undefined, T = yearSig.peek(), dug = !!hovCover(ctx.meta, hov, g, T)?.[gi];
+              const real = bedDepth(ctx.meta, hov, g, T)?.[gi] ?? NaN;   // 场里的水不浅于 60 m（渲染端判水要这么深），浅水的真数只在快照里
               const d = real === real ? real : isGen2(ctx.meta) || dug ? (ws - e) * U : 0;
               hTxt = ` ｜ 水面 ${Math.round(ws * U)}m${d > 0 ? ` ｜ 水深≈${d < 10 ? +d.toFixed(1) : Math.round(d)}m` : ""}`;
             }

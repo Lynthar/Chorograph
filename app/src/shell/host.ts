@@ -134,7 +134,7 @@ export function createHost(ctx: ShellCtx): Host {
   /** 选中的那一个对象在哪；连线、派系与框选的一组没有单个位置＝null */
   function selPoint(): { lon: number; lat: number } | null {
     const w = worldSig.peek(), s = selSig.peek(), u = selUnit(w, s);
-    return u ? unitPos(u, yearSig.peek()) : selNode(w, s) || selDecor(w, s);
+    return u ? unitPos(ctx.meta, u, yearSig.peek()) : selNode(w, s) || selDecor(w, s);
   }
   function cssSize(): [number, number] { return [wrap.clientWidth, wrap.clientHeight]; }
   function pxSize(): [number, number] { const [w, h] = cssSize(); return [Math.round(w * ctx.DPR), Math.round(h * ctx.DPR)]; }
