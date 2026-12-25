@@ -1000,9 +1000,9 @@ export function setUnitWaypointArrow(w: World, id: string, i: number, key: "arrL
   return true;
 }
 
-/** 设/清第 i 行航点的存量（兵力/速度/士气/飞行高度，正面/纵深/火力/视野/雷达半径；空或非法=删键回落到上一次声明或部队级基线）。
+/** 设/清第 i 行航点的存量（兵力/装备/速度/士气/飞行高度，正面/纵深/火力/视野/雷达半径；空或非法=删键回落到上一次声明或部队级基线）。
     ⚠ 与 st/facing 不同，存量缺省＝「没变」而非「回默认」——回溯语义在 core 的 unitStrengthAt 一族里，
-    这里只管落键：兵力/速度须 >0，士气收 0–100，其余 ≥0（0 都是有意义的值，不能当空处理：后五样的 0＝明写成没有）。 */
+    这里只管落键：兵力/速度须 >0，士气收 0–100，其余 ≥0（0 都是有意义的值，不能当空处理：装备的 0＝一件不剩，后五样的 0＝明写成没有）。 */
 export function setUnitWaypointNum(w: World, id: string, i: number, key: TrackKey, raw: string): boolean {
   const p = trackRow(w, id, i);
   if (!p) return false;
@@ -1010,6 +1010,7 @@ export function setUnitWaypointNum(w: World, id: string, i: number, key: TrackKe
   if (!isFinite(v)) { delete p[key]; return true; }
   if (key === "morale") p.morale = Math.min(100, Math.max(0, Math.round(v)));
   else if (key === "strength") { const n = Math.round(v); if (n >= 1) p.strength = n; else delete p.strength; }   // 不足一人取整成 0，读端不认（TRACK_OK）：当没填
+  else if (key === "gearN") { if (v >= 0) p.gearN = Math.round(v); else delete p.gearN; }
   else if (key === "speed") { if (v > 0) p.speed = v; else delete p.speed; }
   else if (TRACK_OK[key](v)) p[key] = v;
   else delete p[key];
@@ -1105,7 +1106,7 @@ function putNonNeg<K extends string>(o: { [P in K]?: number }, key: K, s: string
 
 /** 部队表单一次提交（旧 uf_save 语义：名称空则保留、速度>0 才设否则删；火力/视野同机制：>0 才设否则删。
     提交火力时一并清掉旧多圈 ranges（归一为单值 range；旧档只读回退在渲染层）。 */
-export interface UnitFormValues { 名称?: string; faction?: string; kind?: string; arm?: string; strength?: string; strengthUnit?: string; full?: string; shape?: string; color?: string; speed?: string; morale?: string; note?: string; range?: string; fire?: string; arcDeg?: string; vision?: string; eyeM?: string; radar?: string; radarM?: string; radarTgtM?: string; altM?: string; frontKm?: string; depthKm?: string; org?: string }
+export interface UnitFormValues { 名称?: string; faction?: string; kind?: string; arm?: string; strength?: string; strengthUnit?: string; full?: string; gear?: string; gearN?: string; gearFull?: string; lead?: string; shape?: string; color?: string; speed?: string; morale?: string; note?: string; range?: string; fire?: string; arcDeg?: string; vision?: string; eyeM?: string; radar?: string; radarM?: string; radarTgtM?: string; altM?: string; frontKm?: string; depthKm?: string; org?: string }
 export function applyUnitForm(u: Unit, v: UnitFormValues): void {
   if (v.名称?.trim()) u.名称 = v.名称;
   if (v.faction !== undefined) u.faction = v.faction || null;
@@ -1128,6 +1129,10 @@ export function applyUnitForm(u: Unit, v: UnitFormValues): void {
     const fv = men(v.full);
     if (fv) u.full = fv; else delete u.full;
   }
+  /* 装备三栏：名字空＝删键（显示成「装备」），两个数取整、不足一件删键；以谁为主只有「gear」落键 */
+  if (v.gear !== undefined) { const g = v.gear.trim(); if (g) u.gear = g; else delete u.gear; }
+  for (const k of ["gearN", "gearFull"] as const) { const s = v[k]; if (s === undefined) continue; const x = Math.round(formNum(s)); if (x >= 1) u[k] = x; else delete u[k]; }
+  if (v.lead !== undefined) { if (v.lead === "gear") u.lead = "gear"; else delete u.lead; }
   if (v.shape !== undefined) { if (v.shape === "ci" || v.shape === "tri") u.shape = v.shape; else delete u.shape; }
   if (v.color !== undefined) { if (HEX6.test(v.color)) u.color = v.color; else delete u.color; }
   putPos(u, "speed", v.speed);

@@ -221,6 +221,7 @@ export interface TrackPt {
      ⚠ 语义与 st 不同：st 缺省＝常态（每航点各自声明），这三样是**存量**，缺省＝「没变」，
      由 unitStrengthAt/unitSpeedAt/unitMoraleAt 向前回溯最近一次声明，都没有才回落部队级基线。 */
   strength?: number;          // 兵力（人）
+  gearN?: number;             // 装备数（名字在 Unit.gear）；0＝一件不剩
   speed?: number;             // 行军速度 km/日
   morale?: number;            // 士气 0–100
   altM?: number;              // 飞行高度（海拔 m）：同为存量；航点间按两端生效值线性插值（core/units.unitAltAt）
@@ -246,6 +247,11 @@ export interface Unit extends Timed {
   org?: string;               // 上级（自由文本，如「第 I 军」）：同阵营同名的部队在图上按一组汇总；读端只经 core/units.unitOrg
   shape?: MarkShape;          // 记号形状（含义由用户约定，见 Meta.markNames）；缺键＝方块，读端只经 core/units.unitShape
   full?: number;              // 满编（人）：记号按 当前 ÷ 满编 填色；缺键＝取兵力基线，读端只经 core/units.unitFull
+  /* 装备：人数之外的一项数，从不与人数相加。读端只经 core/units 的 unitGear / unitGearAt / unitGearFull / unitMainAt */
+  gear?: string;              // 名字（自由文本，如「坦克」「船」）；缺键＝「装备」。合计按它分开
+  gearN?: number;             // 数量的基线：航点上未声明的时段用它
+  gearFull?: number;          // 装备满编；缺键＝取数量基线
+  lead?: "gear";              // 记号的填充与单支的标签以装备为主；缺键＝以人数为主（没记人数的看装备）
   color?: string;             // 部队自己的颜色（#rrggbb）；缺键＝所属派系色
   track: TrackPt[];
   ranges?: { 名称?: string; km: number }[];   // 旧多圈火力（v0.14 遗留）：只读回退——渲染取首条，表单保存归一为 range

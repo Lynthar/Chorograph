@@ -4,7 +4,7 @@
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import { ALL_KINDS, ARC_DEG, ARM_NAME, MARK_SHAPES, MODERN_KINDS, RADAR_M, RADAR_TGT_M, UNIT_KINDS, armOptional } from "../core/constants.ts";
-import { DEPTH_RATIO, isModern, marchStamped, unitArm, unitEyeM, unitFireDirect, unitFireKm, unitFootKm, unitOrg, unitShape, unitSpeed } from "../core/units.ts";
+import { DEPTH_RATIO, hasGear, isModern, marchStamped, unitArm, unitEyeM, unitFireDirect, unitFireKm, unitFootKm, unitOrg, unitShape, unitSpeed } from "../core/units.ts";
 import { applyUnitForm, type UnitFormValues } from "../app/editops.ts";
 import { commitEdit, deleteUnitAt, isTacSig, noteFormWarn, pickFaction, worldSig, yearSig } from "../app/state.ts";
 import type { Arm, MarkShape, Unit } from "../core/types.ts";
@@ -37,6 +37,8 @@ export function UnitForm({ u, children }: { u: Unit; children?: ComponentChildre
   const foot = unitFootKm(u);
   /* 本图已有的上级（下拉提示）：同名才算一组，手敲容易差一个字 */
   const orgs = [...new Set((world.units || []).flatMap(x => [unitOrg(x), ...(x.track || []).map(q => typeof q.org === "string" ? q.org.trim() : "")]).filter(Boolean))].sort();
+  /* 装备名的下拉提示：本图用过的在前（同名才合计到一起），再是这个时代常用的几样 */
+  const gears = [...new Set([...(world.units || []).map(x => typeof x.gear === "string" ? x.gear.trim() : "").filter(Boolean).sort(), ...(modern ? ["坦克", "车辆", "飞机", "火炮", "舰艇"] : ["船", "战车", "战马", "火炮"])])];
   /* 兵力的输入单位：开表单时按出场兵力取（≥1 万用「万」，同 fmtStrength），之后由用户换 */
   const [mul, setMul] = useState(() => (u.strength as number) >= 10000 ? 10000 : 1);
   const inUnit = (v: unknown): string => typeof v === "number" && isFinite(v) && v > 0 ? String(+(v / mul).toFixed(4)) : "";
@@ -48,7 +50,13 @@ export function UnitForm({ u, children }: { u: Unit; children?: ComponentChildre
   const { form, commit } = useLiveForm<Partial<UnitFormValues>>((r, over) => {
     r.warn("uf_str", "兵力", "该项已清空");
     r.warn("uf_full", "满编", "已回落兵力");
-    /* 是正数但凑不满一人：取整成 0 存不下，当没填——照样要说一声 */
+    r.warn("uf_gearn", "装备数量", "该项已清空");
+    r.warn("uf_gearfull", "装备满编", "已回落装备数量");
+    /* 是正数但凑不满一人（一件）：取整成 0 存不下，当没填——照样要说一声 */
+    for (const [id, 名, tail] of [["uf_gearn", "装备数量", "该项已清空"], ["uf_gearfull", "装备满编", "已回落装备数量"]] as const) {
+      const n = parseFloat(r.val(id) ?? "");
+      if (n > 0 && Math.round(n) < 1) noteFormWarn(`${名}不足一件　${tail}`);
+    }
     const strengthUnit = r.raw("uf_strunit"), unitHit = r.touched("uf_strunit");
     for (const [id, 名, tail] of [["uf_str", "兵力", "该项已清空"], ["uf_full", "满编", "已回落兵力"]] as const) {
       const n = parseFloat(r.val(id) ?? "") * +strengthUnit;
@@ -72,6 +80,7 @@ export function UnitForm({ u, children }: { u: Unit; children?: ComponentChildre
     return commitEdit("unit", w => (w.units || []).find(x => x.id === u.id), (t, w) => applyUnitForm(t, {
       名称: r.val("uf_name"), faction: fac === undefined ? undefined : pickFaction(w, fac), kind: k, arm: r.val("uf_arm"),
       strength: unitHit ? r.raw("uf_str") : r.val("uf_str"), strengthUnit, full: unitHit ? r.raw("uf_full") : r.val("uf_full"), shape: r.val("uf_shape"), color: r.val("uf_color"),
+      gear: r.val("uf_gear"), gearN: r.val("uf_gearn"), gearFull: r.val("uf_gearfull"),
       speed: r.val("uf_speed"), morale: r.val("uf_morale"),
       range: r.val("uf_range"), fire, arcDeg: r.val("uf_arc"), vision: r.val("uf_vision"), eyeM: r.val("uf_eye"),
       radar: r.val("uf_radar"), radarM: r.val("uf_radarm"), radarTgtM: r.val("uf_radartgt"), altM: r.val("uf_alt"), note: r.val("uf_note"),
@@ -130,6 +139,18 @@ export function UnitForm({ u, children }: { u: Unit; children?: ComponentChildre
               <option value="10000" selected={mul === 10000}>万</option>
             </select>
           </div></div>
+        <div class="frow"><label>装备 · 数量 · 满编（坦克、船、飞机……不与人数相加）</label>{nowRow("gearN")}
+          <div class="fx2">
+            <input class="fld" id="uf_gear" aria-label="装备名称" defaultValue={typeof u.gear === "string" ? u.gear : ""} placeholder="如 坦克" list="uf_gears"
+              title="装备叫什么由你定。合计时名字相同的加在一起，不同的分开写" />
+            <datalist id="uf_gears">{gears.map(g => <option key={g} value={g} />)}</datalist>
+            <input class="fld" id="uf_gearn" aria-label="装备数量" type="number" min={0} step={1} defaultValue={numText(u.gearN)} placeholder="如 160"
+              title="出场时有多少件，动向里逐航点可改" />
+            <input class="fld" id="uf_gearfull" aria-label="装备满编" type="number" min={0} step={1} defaultValue={numText(u.gearFull)} placeholder="自动"
+              title="装备的满编；留空＝取左边的数量" />
+          </div>
+          {hasGear(u) && <label><input type="checkbox" id="uf_lead" checked={u.lead === "gear"}
+            onChange={e => commit({ lead: e.currentTarget.checked ? "gear" : "" })} /> 以装备为主：记号填充与标签看它</label>}</div>
         <div class="frow"><label for="uf_speed">速度 km/日（留空＝兵种默认 {kd.v}）</label>{nowRow("speed")}
           <input class="fld" id="uf_speed" type="number" min={1} step="any" defaultValue={u.speed ? String(u.speed) : ""} placeholder={`自动 ${kd.v}`}
             title={tac ? "行军可达性按它逐段校验（超速段在图上标红）" : "战略图只记不算：年尺度的行军账目不做逐段校验"} />

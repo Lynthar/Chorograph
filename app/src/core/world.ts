@@ -135,7 +135,10 @@ export function normalizeWorld(w: unknown): World {
       if (q[k] != null) { if (typeof q[k] === "string") q[k] = q[k].trim(); else delete q[k]; }
     /* 记号三键缺省不落盘：方块是缺省形状、满编只收正数、颜色只收 #rrggbb；认不得的删键＝按缺省画 */
     if (u.shape != null && u.shape !== "ci" && u.shape !== "tri") delete u.shape;
-    if (u.full != null) { const v = parseStrength(u.full); if (v != null) u.full = v; else delete u.full; }
+    for (const k of ["full", "gearN", "gearFull"] as const) if (u[k] != null) { const v = parseStrength(u[k]); if (v != null) u[k] = v; else delete u[k]; }
+    /* 装备名只收非空文本；以谁为主只认「gear」 */
+    if (u.gear != null) { const g = typeof u.gear === "string" ? u.gear.trim() : ""; if (g) u.gear = g; else delete u.gear; }
+    if (u.lead != null && u.lead !== "gear") delete u.lead;
     if (u.color != null && !(typeof u.color === "string" && HEX6.test(u.color))) delete u.color;
     for (const q of u.track) for (const [k, r] of [["arrL", ARR_L], ["arrW", ARR_W]] as const) if (q[k] != null) {
       const v = +q[k];

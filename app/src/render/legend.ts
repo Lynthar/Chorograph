@@ -4,7 +4,7 @@
 import { CERTAINTY, CERTAINTY_ORDER, EDGE_STYLE, hasTacMap, MARK_SHAPES, NODE_STYLE, NODE_TYPES, NOTE_MARKS, OP_KIND, UNIT_STATUS } from "../core/constants.ts";
 import { activeAt, opVisibleAt, ownerAt } from "../core/time.ts";
 import { tget } from "../core/util.ts";
-import { isModern, nodeVisionKm, radarKmOf, unitFacingAt, unitFactionAt, unitFireKmAt, unitFootKmAt, unitPos, unitRadarKmAt, unitShape, unitStateAt, unitVisionKmAt } from "../core/units.ts";
+import { isModern, nodeVisionKm, radarKmOf, unitFacingAt, unitFactionAt, unitFireKmAt, unitFootKmAt, unitMainAt, unitPos, unitRadarKmAt, unitShape, unitStateAt, unitVisionKmAt } from "../core/units.ts";
 import { detectedBy } from "../core/viewshed.ts";
 import type { Camera } from "../core/projection.ts";
 import { drawEdges, drawOp, edgeFaction } from "./edges.ts";
@@ -55,7 +55,7 @@ export function legendItems(world: World, T: number, layers?: Record<string, boo
     ...[...live, ...rings.flatMap(r => r.units)].map(u => unitFactionAt(u, T))
   ]);
   return {
-    facs: (world.factions || []).filter(f => whose.has(f.id)), units: live.length > 0, stats,
+    facs: (world.factions || []).filter(f => whose.has(f.id)), units: live.length > 0, gear: live.some(u => unitMainAt(u, T)?.gear), stats,
     shapes: used.filter(k => names[k]).map(k => ({ shape: k, name: names[k]! })), plain: used.filter(k => !names[k]),
     marks: (Object.keys(NOTE_MARKS) as NoteMark[]).filter(k => noted.has(k)),
     certs: CERTAINTY_ORDER.filter(k => marked.some(n => n.certainty === k) || edges.some(e => e.certainty === k)),
@@ -106,7 +106,7 @@ export function legendRows(it: ReturnType<typeof legendItems>, full: boolean): L
   for (const s of it.shapes) add("s:" + s.shape, s.name, (g, x, y) => mark(g, x + 8, y, s.shape));
   if (full && it.plain.length) add("p:" + it.plain, "形状：含义在设置「部队记号」里约定", (g, x, y) => it.plain.forEach((k, i) => mark(g, x + 4 + i * 8, y, k, 1, 1, 3.4)));
   if (it.units) {
-    add("fill", "填充：兵力（当前 ÷ 满编）", (g, x, y) => mark(g, x + 8, y, "sq", .5));
+    add(it.gear ? "fillGear" : "fill", `填充：兵力${it.gear ? "或装备" : ""}（当前 ÷ 满编）`, (g, x, y) => mark(g, x + 8, y, "sq", .5));
     add("depth", "深浅：士气", (g, x, y) => { mark(g, x + 5, y, "sq", 1, 1, 4.5); mark(g, x + 17, y, "sq", 1, .35, 4.5); });
   }
   /* 状态按记号角上的小图标列（旧档的对峙没有图标，只写在标签的状态词上，不用解码） */

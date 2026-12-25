@@ -17,13 +17,13 @@ export function unitSpeed(u: Unit): number { return +(u.speed || 0) || (unitKind
    绝不能悄悄弹回基线（打光的兵不会自己长回来）。故一律自当刻所在航点**向前回溯最近一次声明**。 ── */
 
 /** 逐航点存量的键 */
-export type TrackKey = "strength" | "speed" | "morale" | "altM" | "frontKm" | "depthKm" | "range" | "vision" | "radar";
+export type TrackKey = "strength" | "gearN" | "speed" | "morale" | "altM" | "frontKm" | "depthKm" | "range" | "vision" | "radar";
 /** 逐航点可改的文本属性 */
 export type TrackText = "org" | "faction";
-/** 存量的合法值域（与 editops.setUnitWaypointNum 落键的判据同源）：兵力整人 ≥1、速度任意正数（0.5 km/日的
+/** 存量的合法值域（与 editops.setUnitWaypointNum 落键的判据同源）：兵力整人 ≥1、装备 ≥0（0＝一件不剩）、速度任意正数（0.5 km/日的
     慢速推进是合法声明，按 ≥1 读会静默跳过它）、士气 ≥0（0＝崩溃是有意义的值）、飞行高度 ≥0（海拔，低于地面按地面） */
 const ge0 = (v: number): boolean => v >= 0;
-export const TRACK_OK: Record<TrackKey, (v: number) => boolean> = { strength: v => v >= 1, speed: v => v > 0, morale: ge0, altM: ge0,
+export const TRACK_OK: Record<TrackKey, (v: number) => boolean> = { strength: v => v >= 1, gearN: ge0, speed: v => v > 0, morale: ge0, altM: ge0,
   frontKm: ge0, depthKm: ge0, range: ge0, vision: ge0, radar: ge0 };   // 后五样的 0＝明写成没有
 /** 回溯 idx 及其之前最近一次合法声明的数值 */
 function trackNum(u: Unit, idx: number, key: TrackKey): number | null {
@@ -66,7 +66,7 @@ export function unitMoraleAt(u: Unit, T: number): number | null {
 export function unitInheritedAt(u: Unit, idx: number, key: TrackKey): number | null {
   const w = trackNum(u, idx - 1, key);
   if (w != null) return w;
-  if (key === "strength") return parseStrength(u.strength);
+  if (key === "strength" || key === "gearN") return parseStrength(u[key]);
   if (key === "speed") return unitSpeed(u);
   if (key === "morale" || key === "altM") return baseNum(u, key);
   if (key === "range") return unitFireKm(u) || null;
@@ -119,11 +119,43 @@ export function unitFull(u: Unit): number | null {
   const tr = u.track || [];
   return parseStrength(u.full) ?? parseStrength(u.strength) ?? (tr.length ? unitStrengthAt(u, tr[0].t) : null);
 }
-/** 记号填到几成：当前 ÷ 满编，超过按满；当前或满编无从可取＝满 */
-export function unitFillAt(u: Unit, T: number): number {
-  const cur = unitStrengthAt(u, T) || 0, full = unitFull(u) || 0;
-  return cur > 0 && full > 0 ? Math.min(1, cur / full) : 1;
+
+/* ── 装备：人数之外的一项数（坦克、船、飞机……名字自己填）。两样各记各的、从不相加，合计里装备再按名字分开 ── */
+
+/** 装备的名字；没填＝「装备」 */
+export function unitGear(u: Unit): string { return (typeof u.gear === "string" && u.gear.trim()) || "装备"; }
+/** 这支部队记没记装备：填了名字，或哪一处填了数量 */
+export function hasGear(u: Unit): boolean { return !!(typeof u.gear === "string" && u.gear.trim()) || u.gearN != null || (u.track || []).some(q => q.gearN != null); }
+/** 当刻的装备数：航点声明优先（0＝一件不剩），回落基线；没记＝null */
+export function unitGearAt(u: Unit, T: number): number | null { return trackNum(u, idxAt(u, T), "gearN") ?? parseStrength(u.gearN); }
+/** 装备满编：自己填的优先，否则取数量基线，再否则取入场时的；无从可取＝null */
+export function unitGearFull(u: Unit): number | null {
+  const tr = u.track || [];
+  return parseStrength(u.gearFull) ?? parseStrength(u.gearN) ?? (tr.length ? unitGearAt(u, tr[0].t) : null);
 }
+/** 当刻以哪个数为主（记号的填充与单支的标签读它）：设了以装备为主取装备，否则取人数；要取的那样没记就取另一样，都没记＝null */
+export function unitMainAt(u: Unit, T: number): { gear: boolean; cur: number; full: number } | null {
+  const men = unitStrengthAt(u, T), n = unitGearAt(u, T);
+  if (n != null && (u.lead === "gear" || men == null)) return { gear: true, cur: n, full: unitGearFull(u) || 0 };
+  return men == null ? null : { gear: false, cur: men, full: unitFull(u) || 0 };
+}
+/** 一件装备抵多少人：只拿来排先后与加权，不许进任何读数（现代装甲部队每辆坦克合 60–70 人） */
+const GEAR_MEN = 65;
+/** 当刻的份量（标签谁先占位、一摞谁当牌面、重心落在哪）：有人数取人数，只记了装备的折算；都没记＝0 */
+export function unitWeightAt(u: Unit, T: number): number { return unitStrengthAt(u, T) ?? (unitGearAt(u, T) ?? 0) * GEAR_MEN; }
+/** 几支合起来填到几成：各支为主的那个数按份量加权的 当前 ÷ 满编，超过按满；都无从可取＝满 */
+export function unitsFillAt(us: readonly Unit[], T: number): number {
+  let cur = 0, full = 0;
+  for (const u of us) {
+    const m = unitMainAt(u, T);
+    if (!m || !(m.full > 0)) continue;
+    const k = m.gear ? GEAR_MEN : 1;
+    cur += Math.min(m.cur, m.full) * k; full += m.full * k;
+  }
+  return full > 0 ? cur / full : 1;
+}
+/** 记号填到几成：为主的那个数 当前 ÷ 满编，超过按满；无从可取＝满 */
+export function unitFillAt(u: Unit, T: number): number { return unitsFillAt([u], T); }
 /** 当刻状态：航点上写的优先（旧档的对峙照读）；没写而正在走的＝行进；都不是＝null */
 export function unitStateAt(u: Unit, T: number): string | null {
   return unitStatusAt(u, T) || (unitLegAt(u, T) ? "march" : null);
@@ -159,6 +191,24 @@ export function fmtStrength(v: unknown): string {
   const n = typeof v === "number" && isFinite(v) ? v : 0;
   if (n <= 0) return "";
   return n >= 10000 ? `${+(n / 10000).toFixed(2)}万` : String(+n.toFixed(2));
+}
+const fmtCount = (n: number): string => fmtStrength(n) || "0";
+/** 一支部队当刻的兵力与装备各怎么写（「1.41万」「坦克 81」）；没记的那样＝空串。ofFull＝不满 98% 时写成「当前 / 满编」 */
+export function unitForce(u: Unit, T: number, ofFull = false): { men: string; gear: string } {
+  const say = (v: number, full: number | null): string => fmtCount(v) + (ofFull && full && v < full * .98 ? ` / ${fmtCount(full)}` : "");
+  const men = unitStrengthAt(u, T), n = unitGearAt(u, T);
+  return { men: men == null ? "" : say(men, unitFull(u)), gear: n == null ? "" : `${unitGear(u)} ${say(n, unitGearFull(u))}` };
+}
+/** 几支合起来的写法：人数归人数，装备按名字分开、多的在前；没记的不写 */
+export function unitsForce(us: readonly Unit[], T: number): { men: string; gear: string } {
+  let men = 0;
+  const gear = new Map<string, number>();
+  for (const u of us) {
+    men += unitStrengthAt(u, T) ?? 0;
+    const n = unitGearAt(u, T);
+    if (n != null) gear.set(unitGear(u), (gear.get(unitGear(u)) ?? 0) + n);
+  }
+  return { men: fmtStrength(men), gear: [...gear].sort((a, b) => b[1] - a[1]).map(([名, n]) => `${名} ${fmtCount(n)}`).join(" · ") };
 }
 /** 部队火力半径（km）：单值 range 优先；旧多圈 ranges（v0.14 遗留）只读回退取首条（表单保存时归一） */
 export function unitFireKm(u: Unit): number {

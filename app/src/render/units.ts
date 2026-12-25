@@ -1,9 +1,9 @@
-/* 部队渲染：记号（方块 / 圆 / 三角：填充＝兵力，深浅＝士气）、阵位的前沿线、一摞与军级记号、朝向箭头、状态小图标、
+/* 部队渲染：记号（方块 / 圆 / 三角：填充＝兵力或装备，深浅＝士气）、阵位的前沿线、一摞与军级记号、朝向箭头、状态小图标、
    选中部队的全程路线、火力/视野/雷达圈与各手柄。日戳 T 即 yearNow。各绘制函数按单相机工作——由 overlay 的世界拷贝循环逐拷贝调用；
    摆位与拾取在 unitlayout，标签在 unitlabels。 */
 import { project, projectSeq, visibleWorldCopies, type Camera } from "../core/projection.ts";
 import { kmPerDeg, lonCos } from "../core/geo.ts";
-import { fmtStrength, isCmd, isModern, arcDegOf, nodeVisionKm, rangeDirect, unitArrowAt, unitFacingAt, unitFillAt, unitFactionAt, unitFireDirect, unitFireKmAt, unitFull, unitLegAt, unitMoraleAt, unitPos, radarKmOf, unitRadarKmAt, unitShape, unitStateAt, unitStrengthAt, unitVisionKmAt, type Leg } from "../core/units.ts";
+import { isCmd, isModern, arcDegOf, nodeVisionKm, rangeDirect, unitArrowAt, unitFacingAt, unitFillAt, unitFactionAt, unitFireDirect, unitFireKmAt, unitForce, unitLegAt, unitMainAt, unitMoraleAt, unitPos, radarKmOf, unitRadarKmAt, unitsFillAt, unitsForce, unitShape, unitStateAt, unitVisionKmAt, unitWeightAt, type Leg } from "../core/units.ts";
 import { maskCoverage, maskOutline } from "./maskraster.ts";
 import { segInView, type Pt } from "../core/geometry.ts";
 import { simplifyLine } from "../core/geojson.ts";
@@ -28,13 +28,11 @@ function boxColor(world: World, u: Unit, T: number): string {
 const PAPER_EDGE = "rgba(251,247,234,.85)";
 /** 记号里没填到的部分 */
 const PAPER = [251, 247, 234], PAPER_FILL = "rgba(251,247,234,.95)";
-const strOf = (u: Unit, T: number): number => +(unitStrengthAt(u, T) as number) || 0;
 /** 短名：去掉全角括号里的注 */
 const shortName = (u: Unit): string => { const n = u.名称 || "部队"; return n.replace(/（[^）]*）/g, "") || n; };
 
 /* ── 兵力与士气怎么读成画法 ── */
 
-const fullOf = (u: Unit): number => unitFull(u) || 0;
 /** 颜色的浓度：士气 100 最深、0 约两成，没填按最深 */
 function moraleK(u: Unit, T: number): number {
   const m = unitMoraleAt(u, T);
@@ -137,7 +135,7 @@ export function drawBarBody(ctx: CanvasRenderingContext2D, pts: [number, number]
   ctx.restore();
 }
 
-/** 一摞里兵力最大的那支不是指挥部的成员 */
+/** 一摞里份量最大的那支不是指挥部的成员 */
 const leadOf = (k: UnitStack): UnitSpot => k.members.find(s => !isCmd(s.u)) || k.members[0];
 /** 一摞整体的状态：全员溃退＝溃退，有人交战＝交战，否则过半的那一种 */
 function stackState(body: UnitSpot[], T: number): string | null {
@@ -149,15 +147,11 @@ function stackState(body: UnitSpot[], T: number): string | null {
   for (const [q, v] of cnt) if (v > n) { best = q; n = v; }
   return best && n * 2 >= sts.length ? best : null;
 }
-/** 一摞：牌面是兵力最大那支的形状，右上露出两层，右下写 ×N（N 不计指挥部）。填充＝各支当前之和 ÷ 满编之和，浓度按兵力加权 */
+/** 一摞：牌面是兵力最大那支的形状，右上露出两层，右下写 ×N（N 不计指挥部）。填充与浓度都按各支的份量加权 */
 function drawStack(ctx: CanvasRenderingContext2D, k: UnitStack, col: string, T: number, st: string | null): void {
   const { x, y, r } = k, step = stackStep(k), body = k.members.filter(s => !isCmd(s.u)), shape = unitShape(leadOf(k).u), dark = darkOf(col);
-  let cur = 0, full = 0, kw = 0, w = 0;
-  for (const s of body) {
-    const c = strOf(s.u, T), f = fullOf(s.u), wt = Math.max(c, 1);
-    if (c > 0 && f > 0) { cur += Math.min(c, f); full += f; }
-    kw += moraleK(s.u, T) * wt; w += wt;
-  }
+  let kw = 0, w = 0;
+  for (const s of body) { const wt = Math.max(unitWeightAt(s.u, T), 1); kw += moraleK(s.u, T) * wt; w += wt; }
   const mk = w > 0 ? kw / w : 1;
   ctx.save();
   for (const o of [2 * step, step]) {
@@ -167,7 +161,7 @@ function drawStack(ctx: CanvasRenderingContext2D, k: UnitStack, col: string, T: 
     ctx.restore();
   }
   ctx.restore();
-  drawMark(ctx, x, y, r, { shape, col, fill: full > 0 ? cur / full : 1, k: mk, st, sel: false });
+  drawMark(ctx, x, y, r, { shape, col, fill: unitsFillAt(body.map(s => s.u), T), k: mk, st, sel: false });
   ctx.save();
   ctx.font = "bold 11px system-ui,sans-serif"; ctx.textAlign = "left"; ctx.textBaseline = "middle"; ctx.lineJoin = "round";
   ctx.lineWidth = 3; ctx.strokeStyle = "rgba(255,255,255,.92)"; ctx.strokeText(`×${body.length}`, x + r + 3, y + r - 2);
@@ -331,7 +325,7 @@ function iconAt(x: number, y: number, r: number, d: [number, number] | null, sta
 
 export interface UnitDrawOpts {
   handleUnit?: string | null;      // 编辑态选中部队 id → 它的朝向箭头尖外画拖动手柄（调用方已并编辑态门）
-  labels?: boolean;                 // 地名标签层（部队名·兵力）
+  labels?: boolean;                 // 地名标签层（部队名·兵力或装备）
   sel?: ReadonlySet<string> | null; // 选中与框选的部队 id（泥金光晕、全程路线、标签必出）；与摆位、拾取用的是同一个集合
   legs?: Map<string, Leg[]>;        // 可达性预算（外壳缓存；缺省=不标超速）
   labelField?: LabelField;          // 帧内标签避让场（与地名/标注共用）；缺省=不避让
@@ -356,11 +350,12 @@ function claimEdge(f: LabelField, cam: Camera, a: number[], b: number[]): void {
 }
 
 /** 画部队的记号与标签（单相机；overlay 拷贝循环内、地名之后调）。记号压在地点之上，标签让地名：
-    记号、朝向箭头与状态图标先占位，标签随后按兵力大小依次放，放不下不画（选中的必出）。
+    记号、朝向箭头与状态图标先占位，标签随后按份量大小依次放，放不下不画（选中的必出）。
     状态画在记号的外框、箭头的样式与记号角上的小图标上；旧档的对峙没有图标，写在标签的状态词上。 */
 export function drawUnits(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta | undefined, world: World, T: number, lay: UnitLayout, opts: UnitDrawOpts = {}): void {
   const f = opts.labelField, isSel = (u: Unit): boolean => !!opts.sel && opts.sel.has(u.id);
   const claim = (b: Box): void => { if (f) f.claim({ x: b.x0, y: b.y0, w: b.x1 - b.x0, h: b.y1 - b.y0 }); };
+  const tail = (...ts: string[]): string => { const t = ts.filter(Boolean).join(" · "); return t && " " + t; };
   /** 标签上的状态词：只给没有图标的旧状态 */
   const chipOf = (st: string | null | undefined): { t: string; c: string } | null => { const sd = tget(UNIT_STATUS, st); return sd && sd.old ? { t: sd.名, c: sd.color } : null; };
   const icon = (x: number, y: number, r: number, d: [number, number] | null, st: string | null, stack: boolean): void => {
@@ -372,7 +367,8 @@ export function drawUnits(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta
     const seen = opts.detect ? detectedBy(opts.detect.get(u.id)) : [];
     if (seen.length) drawDetectHalo(ctx, x, y, foot, observerColor(world, T, seen.find(r => r.ring === "radar") || seen[0]), seen.some(r => r.ring === "radar"));
   };
-  const sumOf = (ss: UnitSpot[]): string => { const t = fmtStrength(ss.reduce((a, s) => a + strOf(s.u, T), 0)); return t ? ` ${t}` : ""; };
+  /** 一摞与组的标签：名字加合计；带装备的字长，放不下时只写名字 */
+  const sumLabel = (名: string, ss: UnitSpot[]): Pick<UnitLabel, "text" | "short"> => { const { men, gear } = unitsForce(ss.map(s => s.u), T); return { text: 名 + tail(men, gear), ...(gear ? { short: 名 } : {}) }; };
   const labels: UnitLabel[] = [];
   /** 一支单画的部队：记号、朝向箭头、状态图标、探测圈，连同它的标签请求 */
   const one = (s: UnitSpot, lifted: boolean): void => {
@@ -385,9 +381,10 @@ export function drawUnits(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta
     claim(spotBox(s));
     icon(mx, my, r, a ? a.d : null, st, false);
     halo(u, mx, my, s.foot);
-    const inG = lay.grouped.has(u.id), cur = strOf(u, T), full = fullOf(u);
-    const str = selMe && cur > 0 && full > 0 && cur < full * .98 ? `${fmtStrength(cur)} / ${fmtStrength(full)}` : fmtStrength(unitStrengthAt(u, T));
-    labels.push({ text: shortName(u) + (str && (!inG || selMe) ? ` ${str}` : ""), chip: chipOf(st), col, pri: isCmd(u) ? 4e8 : cur || 4000, box: spotBox(s), force: selMe });
+    const { men, gear } = unitForce(u, T, selMe), byGear = !!unitMainAt(u, T)?.gear;
+    /* 单支只写为主的那个数，选中的两样都写；圈进组里的由组的标签写合计 */
+    const nums = selMe ? byGear ? tail(gear, men) : tail(men, gear) : lay.grouped.has(u.id) ? "" : tail(byGear ? gear : men);
+    labels.push({ text: shortName(u) + nums, chip: chipOf(st), col, pri: isCmd(u) ? 4e8 : unitWeightAt(u, T) || 4000, box: spotBox(s), force: selMe });
   };
   for (const s of lay.lifted) drawTrail(ctx, cam, boxColor(world, s.u, T), s.u, T, s.p, opts.legs && opts.legs.get(s.u.id));
   for (const s of lay.singles) one(s, false);
@@ -400,11 +397,11 @@ export function drawUnits(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta
     icon(k.x, k.y, k.r, la ? la.d : null, st, true);
     const seen = k.members.find(s => opts.detect && detectedBy(opts.detect.get(s.u.id)).length);
     if (seen) halo(seen.u, k.x, k.y, [[bx.x0, bx.y0], [bx.x1, bx.y0], [bx.x1, bx.y1], [bx.x0, bx.y1]]);
-    labels.push({ text: (k.org || `${shortName(body[0].u)} 等 ${body.length} 支`) + sumOf(k.members), chip: chipOf(st), col, pri: 5e8 + k.members.reduce((a, s) => a + strOf(s.u, T), 0), bold: !!k.org, far: true, box: bx });
+    labels.push({ ...sumLabel(k.org || `${shortName(body[0].u)} 等 ${body.length} 支`, k.members), chip: chipOf(st), col, pri: 5e8 + k.members.reduce((a, s) => a + unitWeightAt(s.u, T), 0), bold: !!k.org, far: true, box: bx });
   }
   for (const s of lay.lifted) one(s, true);
   if (!opts.labels) return;
-  for (const g of lay.groups) labels.push({ text: g.org + sumOf(g.members), chip: null, col: boxColor(world, g.members[0].u, T), pri: 1e9, box: footBox(g.hull), bold: true, far: true });
+  for (const g of lay.groups) labels.push({ ...sumLabel(g.org, g.members), chip: null, col: boxColor(world, g.members[0].u, T), pri: 1e9, box: footBox(g.hull), bold: true, far: true });
   placeUnitLabels(ctx, f, labels);
 }
 

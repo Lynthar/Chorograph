@@ -40,7 +40,7 @@ export const spanIssue = (o: { since?: unknown; until?: unknown }, when: WhenTex
   ? `起讫倒置（起 ${when(o.since)} ≥ 讫 ${when(o.until)}），该项在任何时刻都不会出现` : null;
 
 /** 航点上各样存量的叫法（校验提示用） */
-const TRACK_NAME: Record<TrackKey, string> = { strength: "兵力", speed: "速度", morale: "士气", altM: "飞行高度", frontKm: "正面", depthKm: "纵深", range: "火力半径", vision: "视野半径", radar: "雷达半径" };
+const TRACK_NAME: Record<TrackKey, string> = { strength: "兵力", gearN: "装备数", speed: "速度", morale: "士气", altM: "飞行高度", frontKm: "正面", depthKm: "纵深", range: "火力半径", vision: "视野半径", radar: "雷达半径" };
 const KM_NAME = { ...TRACK_NAME, radiusKm: "范围半径" };
 /** 当文本用的键的叫法（校验提示用）；不在表里的照键名写 */
 const TEXT_NAME: Record<string, string> = { link: "笔记链接", troop: "作战线的部队", label: "作战线的标注", result: "结果", name: "战术图名" };
@@ -205,7 +205,9 @@ function objectChecks(F: Report, W: Report, hasFaction: (id: string) => boolean,
     refFaction(`${p}.faction`, u.faction);
     if (u.org != null && typeof u.org !== "string") W(`${p}.org`, "上级不是文本，将被忽略");
     if (u.shape != null && u.shape !== "ci" && u.shape !== "tri" && u.shape !== "sq") W(`${p}.shape`, `未知记号形状「${String(u.shape)}」，按方块画`);
-    if (u.full != null && parseStrength(u.full) == null) W(`${p}.full`, "满编不是正数，将被忽略");
+    for (const [k, 名] of [["full", "满编"], ["gearN", "装备数"], ["gearFull", "装备满编"]] as const) if (u[k] != null && parseStrength(u[k]) == null) W(`${p}.${k}`, `${名}不是正数，将被忽略`);
+    if (u.gear != null && typeof u.gear !== "string") W(`${p}.gear`, "装备名不是文本，将被忽略");
+    if (u.lead != null && u.lead !== "gear") W(`${p}.lead`, "认不得以哪个数为主，按人数算");
     if (u.color != null && !(typeof u.color === "string" && HEX6.test(u.color))) W(`${p}.color`, "部队颜色不是 #rrggbb，按派系色画");
     checkKm(p, u); checkRanges(p, u.ranges);
     if (u.ranges != null && !Array.isArray(u.ranges)) W(`${p}.ranges`, "火力圈不是数组，打开时将被丢弃");

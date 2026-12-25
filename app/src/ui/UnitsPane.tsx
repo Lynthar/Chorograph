@@ -7,7 +7,7 @@
    战术图另有「线」一节：防线、轨迹、补给线与开火线是独立的线（world.ops），在这里直接画；战略图的作战线挂在战役事件点上、在事件点表单里画。 */
 import { calOf, fmtWhenRange } from "../core/calendar.ts";
 import { OP_KIND } from "../core/constants.ts";
-import { fmtStrength, marchStamped, unitKind, unitMoraleAt, unitPos, unitSpeedAt, unitStrengthAt, unitFactionAt } from "../core/units.ts";
+import { marchStamped, unitForce, unitKind, unitMoraleAt, unitPos, unitSpeedAt, unitFactionAt } from "../core/units.ts";
 import { addUnitUnplaced } from "../app/editops.ts";
 import { editVerSig, flyReqSig, isTacSig, marchCheckSig, marchReqSig, modeSig, mutateWorld, opDrawSig, opSelSig, selSig, selectOp, setMode, showToast, startOpDraw, worldSig, yearSig } from "../app/state.ts";
 import { activeAt } from "../core/time.ts";
@@ -134,7 +134,7 @@ export function UnitsPane() {
             const k = unitKind(u);
             const fid = unitFactionAt(u, T), f = fid ? world.factions.find(x => x.id === fid) : null;
             const isSel = !!(sel && sel.kind === "unit" && sel.id === u.id);
-            const strength = fmtStrength(unitStrengthAt(u, T));
+            const { men, gear } = unitForce(u, T);
             const morale = unitMoraleAt(u, T);
             const unplaced = !(u.track || []).length;
             const bad = badLegs.get(u.id);
@@ -151,7 +151,7 @@ export function UnitsPane() {
                 onClick={() => goUnit(u, T)}>
                 <span class="bs" style={own ? { background: own, color: inkOn(own) } : { background: "var(--tg-kind)" }}>{k ? k.glyph : "旅"}</span>
                 <span class="un"><b>{unitName(u)}</b>
-                  <span>{strength ? strength + " · " : ""}{morale != null ? `士气 ${morale} · ` : ""}{unitSpeedAt(u, T)} km/日{unplaced ? " · 未入场·拖入地图放置" : ` · ${u.track.length} 航点`}{bad ? <i class="bad" title={`${bad} 段行程有问题，见上面的核对结果`}> ⚠</i> : null}</span></span>
+                  <span>{men && men + " · "}{gear && gear + " · "}{morale != null ? `士气 ${morale} · ` : ""}{unitSpeedAt(u, T)} km/日{unplaced ? " · 未入场·拖入地图放置" : ` · ${u.track.length} 航点`}{bad ? <i class="bad" title={`${bad} 段行程有问题，见上面的核对结果`}> ⚠</i> : null}</span></span>
               </button>
             );
           })}

@@ -1,7 +1,7 @@
 /* 部队在屏上怎么摆：各支的记号（方块 / 圆 / 三角）与前沿线、同处并成的一摞、同一上级并成的军级记号、
    同一上级挨着的前沿线圈成的一组。绘制与拾取共用这一份——点你看得见的那一个。 */
 import { minDppFor, project, visibleWorldCopies, type Camera } from "../core/projection.ts";
-import { footCornersLL, isCmd, unitFacingAt, unitFactionAt, unitFootKmAt, unitOrgAt, unitPos, unitShape, unitStrengthAt, type UnitPos } from "../core/units.ts";
+import { footCornersLL, isCmd, unitFacingAt, unitFactionAt, unitFootKmAt, unitOrgAt, unitPos, unitShape, unitWeightAt, type UnitPos } from "../core/units.ts";
 import { pointInPoly } from "../core/geometry.ts";
 import type { MarkShape, Meta, Unit, World } from "../core/types.ts";
 
@@ -35,7 +35,7 @@ export interface UnitSpot {
   /** 记号沿自己的前沿线挪了多少（前缘向量的倍数，让开别的记号）；没挪＝不带 */
   sl?: number;
 }
-/** 一摞：members 按兵力从大到小（点选轮换的次序）；org 非空＝军级记号，位置在成员的兵力加权中心 */
+/** 一摞：members 按份量（core/units.unitWeightAt）从大到小（点选轮换的次序）；org 非空＝军级记号，位置在成员按份量加权的中心 */
 export interface UnitStack { members: UnitSpot[]; x: number; y: number; org: string; hull: [number, number][] | null; /** 牌面的半径 */ r: number }
 export interface UnitGroup { members: UnitSpot[]; hull: [number, number][]; org: string }
 export interface UnitLayout {
@@ -155,7 +155,7 @@ export function layoutUnits(cam: Camera, meta: Meta | undefined, world: World, T
   const spots = unitSpots(cam, meta, world, T), R = markRadius(cam, meta);
   const out: UnitLayout = { singles: [], stacks: [], groups: [], grouped: new Set(), lifted: [] };
   const n = new Map<UnitSpot, number>();
-  for (const s of spots) n.set(s, +(unitStrengthAt(s.u, T) as number) || 0);
+  for (const s of spots) n.set(s, unitWeightAt(s.u, T));
   const boxes = spots.filter(s => !s.foot).sort((a, b) => n.get(b)! - n.get(a)!);
   const used = new Set<UnitSpot>();
   const enough = (ms: UnitSpot[]): boolean => ms.filter(s => !isCmd(s.u)).length >= 2;

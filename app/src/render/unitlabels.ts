@@ -6,6 +6,8 @@ import type { Box } from "./unitlayout.ts";
 
 export interface UnitLabel {
   text: string;
+  /** 全文哪儿都放不下时改放这几个字；缺键＝放不下就不画 */
+  short?: string;
   /** 状态词与它的颜色 */
   chip: { t: string; c: string } | null;
   col: string;
@@ -49,14 +51,19 @@ function drawText(ctx: CanvasRenderingContext2D, r: UnitLabel, x: number, y: num
 export function placeUnitLabels(ctx: CanvasRenderingContext2D, f: LabelField | undefined, reqs: UnitLabel[]): UnitLabel[] {
   const order = (a: UnitLabel, b: UnitLabel): number => +(!!b.force) - +(!!a.force) || b.pri - a.pri;
   const sorted = reqs.slice().sort(order), shown: UnitLabel[] = [];
-  for (const r of sorted) {
-    const w = sizeOf(ctx, r), h = LINE_H, cx = (r.box.x0 + r.box.x1) / 2, cy = (r.box.y0 + r.box.y1) / 2, bw = r.box.x1 - r.box.x0, bh = r.box.y1 - r.box.y0;
+  for (const q of sorted) {
+    let r = q, w = sizeOf(ctx, r);
+    const h = LINE_H, cx = (r.box.x0 + r.box.x1) / 2, cy = (r.box.y0 + r.box.y1) / 2, bw = r.box.x1 - r.box.x0, bh = r.box.y1 - r.box.y0;
     const rings = r.far ? RINGS_FAR : RINGS;
-    let pos: { x: number; y: number; lead: boolean } | null = null;
-    for (let ri = 0; ri < rings.length && !pos; ri++) for (const [dx, dy] of DIRS) {
-      const x = cx + dx * (bw / 2 + w / 2 + rings[ri]) - w / 2, y = cy + dy * (bh / 2 + h / 2 + rings[ri]) - h / 2;
-      if (!f || f.tryPlace({ x, y, w, h })) { pos = { x, y, lead: ri >= 1 }; break; }
-    }
+    const seek = (): { x: number; y: number; lead: boolean } | null => {
+      for (let ri = 0; ri < rings.length; ri++) for (const [dx, dy] of DIRS) {
+        const x = cx + dx * (bw / 2 + w / 2 + rings[ri]) - w / 2, y = cy + dy * (bh / 2 + h / 2 + rings[ri]) - h / 2;
+        if (!f || f.tryPlace({ x, y, w, h })) return { x, y, lead: ri >= 1 };
+      }
+      return null;
+    };
+    let pos = seek();
+    if (!pos && r.short) { r = { ...r, text: r.short }; w = sizeOf(ctx, r); pos = seek(); }
     if (!pos && r.force) { pos = { x: cx - w / 2, y: r.box.y1 + 3, lead: false }; if (f) f.claim({ x: pos.x, y: pos.y, w, h }); }
     if (!pos) continue;
     if (pos.lead && r.far) {

@@ -7,7 +7,7 @@ import { ARM_NAME, ARR_L, ARR_W, CERTAINTY, DECOR, EDGE_STYLE, EVENT_TYPES, hasT
 import { TAC_CARRY_TIP, TAC_DIA_KM, TAC_DIA_TIP } from "../core/tactical.ts";
 import { edgeLenKm, polylineKm } from "../core/geometry.ts";
 import { calOf, fmtT, fmtWhen, fmtWhenForm } from "../core/calendar.ts";
-import { arrowMul, fmtStrength, isModern, arcDegOf, nodeEyeM, nodeVisionKm, rangeDirect, unitAltAt, unitArm, unitEyeM, type TrackKey, unitFacingAt, unitFireDirect, unitFireKm, unitFootKm, unitInheritedAt, unitKind, unitMoraleAt, unitPos, radarKmOf, radarMOf, radarTgtMOf, unitSpeedAt, unitStateAt, unitStrengthAt, unitOrg, unitFactionAt, unitOrgAt, unitFireKmAt, unitVisionKmAt, unitRadarKmAt, unitFootKmAt, unitInheritedText, marchStamped, type Leg } from "../core/units.ts";
+import { arrowMul, hasGear, isModern, arcDegOf, nodeEyeM, nodeVisionKm, rangeDirect, unitAltAt, unitArm, unitEyeM, type TrackKey, unitFacingAt, unitFireDirect, unitFireKm, unitFootKm, unitForce, unitGear, unitGearAt, unitInheritedAt, unitKind, unitMoraleAt, unitPos, radarKmOf, radarMOf, radarTgtMOf, unitSpeedAt, unitStateAt, unitOrg, unitFactionAt, unitOrgAt, unitFireKmAt, unitVisionKmAt, unitRadarKmAt, unitFootKmAt, unitInheritedText, marchStamped, type Leg } from "../core/units.ts";
 import { activeAt, fmtPeriod, ownerAt, paintLayersAt } from "../core/time.ts";
 import { fmtKm, inkOn, tget } from "../core/util.ts";
 import type { Decor, Edge, Faction, TrackPt, Unit, World, WorldNode } from "../core/types.ts";
@@ -286,7 +286,7 @@ function EdgeCard({ e, idx, world }: { e: Edge; idx: number; world: World }) {
 /** 动向里「更多」一行的五个数值格：键、名、填 0 时的说法 */
 const MORE_NUM = [["frontKm", "正面", "收起阵形"], ["depthKm", "纵深", "纵深按正面算"], ["range", "火力", "没有火力"], ["vision", "视野", "没有视野"], ["radar", "雷达", "没有雷达"]] as const;
 /** 动向数值格的名字（回执与可及名称用） */
-const TRACK_NAME: Record<TrackKey, string> = { strength: "兵力", speed: "速度", morale: "士气", altM: "高度", ...Object.fromEntries(MORE_NUM.map(([k, 名]) => [k, 名])) } as Record<TrackKey, string>;
+const TRACK_NAME: Record<TrackKey, string> = { strength: "兵力", gearN: "装备", speed: "速度", morale: "士气", altM: "高度", ...Object.fromEntries(MORE_NUM.map(([k, 名]) => [k, 名])) } as Record<TrackKey, string>;
 /** 阵营下拉里「无所属」的选项值（派系 id 不会是它；空值留给「沿用」） */
 const NO_FAC = "::none";
 /** 航点动向（editable=编辑态：改完一格即存，留空＝沿用上一次声明或回到自动判定，见各格占位符）。格的 id＝tk行号_键 */
@@ -311,6 +311,8 @@ function TrackList({ u, editable }: { u: Unit; editable: boolean }) {
     for (const [k, 名, none] of MORE_NUM) { const v = q[k]; if (typeof v === "number" && v >= 0) out.push(v > 0 ? `${名} ${v} km` : none); }
     return out.join(" · ");
   };
+  /** 数值格的名字：装备那一格写它自己的名字 */
+  const trackName = (k: TrackKey): string => k === "gearN" ? unitGear(u) : TRACK_NAME[k];
   const noFire = !!(unitKind(u) || {} as { noFire?: boolean }).noFire, modern = isModern(world.meta);
 
   const edit = (fn: (w: World) => void): boolean => commitEdit("unit", w => (w.units || []).find(x => x.id === u.id), (_, w) => fn(w));
@@ -351,7 +353,7 @@ function TrackList({ u, editable }: { u: Unit; editable: boolean }) {
       return edit(w => { setUnitWaypointArrow(w, u.id, i, key, v); });
     }
     const k = key as TrackKey, why = trackNumIssue(k, v, bad);
-    if (why) { noteFormWarn(`${TRACK_NAME[k]}${why}　没有存`); return false; }
+    if (why) { noteFormWarn(`${trackName(k)}${why}　没有存`); return false; }
     if (k === "morale" && parseFloat(v) > 100) noteFormWarn("士气最高 100　已按 100 存");
     return edit(w => { setUnitWaypointNum(w, u.id, i, k, v); });
   };
@@ -366,7 +368,7 @@ function TrackList({ u, editable }: { u: Unit; editable: boolean }) {
 
   /** 一个存量数值格：留空＝沿用（不是回默认），占位符写沿用的是多少 */
   const num = (i: number, key: TrackKey, unit: string, none?: string) => {
-    const v = track[i][key], cur = unitInheritedAt(u, i, key), 名 = TRACK_NAME[key];
+    const v = track[i][key], cur = unitInheritedAt(u, i, key), 名 = trackName(key);
     return (
       <span key={key} class="wpc">{名}
         <input class="fld" type="number" min={0} step="any" id={`tk${i}_${key}`} aria-label={`航点 ${i + 1} · ${名} ${unit}`}
@@ -381,13 +383,14 @@ function TrackList({ u, editable }: { u: Unit; editable: boolean }) {
   const jump = (q: TrackPt) => <button type="button" class="link time" title="时间轴跳到这一刻" onClick={() => { yearSig.value = q.t; }}>{fmtWhen(cal, tac, q.t)}</button>;
   /* 战场尺度的逐航点控件（坐标微调/状态/朝向/逐航点存量）只在战术图出——战略图的部队是基础摆件，
      动向只保留「看得见的年份+位置」与删除（误记一笔总得能清掉，改写则直接再拖一次）。 */
-  const full = editable && tac;
+  const full = editable && tac, gear = hasGear(u);
   const body = (
     <div {...form} data-own="" style={{ display: "contents" }}>
       {track.length === 0 && <div class="sub">{canWrite() ? "还没放到图上：在「军」面板里把它那一行拖到地图上" : "没有航点"}</div>}
       {track.map((q, i) => {
         const L = legs.find(g => g.i === i), nth = `航点 ${i + 1} · `, decl = tac ? declText(q) : "", more = full && open.has(q.t);
         const said = decl && !more && <div class="sub">自此：{decl}</div>;
+        const kmh = hourly && q.speed! > 0 && <span class="wpc" title={dayNote(cal.hpd)}>{marchKmh(q.speed!, cal.hpd)}</span>;
         if (!full) return (
           <div key={keyOf(q.t)} class="kv">
             {jump(q)} · {shownLon(world.meta, q.lon)}°, {q.lat}°
@@ -431,10 +434,11 @@ function TrackList({ u, editable }: { u: Unit; editable: boolean }) {
                 </span>
               ))}
             </div>
-            {/* 时速的短注落在速度正下方的空格里：有它没它行数一样 */}
+            {/* 两列一行：时速的短注恒在速度正下方那一格 */}
             <div class="wp-2">
-              {num(i, "strength", "人")}{num(i, "speed", "km/日")}{num(i, "morale", "0–100")}{air && num(i, "altM", "海拔 m")}
-              {hourly && q.speed! > 0 && <span class="wpc" title={dayNote(cal.hpd)}>{marchKmh(q.speed!, cal.hpd)}</span>}
+              {num(i, "strength", "人")}{num(i, "speed", "km/日")}
+              {gear && <>{num(i, "gearN", "数量", "一件不剩")}{kmh}</>}
+              {num(i, "morale", "0–100")}{air && num(i, "altM", "海拔 m")}{!gear && kmh}
             </div>
             {said}
             {/* 上级、阵营、阵形与各圈半径也是存量：留空＝沿用；数值填 0、上级填「无」、阵营选「无所属」＝明写成没有 */}
@@ -473,7 +477,7 @@ function UnitCard({ u, world }: { u: Unit; world: World }) {
   const p = unitPos(u, T);
   const legs = unitLegsSig.value.get(u.id) || [];
   const bad = legs.filter(L => !L.ok), forced = legs.filter(isForced).length;
-  const strength = fmtStrength(unitStrengthAt(u, T));
+  const { men } = unitForce(u, T), gearN = unitGearAt(u, T);
   const morale = unitMoraleAt(u, T);
   const march = <>
     {bad.length > 0 && <div class="err">⚠ {bad.length} 段行程超出速度上限（图上标红）{canWrite() ? "：拉长间隔、绕开险地或调整速度" : ""}</div>}
@@ -498,7 +502,8 @@ function UnitCard({ u, world }: { u: Unit; world: World }) {
       </div>
       <div class="kv2">
         {unitOrgAt(u, T) && <><b>上级</b><span>{unitOrgAt(u, T)}</span></>}
-        {strength && <><b>兵力</b><span class="num">{strength}</span></>}
+        {men && <><b>兵力</b><span class="num">{men}</span></>}
+        {gearN != null && <><b>{unitGear(u)}</b><span class="num">{gearN}</span></>}
         {morale != null && <><b>士气</b><span class="num">{morale} / 100</span></>}
         <b>速度</b><span class="num">{unitSpeedAt(u, T)} km/日 · {tget(ARM_NAME, unitArm(u)) || "陆行"}</span>
         <b>当前（{fmtWhen(cal, tac, T)}）</b><span class="num">{p ? `${geoLon(world.meta, p.lon).toFixed(3)}° · ${p.lat.toFixed(3)}°` : "未入场 / 已离场"}</span>
