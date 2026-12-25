@@ -4,7 +4,7 @@
 import { ALL_KINDS, ARR_L, ARR_W, LEGACY_KIND, LEGACY_TYPE, ERODE_STAMP, EVENT_TYPES, MARK_PX, MARK_SHAPES, MZ_MAX, OP_W, UNIT_KINDS } from "./constants.ts";
 import { autoGridN, gridGeom } from "./grid.ts";
 import { gen2Params, gen2Rivers, isGen2, type GenRiver } from "./gen2.ts";
-import { MARCH_STAMP, parseStrength } from "./units.ts";
+import { MARCH_STAMP, marchKnown, parseStrength } from "./units.ts";
 import { phasesOf, spanOk, timeOver, TIME_MAX } from "./time.ts";
 import { HEX6, hexRGB, noText, overMag, tget } from "./util.ts";
 import { DEFAULT_BBOX, type BBox, type CalendarCfg, type Climate, type Edge, type GenStyle, type Meta, type TerrainMode, type World, type WorldModel } from "./types.ts";
@@ -67,7 +67,7 @@ export function normalizeWorld(w: unknown): World {
   }
   // 侵蚀的版本章只收认得的值：别的删键＝按没盖章的旧图处理
   if (o.meta.erodeVer != null && o.meta.erodeVer !== ERODE_STAMP) delete o.meta.erodeVer;
-  if (o.meta.marchVer != null && o.meta.marchVer !== MARCH_STAMP) delete o.meta.marchVer;   // 行程账的版本章同理
+  if (o.meta.marchVer != null && !marchKnown(o.meta.marchVer)) delete o.meta.marchVer;   // 行程账的版本章同理
   // 半径与每度里程再钳进新建面板的值域：每度里程极小时按公里定的模糊半径有几亿格，极大时公里网有几亿条线
   for (const [k, [lo, hi]] of [["planetRadiusKm", WORLD_RADIUS_KM], ["kmPerDeg", WORLD_KM_PER_DEG]] as const) {
     const v = o.meta[k];

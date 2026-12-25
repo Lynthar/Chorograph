@@ -407,11 +407,13 @@ export function unitLegs(meta: Meta | undefined, grid: Grid, roads: Set<string> 
 
 /* ── 新口径的行程账：耗时按折合里程（core/route.effortRoute），陆行多一档强行军 ── */
 
-/** 行程账的版本章（meta.marchVer）：新图出生时盖，读端只认这个值；缺键与别的值＝没盖章的旧图，照旧口径（unitLegs）算。
-    盖了章的图按 marchLegs 算；它的算法再改要换新的值，否则已有的图标红跟着变 */
-export const MARCH_STAMP = 2;
-/** 这张图的行程账按不按新口径，判据只此一处 */
-export function marchStamped(meta: Meta | undefined): boolean { return (meta || {}).marchVer === MARCH_STAMP; }
+/** 行程账的版本章（meta.marchVer）：新图出生时盖。盖了章的图按 marchLegs 算，2 与 3 只差绕弯的折线拉不拉直（core/route.effortRoute）；
+    缺键与认不得的值＝没盖章的旧图，照旧口径（unitLegs）算。算法再改要换新的值，否则已有的图标红跟着变 */
+export const MARCH_STAMP = 3;
+/** 认得的版本章 */
+export function marchKnown(v: unknown): boolean { return v === 2 || v === MARCH_STAMP; }
+/** 这张图的行程账按不按折合里程算，判据只此一处 */
+export function marchStamped(meta: Meta | undefined): boolean { return marchKnown((meta || {}).marchVer); }
 
 /** 一天行军多久，按本历法的时计（可以是小数）：恒是三分之一日，与一日分成几时无关。日行程 ÷ 它＝行军时速 */
 export function marchDayH(hpd: number): number { return hpd * MARCH_H / 24; }

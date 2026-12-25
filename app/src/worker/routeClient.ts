@@ -25,7 +25,8 @@ export interface RouteClient {
   legs(unit: Unit): Promise<Leg[] | null>;
   /** 按折合里程算的行军与行程账（盖了 meta.marchVer 的图用这两样）；车道、上下文与收场同 route / legs */
   marchRoute(A: RoutePoint, B: RoutePoint, arm: Arm, shoal?: Uint8Array | null): Promise<MarchRoute | null>;
-  march(unit: Unit): Promise<MarchLeg[] | null>;
+  /** @param ver 照这个版本章算；不写＝照图上的 */
+  march(unit: Unit, ver?: number): Promise<MarchLeg[] | null>;
   /** 侵蚀重铸（自带输入不依赖 setContext；Worker 挂掉时返 null——调用方保持粗格） */
   erode(input: ErodeInput): Promise<ElevField | null>;
   /** 精修档（第三车道，懒建）：几十秒的精修单不许挤占工作档侵蚀车道。车道崩了这一单返 null，下一单懒建新的。
@@ -147,8 +148,8 @@ export function createRouteClient(): RouteClient {
     async marchRoute(A, B, arm, shoal) {
       return as(await ask({ t: "marchRoute", id: ++seq, A, B, arm, shoal }), "marchRoute")?.res ?? null;
     },
-    async march(unit) {
-      return as(await ask({ t: "march", id: ++seq, unit }), "march")?.legs ?? null;
+    async march(unit, ver) {
+      return as(await ask({ t: "march", id: ++seq, unit, ver }), "march")?.legs ?? null;
     },
     setViewField(field) {
       if (vfCur && vfCur.data === field.data && vfCur.wsurf === field.wsurf && vfCur.unitM === field.unitM

@@ -12,7 +12,7 @@ import { blankTacticalWorld, createTacticalWorld } from "../src/core/tactical.ts
 import { demBlankWorld } from "../src/core/demimport.ts";
 import { validateWorld } from "../src/core/validate.ts";
 import { terrKey } from "../src/app/history.ts";
-import type { Grid } from "../src/core/grid.ts";
+import { roadCellSet, type Grid } from "../src/core/grid.ts";
 import type { Arm, Meta, TrackPt, Unit, World } from "../src/core/types.ts";
 
 /* 平面、每度 100 km、格边 0.01°＝1 km：图上一格恰一公里 */
@@ -269,6 +269,47 @@ describe("核对行军：新口径的条目与文案", () => {
   it("「都对得上」要带的那句前提说清河不算障碍", () => assert.match(RIVER_FREE, /河不算障碍/));
 });
 
+describe("绕弯的路拉直（章 3 起）", () => {
+  const M3: Meta = { ...M, marchVer: MARCH_STAMP }, M2: Meta = { ...M, marchVer: 2 };
+  const len = (p: LL[]): number => p.slice(1).reduce((s, q, i) => s + distKm(M, p[i][0], p[i][1], q[0], q[1]), 0);
+  it("真长算得出来的三种路，里程与它差不到 1%；章 2 的图照旧偏长", () => {
+    const lake = gridOf(200, 200, (r, c) => (Math.hypot(c + 0.5 - 100, r + 0.5 - 100) < 40 ? "water" : "plain"));
+    const [a, b] = [at(20.4, 92), at(182, 114)], tan = (p: LL): [number, number, number] => { const x = p[0] * 100 - 100, y = p[1] * 100 - 100, d = Math.hypot(x, y); return [Math.sqrt(d * d - 1600), Math.acos(40 / d), Math.atan2(y, x)]; };
+    const [A, B] = [tan(a), tan(b)], turn = Math.abs(A[2] - B[2]), round = A[0] + B[0] + 40 * (Math.min(turn, 2 * Math.PI - turn) - A[1] - B[1]);
+    const wall = gridOf(200, 200, (r, c) => (r >= 80 && r < 120 && c !== 144 ? "alpine" : "plain")), gap: LL[] = [at(22, 26), at(144, 80), at(144, 120), at(64, 178)];
+    const bend: LL[] = [at(10, 12), at(60, 42), at(82, 104), at(146, 118), at(184, 186)], open = gridOf(200, 200);
+    const cases: [string, Grid, Set<string> | undefined, LL, LL, number][] = [["绕湖", lake, undefined, a, b, round], ["过山口", wall, undefined, gap[0], gap[3], len(gap)],
+      ["沿折来折去的官道", open, roadCellSet([], [{ type: "road", pts: bend }], 0, open), bend[0], bend[4], len(bend)]];
+    for (const [name, g, roads, p, q, truth] of cases) {
+      const now = effortRoute(M3, g, roads, p, q, "land"), was = effortRoute(M2, g, roads, p, q, "land");
+      assert.ok(Math.abs(now.dist / truth - 1) < 0.01, `${name}：真长 ${truth.toFixed(1)}，实得 ${now.dist.toFixed(1)}`);
+      assert.ok(was.dist / truth > 1.04, `${name}：章 2 实得 ${was.dist.toFixed(1)}`);
+    }
+  });
+  it("随机地形上：折合里程不比没拉直的多，折线首尾是航点、里程与折合里程对得上折线本身", () => {
+    for (let s = 1; s <= 60; s++) for (const arm of ["land", "water"] as Arm[]) {
+      const { g, roads, a, b } = randomCase(s), now = effortRoute(M3, g, roads, a, b, arm), was = effortRoute(M2, g, roads, a, b, arm);
+      assert.strictEqual(now.via === "none", was.via === "none", `种子 ${s} ${arm}`);
+      assert.ok(now.eff <= was.eff * (1 + 1e-9), `种子 ${s} ${arm}：${was.eff} → ${now.eff}`);
+      if (now.via === "none") continue;
+      assert.deepStrictEqual([now.path[0], now.path[now.path.length - 1]], [a, b]);
+      near(len(now.path), now.dist, `种子 ${s} ${arm} 里程`, 1e-6);
+      let eff = 0;
+      for (let i = 1; i < now.path.length; i++) {
+        const [p, q] = [now.path[i - 1], now.path[i]], [r, c] = lonlatToCell(g, (p[0] + q[0]) / 2, (p[1] + q[1]) / 2);
+        eff += distKm(M, p[0], p[1], q[0], q[1]) * cellCost(g, roads, r, c, arm);   // 船压上陆地这里就是 ∞
+      }
+      near(eff, now.eff, `种子 ${s} ${arm} 折合`, 1e-6);
+    }
+  });
+  it("没盖章的参数与章 2 同一个结果；行程账、量距都跟着图上的章走", () => {
+    const { g, roads, a, b } = randomCase(7), u = { id: "u", kind: "linf", speed: 24, track: [{ t: 0, lon: a[0], lat: a[1] }, { t: 1, lon: b[0], lat: b[1] }] } as unknown as Unit;
+    assert.deepStrictEqual(effortRoute(M, g, roads, a, b, "land"), effortRoute(M2, g, roads, a, b, "land"));
+    const e = effortRoute(M3, g, roads, a, b, "land"), P = (p: LL) => ({ lon: p[0], lat: p[1] });
+    assert.deepStrictEqual([marchLegs(M3, g, roads, u)[0].eff, computeMarch(M3, g, roads, { nodes: [] }, 0, P(a), P(b), "land").eff], [e.eff, e.eff]);
+  });
+});
+
 describe("旧图切到新口径之前报会有几段变状态", () => {
   it("不再超速、变成强行军、新判超速各数各的；没变的不数", () => {
     const g = gridOf(120, 20, (r, c) => r >= 10 ? c < 40 ? "hill" : "mountain" : "plain"), road = new Set<string>(); for (let c = 0; c < 30; c++) road.add("4," + c);
@@ -285,6 +326,7 @@ describe("旧图切到新口径之前报会有几段变状态", () => {
     assert.deepStrictEqual(moved.map(L => L.pace), ["ok", "forced", "over", "forced", "over", "ok"]);
     assert.deepStrictEqual(marchShift(old, next), { toOk: 1, toForced: 2, toOver: 1 });
     assert.deepStrictEqual(marchShift([], []), { toOk: 0, toForced: 0, toOver: 0 });
+    assert.deepStrictEqual(marchShift(next, next), { toOk: 0, toForced: 0, toOver: 0 }, "章 2 的旧账自己就有强行军，没变的不数");
   });
 });
 
@@ -325,7 +367,10 @@ describe("行程账的版本章", () => {
       const m = normalizeWorld(W(bad)).meta;
       assert.ok(!("marchVer" in m) && !marchStamped(m), JSON.stringify(bad));
     }
-    assert.ok(marchStamped(normalizeWorld(W(MARCH_STAMP)).meta));
+    for (const v of [2, MARCH_STAMP]) {
+      assert.deepStrictEqual(hits(W(v)), []);
+      assert.deepStrictEqual([normalizeWorld(W(v)).meta.marchVer, marchStamped(normalizeWorld(W(v)).meta)], [v, true], "章 2 不升成 3：那时建的图读数不变");
+    }
     assert.ok(!("marchVer" in normalizeWorld(W()).meta) && !marchStamped(undefined));
   });
   it("章不进地形键，也不改旧口径的账", () => {

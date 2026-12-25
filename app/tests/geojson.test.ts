@@ -450,3 +450,21 @@ describe("建新图的范围（padBBox）", () => {
     assert.equal(b.latMax - b.latMin, 1);
   });
 });
+
+describe("多边形的顶点落在格心所在的纬度上", () => {
+  it("每一格都与逐点判里外一致，不会整行颠倒", () => {
+    const pd = 1 / 15, bb = { lonMin: 0, lonMax: 16, latMin: 0, latMax: 11 }, cols = 240, rows = 165;
+    const inside = (P: [number, number][], x: number, y: number): boolean => {
+      let c = false;
+      for (let i = 0, j = P.length - 1; i < P.length; j = i++) if ((P[i][1] <= y) !== (P[j][1] <= y) && x < P[i][0] + (y - P[i][1]) * (P[j][0] - P[i][0]) / (P[j][1] - P[i][1])) c = !c;
+      return c;
+    };
+    for (let j0 = 3; j0 < rows - 30; j0 += 1) {
+      const y = bb.latMin + (j0 + 0.5) * pd, P: [number, number][] = [[0.31, 0.17], [0.31, +y.toFixed(4)], [5.63, y + 1.03], [9.21, y], [11.3, y], [15.7, 0.17]];
+      const r = rasterizePolys([[P]], bb, pd, GEO_CAPS)!, on = new Uint8Array(cols * rows);
+      for (let k = 0; k < r.d.length; k += 3) on.fill(1, r.d[k] * cols + r.d[k + 1], r.d[k] * cols + r.d[k + 1] + r.d[k + 2]);
+      for (let j = Math.max(0, j0 - 2); j < j0 + 3; j++) for (let i = 0; i < cols; i += 3)
+        assert.strictEqual(!!on[j * cols + i], inside(P, (i + 0.5) * pd, bb.latMin + (j + 0.5) * pd), `顶点行 ${j0}，格 ${j},${i}`);
+    }
+  });
+});

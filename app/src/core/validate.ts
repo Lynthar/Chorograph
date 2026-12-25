@@ -4,7 +4,7 @@
    · warning：normalizeWorld 会补齐/改写的、以及悬空引用等数据质量问题——照常打开，仅提示写手。
    注意分级红线：凡旧版能打开的档，这里绝不能报 fatal（"旧档无损打开"是 验收）。 */
 import { ALL_KINDS, CERTAINTY, CLIMATE, DECOR, EDGE_STYLE, ERODE_STAMP, EVENT_TYPES, EXAG_RANGE, LEGACY_KIND, LEGACY_TYPE, MZ_MAX, NODE_STYLE, NOTE_MARKS, OP_W, UNIT_KINDS, isValidTerrain } from "./constants.ts";
-import { MARCH_STAMP, parseStrength, TRACK_OK, type TrackKey } from "./units.ts";
+import { marchKnown, parseStrength, TRACK_OK, type TrackKey } from "./units.ts";
 import { phaseT, spanOk, timeOver, TIME_MAX } from "./time.ts";
 import { embeddedSrc, HEX6, hexRGB, noText, overMag, tget } from "./util.ts";
 import { ERODE_MODES } from "./erode.ts";
@@ -300,7 +300,7 @@ export function validateWorld(w: unknown): ValidateResult {
     W("meta.erode", `未知侵蚀计算档 ${JSON.stringify(meta.erode)}（按「自动」处理）`);
   if (meta.erodeVer != null && meta.erodeVer !== ERODE_STAMP)
     W("meta.erodeVer", `未知侵蚀版本 ${JSON.stringify(meta.erodeVer)}（按没有这一项的旧图处理）`);
-  if (meta.marchVer != null && meta.marchVer !== MARCH_STAMP)
+  if (meta.marchVer != null && !marchKnown(meta.marchVer))
     W("meta.marchVer", `未知行程账版本 ${JSON.stringify(meta.marchVer)}（按没有这一项的旧图处理）`);
   if (meta.exag != null && !(isNum(meta.exag) && meta.exag >= EXAG_RANGE[0] && meta.exag <= EXAG_RANGE[1]))
     W("meta.exag", `晕渲夸张须在 ${EXAG_RANGE[0]}–${EXAG_RANGE[1]} 之间（现为 ${JSON.stringify(meta.exag)}），按「自动」处理`);

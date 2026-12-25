@@ -5,6 +5,7 @@ import { effect, type Signal } from "@preact/signals-core";
 import { calOf } from "../core/calendar.ts";
 import { marchIssues, marchShift, type MarchIssue, type MarchShift } from "../core/march.ts";
 import { editVerSig, isTacSig, marchCheckSig, marchMoveReqSig, marchMoveSig, marchReqSig, worldSig, type MarchCheck, type MarchMove } from "../app/state.ts";
+import { MARCH_STAMP } from "../core/units.ts";
 import { askLegs } from "./orchestrate.ts";
 import { singleFlight } from "./singleflight.ts";
 import type { ShellCtx } from "./ctx.ts";
@@ -61,7 +62,7 @@ export function wireMarchCheck(ctx: ShellCtx): () => void {
     const shift: MarchShift = { toOk: 0, toForced: 0, toOver: 0 };
     return {
       async one(u) {
-        const old = await ctx.routeClient.legs(u), next = old && await ctx.routeClient.march(u);
+        const old = await askLegs(ctx, u), next = old && await ctx.routeClient.march(u, MARCH_STAMP);
         if (!old || !next) return false;
         const s = marchShift(old, next);
         for (const k of Object.keys(shift) as (keyof MarchShift)[]) shift[k] += s[k];

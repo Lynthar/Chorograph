@@ -163,7 +163,7 @@ export function applyForm(v: Form, was: Form): void {
 
 /** 旧图换行军耗时口径：立即执行，不等「应用」。只盖章，地形与航点一个字不动 */
 export function switchMarch(): void {
-  if (mutateWorld(w => { w.meta.marchVer = MARCH_STAMP; })) showToast("行军耗时已换成新口径，按折合里程算", { undo: true });
+  if (mutateWorld(w => { w.meta.marchVer = MARCH_STAMP; })) showToast("行军耗时已换成新口径", { undo: true });
 }
 
 /** 「以此参数新建」带过去的那份：当前图的 meta 加上面板里改了还没应用的。不动当前图 */

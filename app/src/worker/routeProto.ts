@@ -37,7 +37,8 @@ export type RouteRequest =
   | { t: "route"; id: number; A: RoutePoint; B: RoutePoint; arm: Arm; shoal?: Uint8Array | null }
   | { t: "legs"; id: number; unit: Unit }
   | { t: "marchRoute"; id: number; A: RoutePoint; B: RoutePoint; arm: Arm; shoal?: Uint8Array | null }
-  | { t: "march"; id: number; unit: Unit }
+  /** ver＝照这个版本章算；不写＝照图上的 */
+  | { t: "march"; id: number; unit: Unit; ver?: number }
   | ({ t: "erode"; id: number } & ErodeInput)
   | ({ t: "carve"; id: number } & ErodeInput)
   | { t: "vfield"; field: ViewField }
@@ -115,6 +116,6 @@ export function handleRouteMsg(st: RouteCtx, msg: RouteRequest): RouteReply | nu
   if (msg.t === "marchRoute") {
     return { t: "marchRoute", id: msg.id, res: computeMarch(st.meta, msg.shoal ? withShoals(st.grid, msg.shoal) : st.grid, st.roads, st.world, st.yearNow ?? 0, msg.A, msg.B, msg.arm) };
   }
-  if (msg.t === "march") return { t: "march", id: msg.id, legs: marchLegs(st.meta, st.grid, st.roads, msg.unit) };
+  if (msg.t === "march") return { t: "march", id: msg.id, legs: marchLegs(msg.ver == null ? st.meta : { ...st.meta, marchVer: msg.ver } as Meta, st.grid, st.roads, msg.unit) };
   return { t: "legs", id: msg.id, legs: unitLegs(st.meta, st.grid, st.roads, msg.unit) };
 }

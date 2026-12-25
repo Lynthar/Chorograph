@@ -110,12 +110,12 @@ export function marchIssues(meta: Meta | undefined, grid: Grid, u: Unit, legs: (
 
 /** 旧图切到新口径会变状态的段数：toOk 不再超速 · toForced 变成强行军 · toOver 新判超速 */
 export interface MarchShift { toOk: number; toForced: number; toOver: number }
-/** 切之前报给用户的数。old 与 next 是同一批行程在两种口径下的账（unitLegs 与 marchLegs，同序；几支部队接起来也行） */
+/** 切之前报给用户的数。old 与 next 是同一批行程在两种口径下的账（同序；几支部队接起来也行），old 可以是没有强行军一档的旧账 */
 export function marchShift(old: Leg[], next: MarchLeg[]): MarchShift {
   const n: MarchShift = { toOk: 0, toForced: 0, toOver: 0 };
   next.forEach((L, i) => {
-    if (L.pace === "forced") n.toForced++;
-    else if (L.ok !== old[i].ok) n[L.ok ? "toOk" : "toOver"]++;
+    const was = (old[i] as MarchLeg).pace ?? (old[i].ok ? "ok" : "over");
+    if (L.pace !== was) n[L.pace === "forced" ? "toForced" : L.pace === "ok" ? "toOk" : "toOver"]++;
   });
   return n;
 }

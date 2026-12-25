@@ -343,14 +343,18 @@ function fillPoly({ mask, c0, r0, w, h }: Raster, bb: BBox, pd: number, rings: P
   }
   if (!(y0 <= y1)) return;
   const jOf = (lat: number) => (lat - bb.latMin) / pd - 0.5;    // 格心 j 的实数位置（与 eachPaintCenter 同约定）
-  const jLo = Math.max(r0, Math.ceil(jOf(y0))), jHi = Math.min(r0 + h - 1, Math.ceil(jOf(y1)) - 1);
+  const jLo = Math.max(r0, Math.ceil(jOf(y0)) - 1), jHi = Math.min(r0 + h - 1, Math.ceil(jOf(y1)));
+  const cyOf = (j: number): number => bb.latMin + (j + 0.5) * pd;
   let painted = false;
   if (jHi >= jLo) {
     const bucket: number[][] = [];
     for (let e = 0; e < ay.length; e++) {
       const lo = Math.min(ay[e], by[e]), hi = Math.max(ay[e], by[e]);
-      const e0 = Math.max(jLo, Math.ceil(jOf(lo))), e1 = Math.min(jHi, Math.ceil(jOf(hi)) - 1);
+      const e0 = Math.max(jLo, Math.ceil(jOf(lo)) - 1), e1 = Math.min(jHi, Math.ceil(jOf(hi)));
+      /* 跨没跨过这一行只按格心判：顶点恰在格心上时，行号的取整会差最后一位，漏掉一条边＝整行里外颠倒 */
       for (let j = e0; j <= e1; j++) {
+        const cy = cyOf(j);
+        if ((ay[e] <= cy) === (by[e] <= cy)) continue;
         if (budget.left-- <= 0) { budget.cut = true; return; }
         (bucket[j - jLo] || (bucket[j - jLo] = [])).push(e);
       }
@@ -360,13 +364,9 @@ function fillPoly({ mask, c0, r0, w, h }: Raster, bb: BBox, pd: number, rings: P
     for (let j = jLo; j <= jHi; j++) {
       const es = bucket[j - jLo];
       if (!es) continue;
-      const cy = bb.latMin + (j + 0.5) * pd;
+      const cy = cyOf(j);
       xs.length = 0;
-      for (const e of es) {
-        if ((ay[e] <= cy) === (by[e] <= cy)) continue;
-        xs.push(ax[e] + (cy - ay[e]) * (bx[e] - ax[e]) / (by[e] - ay[e]));
-      }
-      if (xs.length < 2) continue;
+      for (const e of es) xs.push(ax[e] + (cy - ay[e]) * (bx[e] - ax[e]) / (by[e] - ay[e]));
       xs.sort((a, b) => a - b);
       const row = (j - r0) * w - c0;
       for (let k = 0; k + 1 < xs.length; k += 2) {

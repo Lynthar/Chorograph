@@ -73,6 +73,15 @@ describe("±180° 经线两边相接", () => {
     const coarse = globe(() => "plain", { ...M, gridN: 360 });   // 1° 及更粗的网格走定数采样那一支
     assert.ok([...roadCellSet(nodes, [{ from: "a", to: "b", type: "road" }] as Edge[], 0, coarse)].every(k => { const c = +k.split(",")[1]; return c <= 2 || c >= 357; }));
   });
+  it("绕弯的路跨过 180°：经度接着往外数，不折回来绕地球一圈", () => {
+    const g = globe((lon, lat) => (Math.abs(lat) < 12 && Math.abs(Math.abs(lon) - 180) < 3 ? "alpine" : "plain")), r = effortRoute({ ...M, marchVer: 3 }, g, undefined, [170, 1], [-170, -1], "land");
+    assert.strictEqual(r.via, "detour");
+    for (let i = 1; i < r.path.length; i++) assert.ok(Math.abs(r.path[i][0] - r.path[i - 1][0]) < 1, `${r.path[i - 1]} → ${r.path[i]}`);
+    const [p, q] = [r.path[0], r.path[r.path.length - 1]];
+    assert.ok(Math.abs(p[0] - 170) < 1e-9 && Math.abs(q[0] - 190) < 1e-9, `${p} … ${q}`);
+    const old = effortRoute({ ...M, marchVer: 2 }, g, undefined, [170, 1], [-170, -1], "land");
+    assert.ok(r.eff < old.eff && r.dist < old.dist, `${old.dist} → ${r.dist}`);
+  });
   it("部队在两个航点之间走短边，方位也按短边；平面图照直线插", () => {
     const u = { id: "u", 名称: "队", track: [{ t: 0, lon: 170, lat: 0 }, { t: 10, lon: -170, lat: 10 }] } as Unit;
     assert.deepStrictEqual([2, 5, 8].map(t => +unitPos(M, u, t)!.lon.toFixed(9)), [174, -180, -174]);

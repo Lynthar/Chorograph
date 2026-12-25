@@ -20,7 +20,7 @@ import type { MarkShape, Meta } from "../core/types.ts";
 import { CLIMATE, CLIMATE_ORDER, MARK_PX, MARK_SHAPES, PERIOD_NAME } from "../core/constants.ts";
 import { SNOW_M, exagFor, exagSetOf } from "../render/material.ts";
 import { errText } from "../core/util.ts";
-import { marchStamped } from "../core/units.ts";
+import { MARCH_STAMP, marchStamped } from "../core/units.ts";
 import { shiftText } from "./marchread.ts";
 import { gridGeom, gridStepDeg } from "../core/grid.ts";
 import { frameLonRef, kmPerDeg, flatKmPerDeg, lonRefOf } from "../core/geo.ts";
@@ -103,15 +103,15 @@ function ErodeRow({ cur }: { cur: ErodeMode }) {
   );
 }
 
-/** 行军耗时口径（没盖章的旧战术图才出）：立即执行，不走「应用」。换之前先由外壳逐支按两种口径各算一遍（marchMoveSig），报会有几段变色；关掉面板＝取消 */
-function MarchRow() {
+/** 行军耗时口径（没用上最新口径的战术图才出；byEffort＝已经按折合里程算，只差绕弯的路没拉直）：立即执行，不走「应用」。换之前先由外壳逐支按两种口径各算一遍（marchMoveSig），报会有几段变色；关掉面板＝取消 */
+function MarchRow({ byEffort }: { byEffort: boolean }) {
   const mv = marchMoveSig.value, drop = () => { marchMoveSig.value = null; };
   useEffect(() => drop, []);
   return (
     <div class="setrow" role="group" aria-labelledby="sw_march_lab"><label id="sw_march_lab">行军耗时口径</label>
       {!mv ? <>
         <button key="ask" type="button" class="tbtn" title="先把全图的行程按两种口径各算一遍，报会有几段变色，再由你定换不换" onClick={() => { marchMoveReqSig.value = true; }}>换成新口径…</button>
-        <span class="sub">现在只按里程算；新口径把地形与官道算进耗时，多出强行军一档</span>
+        <span class="sub">{byEffort ? "现在绕弯的路会多算百分之六七的里程；新口径按拉直的路线算" : "现在只按里程算；新口径把地形与官道算进耗时，多出强行军一档"}</span>
       </> : mv.run ? <>
         <progress aria-label="比对进度" value={mv.done} max={mv.total} />
         <span class="sub">正在比对 {mv.done} / {mv.total} 支</span>
@@ -504,7 +504,7 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
       {(create ? tacNew : m.mapKind === "tactical") && <PeriodRow modern={shown.period === "modern"} />}
 
       <h4>其它</h4>
-      {!create && m.mapKind === "tactical" && !marchStamped(m) && <MarchRow />}
+      {!create && m.mapKind === "tactical" && m.marchVer !== MARCH_STAMP && <MarchRow byEffort={marchStamped(m)} />}
       <div class="setrow"><label for="sw_vault">Obsidian 库名</label><input type="text" id="sw_vault" class="wide" defaultValue={shown.vault} /><span class="sub">双链直开用</span></div>
       </>}
       {!create && (

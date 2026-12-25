@@ -4,10 +4,10 @@
    ⚠ 开集 2026-08-13 起是**保平手语义的二叉堆**：旧「Map 线性扫最小 f、平手保留先入者」的
    弹出序被 (f, 首入序) 字典序逐位复刻（证明见 astar 内注），黄金基准与随机夹具对照双锁——
    改堆序/tie-break 即改平手路径。 */
-import { terrainProps, flattenTerrain } from "./constants.ts";
+import { terrainProps, flattenTerrain, parseComposite } from "./constants.ts";
 import { distKm, shortLon } from "./geo.ts";
 import { activeAt } from "./time.ts";
-import { roadCellSet, turnLon, type Grid } from "./grid.ts";
+import { turnLon, type Grid } from "./grid.ts";
 import type { Arm, Meta, World, WorldNode } from "./types.ts";
 
 export type LL = [number, number];
@@ -193,23 +193,27 @@ export function pathEffort(meta: Meta | undefined, grid: Grid, roads: Set<string
 }
 
 /** a 到 b 的直线在每条格线处切开，相邻两点之间恰在一格里（图幅外的部分并进进出图幅的那一格）。
-    铺满一圈的图上直线走短边，跨过图廓的那截经度接着往外数（不折回来），返回的点因此是连续的。
-    走格借官道标格那一套：roadCellSet 返回的集合按走到的先后排，相邻两格隔着的那条格线就是切点 */
+    铺满一圈的图上直线走短边，跨过图廓的那截经度接着往外数（不折回来），返回的点因此是连续的 */
 function cutLine(grid: Grid, a: LL, b: LL): LL[] {
-  const { bb, step, cols } = grid;
-  if (grid.wrap) { const x = turnLon(grid, a[0]); b = [x + shortLon(b[0] - a[0]), b[1]]; a = [x, a[1]]; }
-  const dx = b[0] - a[0], dy = b[1] - a[1], eps = 1e-9 * step / Math.hypot(dx, dy);
-  const out: LL[] = [a];
-  let last = 0, off = 0, p: number[] | null = null;
-  for (const key of roadCellSet([], [{ type: "road", pts: [a, b] }], 0, grid)) {
-    const q = key.split(",").map(Number);
-    q[1] += off;
-    if (p && grid.wrap && Math.abs(q[1] - p[1]) > cols / 2) { const s = q[1] < p[1] ? cols : -cols; off += s; q[1] += s; }   // 跨过图廓：列号接着数
-    if (p) {
-      const k = q[1] !== p[1] ? (bb.lonMin + Math.max(q[1], p[1]) * step - a[0]) / dx : (bb.latMin + Math.max(q[0], p[0]) * step - a[1]) / dy;
-      if (k > last + eps && k < 1 - eps) { out.push([a[0] + dx * k, a[1] + dy * k]); last = k; }   // 只擦着格角的格不单独成段：它走不了也不算挡路
-    }
-    p = q;
+  const { bb, step, cols, rows, wrap } = grid;
+  if (wrap) { const x = turnLon(grid, a[0]); b = [x + shortLon(b[0] - a[0]), b[1]]; a = [x, a[1]]; }
+  const dx = b[0] - a[0], dy = b[1] - a[1], eps = 1e-9 * step / Math.hypot(dx, dy), ks: number[] = [];
+  /* 直线碰到的格线：图廓那两条不算（线外没有格），绕一圈的图上经线没有头 */
+  const lines = (o: number, p: number, d: number, n: number): void => {
+    if (!d) return;
+    const u = (p - o) / step, v = (p + d - o) / step;
+    const lo = Math.max(Math.floor(Math.min(u, v)), n ? 1 : -Infinity), hi = Math.min(Math.ceil(Math.max(u, v)), n ? n - 1 : Infinity);
+    for (let i = lo; i <= hi; i++) ks.push((o + i * step - p) / d);
+  };
+  lines(bb.lonMin, a[0], dx, wrap ? 0 : cols); lines(bb.latMin, a[1], dy, rows);
+  ks.sort((p, q) => p - q);
+  const x1 = bb.lonMin + cols * step, y1 = bb.latMin + rows * step, out: LL[] = [a];
+  let last = 0;
+  for (const k of ks) {
+    if (!(k > last + eps && k < 1 - eps)) continue;   // 只擦着格角的格不单独成段：它走不了也不算挡路
+    const x = a[0] + dx * k, y = a[1] + dy * k;
+    if ((!wrap && (x < bb.lonMin || x > x1)) || y < bb.latMin || y > y1) continue;
+    out.push([x, y]); last = k;
   }
   out.push(b);
   return out;
@@ -225,22 +229,73 @@ function lineEffort(meta: Meta | undefined, grid: Grid, roads: Set<string> | und
   return eff;
 }
 
+/** 挪拐点的步长（格）：先大后小 */
+const PULL_CELLS = [1, 0.5, 0.25], PULL_TURNS = 20;
+/** 把格子路拉直。格心折线只走八个方向，绕弯的路因此比真走的长百分之六七：先抽掉抽了不更费的拐点，再把剩下的挪到更省的地方。
+    按折合里程比，所以不会为了直而离开官道、翻山或压上走不了的格；返回的折线与 cutLine 一样逐格切开 */
+function straighten(meta: Meta | undefined, grid: Grid, roads: Set<string> | undefined, path: LL[], arm: Arm): EffortPath {
+  const { bb, cols, rows, step, wrap } = grid, x1 = bb.lonMin + cols * step, y1 = bb.latMin + rows * step;
+  const cost = (a: LL, b: LL): number => lineEffort(meta, grid, roads, cutLine(grid, a, b), arm);
+  let pts: LL[] = [path[0]];
+  for (const q of path.slice(1)) { const p = pts[pts.length - 1]; pts.push(wrap ? [p[0] + shortLon(q[0] - p[0]), q[1]] : q); }   // 跨过图廓的经度接着数
+  let eff = pts.slice(1).map((q, i) => cost(pts[i], q));
+  /* 一遍里相邻的两个拐点至多抽一个：一长串共线的点每遍减半 */
+  const drop = (): void => {
+    for (let gone = true; gone;) {
+      gone = false;
+      const np: LL[] = [pts[0]], ne: number[] = [];
+      for (let i = 1; i < pts.length; i++) {
+        const e = i + 1 < pts.length ? cost(np[np.length - 1], pts[i + 1]) : Infinity;
+        if (e <= (eff[i - 1] + eff[i]) * (1 + 1e-9)) { np.push(pts[++i]); ne.push(e); gone = true; } else { np.push(pts[i]); ne.push(eff[i - 1]); }
+      }
+      pts = np; eff = ne;
+    }
+  };
+  const pull = (): void => {
+    for (const s of PULL_CELLS) for (let turn = 0, moved = true; moved && turn < PULL_TURNS; turn++) {
+      moved = false;
+      for (let i = 1; i + 1 < pts.length; i++) {
+        const [x, y] = pts[i];
+        for (let k = 0; k < 9; k++) {
+          const q: LL = [x + (k % 3 - 1) * s * step, y + ((k / 3 | 0) - 1) * s * step];
+          if (k === 4 || q[1] < bb.latMin || q[1] > y1 || (!wrap && (q[0] < bb.lonMin || q[0] > x1))) continue;
+          const e0 = cost(pts[i - 1], q), e1 = cost(q, pts[i + 1]);
+          if (e0 + e1 < (eff[i - 1] + eff[i]) * (1 - 1e-9)) { pts[i] = q; eff[i - 1] = e0; eff[i] = e1; moved = true; }
+        }
+      }
+    }
+  };
+  drop(); pull(); drop(); pull();
+  const out: LL[] = [pts[0]];
+  let dist = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const seg = cutLine(grid, pts[i - 1], pts[i]), off = pts[i - 1][0] - seg[0][0];
+    for (let k = 1; k < seg.length; k++) { out.push([seg[k][0] + off, seg[k][1]]); dist += distKm(meta, seg[k - 1][0], seg[k - 1][1], seg[k][0], seg[k][1]); }
+  }
+  return { path: out, dist, eff: eff.reduce((a, b) => a + b, 0) };
+}
+
 /** 取的哪条：line 图上那条直线 · road 沿路 · detour 绕行 · none 两条都走不通，按直线里程记 */
 export type RouteVia = "line" | "road" | "detour" | "none";
 /** 行程账取的那条路线：path 折线、dist 它的里程、eff 折合里程（km；飞行与走不通＝里程） */
 export interface EffortRoute extends RouteResult { via: RouteVia; eff: number }
+type EffortPath = RouteResult & { eff: number };
+/** 从这一版行程账起折线要拉直；更早的照格子路原样记，那时建的图读数不变 */
+const STRAIGHT_VER = 3;
 
 /** 图上的直线与寻路折线各算折合里程，取小的，平手取直线——平地上账面里程就是图上量得到的那一段。
-    折线赢过直线的那部分多半省在官道减半上＝沿路，否则＝绕行（绕开水面或难走的地） */
+    折线赢过直线的那部分多半省在官道减半上＝沿路，否则＝绕行（绕开水面或难走的地）。
+    @param meta marchVer 定折线拉不拉直（STRAIGHT_VER） */
 export function effortRoute(meta: Meta | undefined, grid: Grid, roads: Set<string> | undefined, a: LL, b: LL, arm: Arm): EffortRoute {
   const km = distKm(meta, a[0], a[1], b[0], b[1]);
   if (arm === "air" || km === 0) return { via: "line", path: [a, b], dist: km, eff: km };   // 原地不动没有路可走：停在走不了的格上也不算走不通
   const line = cutLine(grid, a, b), lineEff = lineEffort(meta, grid, roads, line, arm);
   const found = astar(meta, grid, roads, a, b, arm), full = found && endToEnd(meta, found, a, b);
-  const eff = full ? pathEffort(meta, grid, roads, full.path, arm) : Infinity;
-  if (full && eff < lineEff * (1 - 1e-9)) {   // 只差浮点零头的算平手，否则平地上沿格心走的一段会记成绕行
-    const byRoad = pathEffort(meta, grid, undefined, full.path, arm) - eff;
-    return { ...full, eff, via: 2 * byRoad >= lineEff - eff ? "road" : "detour" };
+  const pull = +((meta || {}).marchVer || 0) >= STRAIGHT_VER, sum = pull ? lineEffort : pathEffort;   // 拉直过的折线点在格线上，照逐格切开的算
+  const best: EffortPath | null = !full ? null : pull ? straighten(meta, grid, roads, full.path, arm) : { ...full, eff: sum(meta, grid, roads, full.path, arm) };
+  if (best && best.eff < lineEff * (1 - 1e-9)) {   // 只差浮点零头的算平手，否则平地上沿格心走的一段会记成绕行
+    const { eff } = best, byRoad = sum(meta, grid, undefined, best.path, arm) - eff;
+    return { ...best, via: 2 * byRoad >= lineEff - eff ? "road" : "detour" };
   }
   return isFinite(lineEff) ? { via: "line", path: line, dist: km, eff: lineEff } : { via: "none", path: [a, b], dist: km, eff: km };
 }
@@ -257,7 +312,7 @@ export function routeReport(meta: Meta | undefined, grid: Grid, nodes: WorldNode
     const km = distKm(meta, p[i - 1][0], p[i - 1][1], p[i][0], p[i][1]);
     const [r, c] = midCell(grid, p[i - 1], p[i]);
     const t = grid.cells[r] && grid.cells[r][c];
-    if (t) { const ft = flattenTerrain(t); terr[ft] = (terr[ft] || 0) + km; }   // 沿途报告按旧 8 类归并（P6 可改 terrainProps.名 显示）
+    if (t) { const ft = parseComposite(t)[0] === "alpine" ? "alpine" : flattenTerrain(t); terr[ft] = (terr[ft] || 0) + km; }   // 按旧 8 类归并；旧类里没有高山，归并会算成平原
   }
   const via: { n: WorldNode; idx: number }[] = [];
   /* 途经半径随格距：旧值 0.55 是 1° 战略格的「半格多一点」——战术细网格（井陉全宽 0.24°）
