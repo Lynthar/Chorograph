@@ -13,13 +13,14 @@ const BROWSERS = [
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
   "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium", "/usr/bin/microsoft-edge"
 ];
-/** 是构建好的网页版（脚本都装在里面），不是源码里的入口页：后者要开发服务器，直接打开会一直停在「启动中」 */
-const built = (f: string): boolean => existsSync(f) && !/<script[^>]+src="\/src\//.test(readFileSync(f, "utf8"));
-/** 网页版在哪：命令里给的、环境变量、命令行文件旁边、源码仓库的构建产物、当前目录 @throws {Oops} */
+const OURS = /github\.com\/Lynthar\/Chorograph/, SOURCE = /<script[^>]+src="\/src\//;
+/** 是构建好的舆图网页版：带着舆图自己的标记，也不是源码里的入口页（后者要开发服务器，直接打开会一直停在「启动中」） */
+const built = (f: string): boolean => { if (!existsSync(f)) return false; const s = readFileSync(f, "utf8"); return OURS.test(s) && !SOURCE.test(s); };
+/** 网页版在哪：命令里给的、环境变量、命令行文件旁边、源码仓库的构建产物。不找当前目录：别人给的目录里的网页会被当成程序跑起来 @throws {Oops} */
 export function findApp(given: string | undefined, here: string): string {
-  const name = ["Chorograph.html", "index.html"], all = given ? [given] : [process.env.CHOROGRAPH_HTML || "", ...name.map(n => path.join(here, n)), path.join(here, "../dist/index.html"), ...name.map(n => path.join(process.cwd(), n))];
+  const name = ["Chorograph.html", "index.html"], all = given ? [given] : [process.env.CHOROGRAPH_HTML || "", ...name.map(n => path.join(here, n)), path.join(here, "../dist/index.html")];
   const hit = all.find(f => f && built(f));
-  if (!hit && given && existsSync(given)) throw new Oops(`${given} 是源码里的入口页，要用构建好的那份（npm run build 之后的 dist/index.html）`);
+  if (!hit && given && existsSync(given)) throw new Oops(`${given} ${SOURCE.test(readFileSync(given, "utf8")) ? "是源码里的入口页，要用构建好的那份（npm run build 之后的 dist/index.html）" : "不是舆图的网页版"}`);
   if (!hit) throw new Oops(`出图要用网页版，没找到${given ? ` ${given}` : ""}。下载 Chorograph.html 放在命令行文件旁边（https://github.com/Lynthar/Chorograph/releases），在源码仓库里先 npm run build，或用 --app 指过去`);
   return hit;
 }
@@ -32,6 +33,8 @@ const sleep = (ms: number): Promise<void> => new Promise(r => setTimeout(r, ms))
 export async function shoot(o: ShotOpts): Promise<string[]> {
   const bin = o.browser || process.env.CHOROGRAPH_BROWSER || BROWSERS.find(existsSync);
   if (!bin) throw new Oops("没找到 Edge 或 Chrome，用 --browser 指到可执行文件");
+  /* 浏览器的沙箱只在两种时候关：root 下 Chrome 自己不肯带沙箱起来，或者明写了要关 */
+  const open = process.platform === "linux" && (process.getuid?.() === 0 || process.env.CHOROGRAPH_NO_SANDBOX === "1");
   const html = readFileSync(o.app);
   const srv = createServer((q, r) => {
     const u = (q.url || "/").split("?")[0], json = u === "/map.json";
@@ -42,7 +45,7 @@ export async function shoot(o: ShotOpts): Promise<string[]> {
   await new Promise<void>(r => srv.listen(0, "127.0.0.1", () => r()));
   const prof = mkdtempSync(path.join(tmpdir(), "chorograph-"));
   const br = spawn(bin, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${prof}`, "--no-first-run", "--no-default-browser-check",
-    ...(process.platform === "linux" ? ["--no-sandbox"] : []), "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--disable-background-timer-throttling", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+    ...(open ? ["--no-sandbox"] : []), "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--disable-background-timer-throttling", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
   const gone = new Promise<void>(r => br.on("exit", () => r()));
   const onSig = (): never => { br.kill(); process.exit(130); };
   process.on("SIGINT", onSig); process.on("SIGTERM", onSig);
@@ -51,7 +54,7 @@ export async function shoot(o: ShotOpts): Promise<string[]> {
       let buf = "";
       br.stderr!.on("data", d => { buf += d; const m = buf.match(/DevTools listening on (ws:\/\/\S+)/); if (m) res(m[1]); });
       br.on("error", e => rej(new Oops(`浏览器起不来（${bin}）：${e.message}`)));
-      br.on("exit", () => rej(new Oops(`浏览器起不来（${bin}）`)));
+      br.on("exit", () => rej(new Oops(`浏览器起不来（${bin}）${process.platform === "linux" && !open ? "。容器里常是沙箱起不来，信得过这台机器就设 CHOROGRAPH_NO_SANDBOX=1 再试" : ""}`)));
       setTimeout(() => rej(new Oops("浏览器 60 秒没有起来")), 60000).unref();
     });
     const ws = new WebSocket(url), errs: string[] = [], waits = new Map<number, { res(v: any): void; rej(e: Error): void }>();

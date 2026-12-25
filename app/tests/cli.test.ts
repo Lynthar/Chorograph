@@ -158,8 +158,16 @@ describe("河与出图", () => {
       writeFileSync(path.join(dir, "index.html"), readFileSync(src)); process.chdir(dir);
       assert.throws(() => findApp(undefined, path.join(dir, "cli")), /没找到/);
       assert.throws(() => findApp(src, dir), /源码里的入口页/);
-      writeFileSync(path.join(dir, "dist/index.html"), "<html><script>1</script></html>");
+      const ours = "<html><!-- https://github.com/Lynthar/Chorograph --><script>1</script></html>";
+      writeFileSync(path.join(dir, "dist/index.html"), ours);
       assert.strictEqual(findApp(undefined, path.join(dir, "cli")), path.join(dir, "dist/index.html"));
+      /* 当前目录里的网页一概不用，哪怕看着像；旁边的也得是舆图 */
+      mkdirSync(path.join(dir, "far/cli"), { recursive: true });
+      for (const n of ["index.html", "Chorograph.html"]) writeFileSync(path.join(dir, n), ours);
+      assert.throws(() => findApp(undefined, path.join(dir, "far/cli")), /没找到/);
+      writeFileSync(path.join(dir, "far/cli/index.html"), "<html><script>1</script></html>");
+      assert.throws(() => findApp(undefined, path.join(dir, "far/cli")), /没找到/);
+      assert.throws(() => findApp(path.join(dir, "far/cli/index.html"), dir), /不是舆图的网页版/);
     } finally { process.chdir(cwd); if (old != null) process.env.CHOROGRAPH_HTML = old; rmSync(dir, { recursive: true, force: true }); }
   });
 });
