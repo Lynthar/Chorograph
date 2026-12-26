@@ -307,7 +307,7 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
             <button type="button" class={"tbtn" + (tacNew ? "" : " on")} aria-pressed={!tacNew} onClick={() => pickKind(false)}>🗺 战略图（世界·按年）</button>
             <button type="button" class={"tbtn" + (tacNew ? " on" : "")} aria-pressed={tacNew} onClick={() => pickKind(true)}>⚔ 战术战场（一战·按日与时）</button>
           </div>
-          <span class="sub" title="战场尺度曲率无意义，故恒平面；兵棋与公里网随之开启。战略图的笔刷 20 km 起步">战场＝以一点为心的平面方图，时间细到日与时；更大的战区用战略图</span>
+          <span class="sub" title="战场尺度曲率无意义，故恒平面；兵棋与公里网随之开启。战略图的笔刷一般 20 km 起步">战场＝以一点为心的平面方图，时间细到日与时；更大的战区用战略图</span>
         </div>
       )}
       {/* 换图种即换默认名（key 换＝重挂）：战场叫「新地图」与标签打架；已输入的名字让位于图种切换 */}

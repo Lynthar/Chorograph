@@ -73,10 +73,12 @@ export function demTacSide(b: BBox, radiusKm: number): { side: number; short: nu
 export const demLonIssue = (b: BBox, kind: DemKind): string | null => kind === "strategic" && (b.lonMin < -180.5 || b.lonMax > 180.5)
   ? "栅格的范围跨过了 180° 经线，战略图不支持。先用 GDAL 把经度换成 -180 ~ 180，或裁成 180° 经线一侧的一块再导入；范围不大的可以选战术图" : null;
 
+/** 照高程建的战略图至少开这么多格：整幅放在屏上约一格一个像素。照 6.7 km 一格，几百公里的图只有几十列，山脉成了几团 */
+const DEM_CELLS = 600_000;
 /** 照高程建的战略图要多少列：开得比别的图密，但只密到栅格的像素（pxDeg，经度宽，度）那么细——再密没有新东西，存档与内存白占 */
 export function demGridN(m: Meta, pxDeg: number): number {
   const b = m.bbox!;
-  return Math.max(autoGridN(m), Math.min(fitGridN(m, scaleProfile(m).base), Math.ceil((b.lonMax - b.lonMin) / pxDeg - 1e-6)));
+  return Math.max(autoGridN(m), Math.min(fitGridN(m, scaleProfile(m).base, DEM_CELLS), Math.ceil((b.lonMax - b.lonMin) / pxDeg - 1e-6)));
 }
 /**
  * 按栅格范围建一张空白图（地形初稿＝快照、侵蚀关闭、没有起伏）。战术图以范围中心为中心、边长取较短边（钳进战术图的边长范围），
@@ -240,10 +242,13 @@ export function lakeMask(d: DemGrid, polys: [number, number][][][], caps: GeoCap
 /** 水体掩膜开不开得出来（子格数不超上限） */
 export const lakeMaskOk = (d: DemGrid): boolean => d.sc * d.sr * DEM_SUB * DEM_SUB <= MASK_CAP;
 
-/** 判地貌要的：每格高程均值（米，NaN＝没有）、格宽（公里；kmx 逐行）、不参与比较的格（水面），以及格内高差（米）与它按每格几个像素量的——没有就只看邻格 */
-export interface ReliefIn { cols: number; rows: number; z: Float32Array; kmy: number; kmx(r: number): number; skip(i: number): boolean; rel?: Float32Array; px?: number }
+/** 判地貌要的：每格高程均值（米，NaN＝没有）、格宽（公里；kmx 逐行）、不参与比较的格（水面），以及格里最低与最高的像素（米）和每格一边几个像素——没有就只看各格的均值 */
+export interface ReliefIn { cols: number; rows: number; z: Float32Array; kmy: number; kmx(r: number): number; skip(i: number): boolean; lo?: Float32Array; hi?: Float32Array; px?: number }
 /** 邻域一公里见方；格窄过 FINE_KM 时照邻域里陡坡占几成分平原，再粗坡度就被格子抹平了，改看高差 */
 const WIN_KM = 1, FINE_KM = 0.25, STEEP = 0.08, STEEP_KM = 0.1, STEEP_EXP = -0.45;
+/** 格宽在 NEAR_KM 这两头之间：照一公里邻域分，高差按格里最高、最低的像素算——均值把山尖与谷底抹平，单看一格又太窄，两样都漏认山地。
+    每格不到 NEAR_MIN_PX 个像素时最高、最低就是均值，不走这条 */
+const NEAR_KM = [0.12, 0.55] as const, NEAR_MIN_PX = 2;
 /** 丘陵、山地、高山深谷的高差门槛（米，窗宽 1 公里时）与随窗宽涨的指数：窗越宽，同样的地面高差越大 */
 const HILL_M = 53, HILL_EXP = 0.5, MOUNT_M = 140, GORGE_M = 400, MOUNT_EXP = 0.4;
 /** 格内高差随像素变密而变大：折回每格 REL_PX 个像素时的数。像素不到 REL_MIN_PX 个的格不认 */
@@ -255,9 +260,10 @@ const ALPINE_M = 3500, ALPINE_GORGE_M = 2500;
  * @returns 给格号，回这一格的地貌
  */
 export function landformer(g: ReliefIn): (i: number) => Landform {
-  const { cols, rows, z, kmy } = g, fine = kmy <= FINE_KM, own = !fine && !!g.rel && (g.px ?? 0) >= REL_MIN_PX;
+  const { cols, rows, z, kmy, lo: zlo, hi: zhi } = g, px = zlo && zhi ? g.px ?? 0 : 0;
+  const near = kmy > NEAR_KM[0] && kmy <= NEAR_KM[1] && px >= NEAR_MIN_PX, fine = near || kmy <= FINE_KM, own = !fine && px >= REL_MIN_PX;
   const h = own ? 0 : Math.max(1, Math.round((WIN_KM / kmy - 1) / 2)), win = own ? kmy : fine ? (2 * h + 1) * kmy : kmy;
-  const hill = HILL_M * win ** HILL_EXP, mount = MOUNT_M * win ** MOUNT_EXP, gorge = GORGE_M * win ** MOUNT_EXP, cut = STEEP * Math.max(1, kmy / STEEP_KM) ** STEEP_EXP, fix = 1 + REL_GAIN * Math.log((g.px ?? REL_PX) / REL_PX);
+  const hill = HILL_M * win ** HILL_EXP, mount = MOUNT_M * win ** MOUNT_EXP, gorge = GORGE_M * win ** MOUNT_EXP, cut = STEEP * Math.max(1, kmy / STEEP_KM) ** STEEP_EXP, fix = own ? 1 + REL_GAIN * Math.log(px / REL_PX) : 1;
   const at = (j: number, i: number): number => !g.skip(j) && z[j] === z[j] ? z[j] : z[i];
   const steep = new Uint8Array(fine ? cols * rows : 0);   // 0 没算过、1 缓、2 陡
   const isSteep = (i: number): boolean => {
@@ -269,15 +275,14 @@ export function landformer(g: ReliefIn): (i: number) => Landform {
   };
   return i => {
     let R = 0, gentle: boolean;
-    if (own) { R = g.rel![i] / fix; gentle = R < hill; }
+    if (own) { R = (zhi![i] - zlo![i]) / fix; gentle = R < hill; }
     else {
       const r0 = (i / cols) | 0, c0 = i - r0 * cols;
       let lo = Infinity, hi = -Infinity, n = 0, s = 0;
       for (let r = Math.max(0, r0 - h); r <= Math.min(rows - 1, r0 + h); r++) for (let c = Math.max(0, c0 - h); c <= Math.min(cols - 1, c0 + h); c++) {
         const j = r * cols + c;
         if (g.skip(j) || !(z[j] === z[j])) continue;
-        if (z[j] < lo) lo = z[j];
-        if (z[j] > hi) hi = z[j];
+        lo = Math.min(lo, near ? zlo![j] : z[j]); hi = Math.max(hi, near ? zhi![j] : z[j]);
         n++;
         if (fine && isSteep(j)) s++;
       }
@@ -359,7 +364,7 @@ export function demFinish(w: World, a: DemAcc, cover: Uint32Array | null, rivers
     if (lo < DEM_DRY_MIN_M) for (const i of comp) { kind[i] = LAKE; inland[i] = 1; }
   }
   /* 陆：高程与起伏；挨着海的格只算 ≥0 的样点（海里的样点不拉低海岸） */
-  const hm = new Float32Array(N).fill(NaN), rel = new Float32Array(N), lf: Landform[] = new Array(N), eco: Ecotype[] = new Array(N);
+  const hm = new Float32Array(N).fill(NaN), lo = new Float32Array(N), hi = new Float32Array(N), lf: Landform[] = new Array(N), eco: Ecotype[] = new Array(N);
   let noBedSea = 0;
   for (let i = 0; i < N; i++) {
     if (kind[i] === SEA) { const neg = a.cN[i] - a.cZ[i]; if (neg) hm[i] = a.sN[i] / neg; else noBedSea++; continue; }
@@ -369,12 +374,12 @@ export function demFinish(w: World, a: DemAcc, cover: Uint32Array | null, rivers
     n8(i, j => { if (kind[j] === SEA) coast = true; });
     const useP = coast && a.cP[i] > 0, cnt = useP ? a.cP[i] : a.cP[i] + a.cN[i];
     if (!cnt) continue;
-    hm[i] = useP ? a.sP[i] / a.cP[i] : (a.sP[i] + a.sN[i]) / cnt; rel[i] = useP ? a.hiP[i] - a.loP[i] : a.hiA[i] - a.loA[i];
+    hm[i] = useP ? a.sP[i] / a.cP[i] : (a.sP[i] + a.sN[i]) / cnt; lo[i] = useP ? a.loP[i] : a.loA[i]; hi[i] = useP ? a.hiP[i] : a.hiA[i];
     let e: Ecotype = "none";
     if (cover) { let best = 0; for (let k = 0; k < COVER_ECO.length; k++) { const v = cover[i * COVER_ECO.length + k]; if (v > best) { best = v; e = COVER_ECO[k]; } } }
     eco[i] = e;
   }
-  const kmy = d.sstep * kmPerDeg(w.meta), formOf = landformer({ cols: sc, rows: sr, z: hm, kmy, kmx: r => kmy * lonCos(w.meta, d.bb.latMin + (r + 0.5) * d.sstep), skip: i => kind[i] !== LAND, rel, px: a.px });
+  const kmy = d.sstep * kmPerDeg(w.meta), formOf = landformer({ cols: sc, rows: sr, z: hm, kmy, kmx: r => kmy * lonCos(w.meta, d.bb.latMin + (r + 0.5) * d.sstep), skip: i => kind[i] !== LAND, lo, hi, px: a.px });
   /* 没有数据的陆格：从最近的有数据陆格补高程、地貌与地类 */
   let filled = 0;
   q.length = 0;

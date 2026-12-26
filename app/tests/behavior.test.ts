@@ -1601,7 +1601,7 @@ describe("战略网格密度 · 自动档随图幅（2026-08-12 用户点单「�
     const cellKm = (m: ReturnType<typeof strat>) => gridStepDeg(m) * kmPerDeg(m);
     assert.ok(Math.abs(cellKm(strat(48, 32)) - 20 / 3) < 0.07, `地球 48° 区域格边恰 20⁄3km（实得 ${cellKm(strat(48, 32)).toFixed(3)}）`);
     assert.strictEqual(autoGridN(strat(48, 32)), 801, "48°×111.19km/°÷(20/3)≈801 列");
-    assert.strictEqual(autoGridN(strat(2, 1.4)), 60, "极小图触列数下限＝格比 20⁄3 更细（最小档实得 20~25km,读数如实）");
+    assert.strictEqual(autoGridN(strat(2, 1.4)), 60, "极小图触列数下限＝格比 20⁄3 更细");
     // 格边随图幅单调不减；总格数恒封在预算内（byCells 取整+行 ceil 留 ~2% 余隙）
     let prevStep = 0;
     for (const [lo, la] of [[10, 7], [48, 32], [120, 80], [360, 170]] as const) {
@@ -1696,6 +1696,18 @@ describe("笔刷物理档位 core/brush（2026-08-12 用户点单）", () => {
     assert.strictEqual(brushRadiusCells(fine, "terrain", 3), 2, "第 3 档 500m＝5 格");
     const distinct = new Set(Array.from({ length: BRUSH_NOTCHES }, (_, i) => brushRadiusCells(fine, "terrain", i + 1)));
     assert.strictEqual(distinct.size, 32, "100m 格上 32 档全互异");
+  });
+
+  it("格子细过约定的战略图：首档 3 格、末档图幅短边一半、32 档全互异；约定格边的图与战术图照旧", () => {
+    const m = { planetRadiusKm: 6371, terrain: "snapshot" as const, bbox: { lonMin: 111.6, lonMax: 114.6, latMin: 34.6, latMax: 36.9 }, gridN: 885 };
+    const R = Array.from({ length: BRUSH_NOTCHES }, (_, i) => brushRadiusCells(m, "terrain", i + 1));
+    assert.ok(R[0] === 1 && R.every((r, i) => i === 0 || r > R[i - 1]), `每档至少比前一档宽一圈（实得 ${R.join(" ")}）`);
+    assert.ok(Math.abs(brushNominalKm(m, 32) - 2.3 * kmPerDeg(m) / 2) < 1e-6, `末档 ${brushNominalKm(m, 32).toFixed(1)} km`);
+    const wide = { planetRadiusKm: 6371, terrain: "snapshot" as const, bbox: { lonMin: -20, lonMax: 40, latMin: 30, latMax: 60 }, gridN: 1800 };
+    assert.ok(Math.abs(brushNominalKm(wide, 32) - 500) < 1e-9, "短边一半过了 500 km 的图照旧到 500 km");
+    assert.ok(brushRadiusCells({ ...m, gridN: 60 }, "terrain", 1) === 1 && brushNominalKm({ ...m, gridN: 60 }, 32) < 400, "格子少的小图也不再给 500 km 的笔");
+    assert.strictEqual(brushNominalKm(STRAT, 1), 20);
+    assert.strictEqual(brushNominalKm({ ...TAC, gridN: 1600 }, 1), 0.1, "战术图不管格子多细");
   });
 
   it("档位钳 [1,32]、非数当 1——滑杆够不到越界，但存档/快捷键别的路子不许产出 NaN 半径", () => {

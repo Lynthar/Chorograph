@@ -43,6 +43,8 @@ export interface ScaleProfile extends GridCaps {
   readonly brushTopKm: number;
   /** 末档至少这么多个地形格宽：格子粗的图（整球图一格几十公里）上，按公里定的末档只有几格。0＝不管 */
   readonly brushTopCells: number;
+  /** 格边比 cellKm 细一成以上的图：笔刷改从这么多格宽起、排到图幅短边的一半，照上面两项首档就几十格宽。0＝不管 */
+  readonly brushFineCells: number;
   /** 高程笔的幅度档（米/笔，升序）；首项兼显式幅度的下限 */
   readonly heightStepsM: readonly number[];
   /** 高程笔自动档的幅度（米/笔） */
@@ -61,7 +63,7 @@ export const SCALE_PROFILES: Readonly<Record<MapKind, ScaleProfile>> = {
     scaleFloorKm: 0.55,       // ＝5 m/px、比例尺停在 500 m 档；20 km 的小图靠护栏放到整图一屏的 1/10
     pxFloorM: 1, zoomDataCap: false,
     brushLowKm: [0.1, 0.3, 0.5, 0.7, 1, 1.5, 2],   // 纯线性时第 2 档就到 742 m，100 m 格上 3、5 格宽的笔够不着
-    brushTopKm: 20, brushTopCells: 0,
+    brushTopKm: 20, brushTopCells: 0, brushFineCells: 0,
     heightStepsM: [1, 5, 10, 25, 50], heightAutoM: 10,
   },
   strategic: {
@@ -77,7 +79,7 @@ export const SCALE_PROFILES: Readonly<Record<MapKind, ScaleProfile>> = {
     pxFloorM: 5,              // ＝minDegPerPx 的 5 m/px（黄金基准钉着那一份）
     zoomDataCap: true,
     brushLowKm: [20],         // 线性低端本就逐档互异：相邻档差 15.48 km，半径约差一格
-    brushTopKm: 500, brushTopCells: 40,
+    brushTopKm: 500, brushTopCells: 40, brushFineCells: 3,
     heightStepsM: [10, 25, 50, 100, 250], heightAutoM: 50,
   },
 };

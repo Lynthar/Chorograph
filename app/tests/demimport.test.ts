@@ -59,7 +59,12 @@ describe("core/demimport：导入高程栅格", () => {
     const s = demBlankWorld(deg, "strategic", "s", "2026-12-24", R, 0.001).meta;
     const globe: BBox = { lonMin: -180, lonMax: 180, latMin: -90, latMax: 90 }, cols = (px: number, e = globe): number => demBlankWorld(e, "strategic", "g", "2026-12-25", 17189, px).meta.gridN!;
     assert.deepStrictEqual([cols(0.05), cols(0.15), cols(1)], [3600, 2400, 1732], "整球图开到 3600 列；栅格粗就只密到像素；再粗也不比别的图疏");
-    assert.strictEqual(demBlankWorld(EXT, "strategic", "g", "2026-12-25", 6371, 1e-6).meta.gridN, blankWorld({ 名称: "g", worldModel: "sphere", planetRadiusKm: 6371, terrain: "snapshot", bbox: { ...EXT } }, "").meta.gridN, "没撞上限的图照旧一格约 6.7 km");
+    const plain = (b: BBox): number => blankWorld({ 名称: "g", worldModel: "sphere", planetRadiusKm: 6371, terrain: "snapshot", bbox: { ...b } }, "").meta.gridN!, at = (b: BBox, px: number): number => demBlankWorld(b, "strategic", "g", "2026-12-25", 6371, px).meta.gridN!;
+    const area: BBox = { lonMin: 111.6, lonMax: 114.6, latMin: 34.6, latMax: 36.9 }, asia: BBox = { lonMin: 60, lonMax: 150, latMin: 0, latMax: 55 };
+    const g = gridGeom(demBlankWorld(area, "strategic", "g", "2026-12-25", 6371, 1e-6).meta);
+    assert.ok(plain(area) === 60 && Math.abs(g.cols * g.rows - 6e5) < 3e3, `几百公里的图开到 60 万格（实得 ${g.cols}×${g.rows}）`);
+    assert.deepStrictEqual([at(area, 0.01), at(area, 1)], [300, 60], "栅格粗就只密到像素；再粗也不比别的图疏");
+    assert.strictEqual(at(asia, 1e-6), plain(asia), "照 6.7 km 一格已经不止 60 万格的图照旧");
     assert.ok(s.planetRadiusKm === R && Math.abs(distKm(s, 8, 47, 8, 48) - 300) < 0.01);
     const t = demBlankWorld(deg, "tactical", "t", "2026-12-24", R, 0.001).meta;
     assert.ok(t.kmPerDeg === 300 && Math.abs((t.bbox!.latMax - t.bbox!.latMin) * 300 - 300 * Math.cos(47.5 * Math.PI / 180)) < 0.1);
@@ -145,11 +150,11 @@ describe("core/demimport：导入高程栅格", () => {
     demAdd(a, vals, lg.W, lg.H, 0, 0, lg, null);
     const st = demFinish(w, a, null, "none");
     assert.ok(st.filled > 0 && Math.abs(screen(w).at(11.8, 41).e - 141) < 1.5, `${st.filled} · ${screen(w).at(11.8, 41).e}`);
-    const w2 = demBlankWorld(EXT, "strategic", "k", "2026-11-29", 6371, 0.001), g2 = gridGeom(w2.meta), d2 = demGrid(w2, g2.step * 2.5);
+    const w2 = demBlankWorld(EXT, "strategic", "k", "2026-11-29", 6371, 0.001), px2 = 2 / 300, d2 = demGrid(w2, px2);   // 一个像素 2.58 格
     assert.strictEqual(d2.k, 3);
-    const r2 = raster(d2, EXT, (lon, lat) => 100 + 100 * (lon - 10) + lat, g2.step * 2.5), a2 = demAcc(d2, null);
+    const r2 = raster(d2, EXT, (lon, lat) => 100 + 100 * (lon - 10) + lat, px2), a2 = demAcc(d2, null);
     demAdd(a2, r2.vals, r2.lg.W, r2.lg.H, 0, 0, r2.lg, null);
-    assert.strictEqual(demFinish(w2, a2, null, "none").filled, 0);
+    assert.ok(demFinish(w2, a2, null, "none").filled < d2.sc + d2.sr, "至多最边上那一行一列没有像素");
     const s2 = screen(w2), p = s2.at(11.03, 41.01);
     assert.ok(Math.abs(p.e - (100 + 103 + 41.01)) < 8, JSON.stringify(p));
   });
@@ -171,9 +176,10 @@ describe("core/demimport：导入高程栅格", () => {
 describe("导入高程的地貌：按当地起伏分，不看绝对高度", () => {
   const N = 41, MID = 20 * N + 20;
   /** 一张 N×N 的地面，格宽 km，z(x, y) 以公里为坐标给高程（米） */
-  const form = (km: number, z: (x: number, y: number) => number, more: { rel?: number; px?: number; wet?: (x: number) => boolean } = {}) =>
-    landformer({ cols: N, rows: N, kmy: km, kmx: () => km, z: Float32Array.from({ length: N * N }, (_, i) => z(i % N * km, Math.floor(i / N) * km)),
-      skip: i => !!more.wet?.(i % N * km), ...(more.rel === undefined ? {} : { rel: new Float32Array(N * N).fill(more.rel), px: more.px ?? 5 }) });
+  const form = (km: number, z: (x: number, y: number) => number, more: { rel?: number; px?: number; wet?: (x: number) => boolean } = {}) => {
+    const h = Float32Array.from({ length: N * N }, (_, i) => z(i % N * km, Math.floor(i / N) * km)), rel = more.rel;
+    return landformer({ cols: N, rows: N, kmy: km, kmx: () => km, z: h, skip: i => !!more.wet?.(i % N * km), ...(rel === undefined ? {} : { lo: h.map(e => e - rel / 2), hi: h.map(e => e + rel / 2), px: more.px ?? 5 }) });
+  };
   const wave = (amp: number, len: number) => (x: number, y: number): number => amp / 2 * (Math.sin(2 * Math.PI * x / len) + Math.sin(2 * Math.PI * y / len));
 
   it("百米格：高原上的平地与缓坡是平原，碎坡是丘陵，陡坡是山地，两千五百米以上的深谷与三千五百米以上的山是高山", () => {
@@ -199,6 +205,20 @@ describe("导入高程的地貌：按当地起伏分，不看绝对高度", () =
     assert.strictEqual(form(5, x => (x > 100 ? 900 : 0))(MID), "mountain", "没有格内高差就看邻格");
     assert.strictEqual(form(5, x => (x > 100 ? 900 : 0), { rel: 0, px: 1 })(MID), "mountain", "一格一个像素时格内高差恒为 0，不能当真");
     assert.strictEqual(form(0.1, x => (x < 2 ? -300 : 20), { wet: x => x < 2 })(20 * N + 21), "plain", "海边的平地不因为海底深就成了山");
+  });
+  it("一百五十米到五百米一格：同一片地与百米格分出来的占比对得上；一格一个像素时只看均值", () => {
+    /* 左边平地、中间缓丘、右边陡山，像素 50 米；按格宽聚合出均值、最低与最高 */
+    const ground = (x: number, y: number): number => { const a = x < 12 ? 2 : x < 24 ? 32 : 160; return 800 + a * (Math.sin(2 * Math.PI * x / 2.4) + Math.sin(2 * Math.PI * y / 1.9 + 0.4)); };
+    const share = (q: number, blind = false): number[] => {
+      const n = Math.floor(720 / q), f = (g: (v: number[]) => number): Float32Array => Float32Array.from({ length: n * n }, (_, i) => g(Array.from({ length: q * q }, (_, k) => ground(((i % n) * q + k % q + 0.5) * 0.05, (Math.floor(i / n) * q + Math.floor(k / q) + 0.5) * 0.05))));
+      const z = f(v => v.reduce((s, e) => s + e, 0) / v.length), of = landformer({ cols: n, rows: n, kmy: q * 0.05, kmx: () => q * 0.05, z, skip: () => false, ...(blind ? { lo: z, hi: z, px: 1 } : { lo: f(v => Math.min(...v)), hi: f(v => Math.max(...v)), px: q }) });
+      const c = { plain: 0, hill: 0, mountain: 0 } as Record<string, number>; for (let i = 0; i < n * n; i++) c[of(i)]++;
+      return [c.plain, c.hill, c.mountain].map(v => v / (n * n));
+    };
+    const ref = share(2);
+    assert.ok(ref.every(v => v > 0.25), `三种地各占三成上下（实得 ${ref.map(v => v.toFixed(2)).join(" ")}）`);
+    for (const q of [3, 4, 6, 8, 10]) share(q).forEach((v, k) => assert.ok(Math.abs(v - ref[k]) < 0.04, `${q * 50} 米格第 ${k} 类 ${v.toFixed(2)}，百米格 ${ref[k].toFixed(2)}`));
+    assert.ok(share(8, true)[2] > 0.25, "没有格内高低的照旧看均值，山地也不丢");
   });
   it("整条导入：海拔一千米的台地出平原，台地边的陡坎出山；旧图不受影响（底稿存在档里）", () => {
     const ext: BBox = { lonMin: 10, lonMax: 10.4, latMin: 40, latMax: 40.3 }, w = demBlankWorld(ext, "tactical", "t", "2026-12-25", 6371, 0.001), d = demGrid(w, 0.0002);
@@ -320,7 +340,9 @@ describe("导入高程顺带出河", () => {
   const box: BBox = { lonMin: 10, lonMax: 10.6, latMin: 40, latMax: 40.5 }, bed = (lon: number): number => 40.25 + 0.08 * Math.sin((lon - 10) * 20);
   const z = (lon: number, lat: number): number => 200 + 600 * (lon - 10) + 3000 * Math.abs(lat - bed(lon));
   const go = (kind: "tactical" | "strategic", rivers: "none" | "few" | "many") => {
-    const w = demBlankWorld(box, kind, "测试", "2026-12-25", 6371, 0.001), d = demGrid(w, 0.001), { lg, vals } = raster(d, box, z, 0.001), a = demAcc(d, null);
+    const w = demBlankWorld(box, kind, "测试", "2026-12-25", 6371, 0.001);
+    if (kind === "strategic") w.meta.gridN = 60;   // 格子粗的图：走水另开细格
+    const d = demGrid(w, 0.001), { lg, vals } = raster(d, box, z, 0.001), a = demAcc(d, null);
     demAdd(a, vals, lg.W, lg.H, 0, 0, lg, null);
     return { w, a, st: demFinish(w, a, null, rivers) };
   };
@@ -334,7 +356,7 @@ describe("导入高程顺带出河", () => {
       }
       for (const [x, y] of main.pts!.slice(main.pts!.length >> 1, -1)) assert.ok(Math.abs(y - bed(geoLon(w.meta, x))) < 0.012, `${kind} ${x},${y}`);
       assert.deepStrictEqual(validateWorld(w).warnings, []);
-      assert.ok(kind === "tactical" || a.m > 3, "战略图一格几公里，走水的格细得多");
+      assert.ok(kind === "tactical" || a.m > 3, "格子粗的图，走水的格细得多");
     }
   });
   it("选不画就一条没有，地形不随选哪一档变；选多比选少多", () => {

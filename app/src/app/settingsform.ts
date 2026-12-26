@@ -11,7 +11,6 @@ import { kmPerDeg, kmPerDegXY, lonRefOf } from "../core/geo.ts";
 import { gridStepDeg } from "../core/grid.ts";
 import { MARCH_STAMP } from "../core/units.ts";
 import { brushActualKm, brushRadiusCells, fmtBrushKm, BRUSH_NOTCHES } from "../core/brush.ts";
-import { scaleProfile } from "../core/scale.ts";
 import { tget } from "../core/util.ts";
 import { exagSetOf } from "../render/material.ts";
 import { calendarOf, pickCalendarCfg, type CalTemplate } from "../data/calstore.ts";
@@ -259,8 +258,7 @@ export function sizeReadout(m: Meta): string {
   const b = m.bbox!, cellKm = gridStepDeg(m) * kmPerDeg(m), { kmx, kmy } = kmPerDegXY(m, b), rs = new Set<number>();
   for (let n = 1; n <= BRUSH_NOTCHES; n++) rs.add(brushRadiusCells(m, "terrain", n));
   const cell = `格边 ${fmtBrushKm(cellKm)} · 最小笔刷实得 ${fmtBrushKm(brushActualKm(m, "terrain", brushRadiusCells(m, "terrain", 1)))}`;
-  /* 分不出 32 档有两头：格数封顶、格子放粗，相邻档落到同样的格数；或图太小、格子细过约定，宽的几档撞上半径的格数上限 */
-  const few = rs.size === BRUSH_NOTCHES ? "" : `；笔刷只分得出 ${rs.size} 档（共 ${BRUSH_NOTCHES} 档）——` + (cellKm > scaleProfile(m).cellKm ? "图大，格子放粗，相邻几档一样宽" : "图小，格子细，最宽的几档到顶后一样宽");
+  const few = rs.size === BRUSH_NOTCHES ? "" : `；笔刷只分得出 ${rs.size} 档（共 ${BRUSH_NOTCHES} 档）——图大，格子放粗，相邻几档一样宽`;
   return m.mapKind === "tactical" ? `平面战场 · 边长 ${kmTxt((b.latMax - b.latMin) * kmy)} km ⇒ 网格 ${m.gridN}×${m.gridN} · ${cell} · 边长上限 ${TAC_DIA_KM[1]} km${few}`
     : `约 ${kmTxt((b.lonMax - b.lonMin) * kmx)} × ${kmTxt((b.latMax - b.latMin) * kmy)} km · ${cell}${few}`;
 }

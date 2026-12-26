@@ -70,14 +70,14 @@ export function gridStepDeg(meta: Meta | undefined): number {
    ⚠ 缺键语义 2026-08-12 起有意改变(旧战术 140→自动、旧战略 1°→自动),作者裁定旧档皆测试
    产物;黄金基准不受影响——parity 把密度写进了夹具输入,冻的是数学不是默认策略。 */
 export const STRAT_GRID_MAX = SCALE_PROFILES.strategic.gridNMax;
-export function autoGridN(meta: Meta | undefined): number { return fitGridN(meta, scaleProfile(meta)); }
-/** 目标格边在三道上限 caps 之内能开多少列 */
-export function fitGridN(meta: Meta | undefined, caps: GridCaps): number {
+export function autoGridN(meta: Meta | undefined): number { return fitGridN(meta, scaleProfile(meta), 0); }
+/** 目标格边在三道上限 caps 之内能开多少列；minCells＝照目标格边凑不满这么多格的图开到这么多格（0＝不管） */
+export function fitGridN(meta: Meta | undefined, caps: GridCaps, minCells: number): number {
   const m = meta || {};
   const bb = m.bbox || DEFAULT_BBOX;
   const lon = Math.max(1e-9, bb.lonMax - bb.lonMin), lat = Math.max(1e-9, bb.latMax - bb.latMin);
   const P = scaleProfile(m);
-  const want = Math.round(lon * kmPerDeg(m) / P.cellKm);   // 照目标格边要多少列
+  const want = Math.max(Math.round(lon * kmPerDeg(m) / P.cellKm), Math.round(Math.sqrt(minCells * lon / lat)));   // 照目标格边、照最少格数各要多少列
   const byCells = Math.floor(Math.sqrt(caps.cellCap * lon / lat));
   const byRows = Math.floor((caps.rowsMax - 48) * lon / lat);   // 行闸:rows=gn·lat/lon ≤2000（极端瘦高档 60 列下限仍可能顶穿,由 2048 轴护栏兜底截断）
   return Math.max(AUTO_COLS_MIN, Math.min(caps.gridNMax, want, byCells, byRows));

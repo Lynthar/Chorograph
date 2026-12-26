@@ -293,12 +293,11 @@ describe("尺度读数", () => {
     assert.match(strat({}), /^约 6602 × 5585 km · /);
     assert.match(strat({ model: "flat", kmdeg: "111", lonMin: "0", lonMax: "40", latMin: "0", latMax: "30" }), /^约 4440 × 3330 km · /);
   });
-  it("笔刷分不出 32 档时说真正的原因：图太大＝格子粗，图太小＝格子细", () => {
+  it("图大到格子放粗、笔刷分不出 32 档时说原因；小图的笔刷跟着格子变细，32 档都在", () => {
     assert.doesNotMatch(strat({}), /档/);
     assert.match(strat({ lonMin: "-180", lonMax: "180", latMin: "-90", latMax: "90" }), /格子放粗/);
     const small = strat({ lonMin: "100", lonMax: "100.2", latMin: "30", latMax: "30.2" });
-    assert.match(small, /格子细/);
-    assert.doesNotMatch(small, /放粗/);
+    assert.match(small, /格边 58\d m · 最小笔刷实得 1\.7 km$/);
   });
   it("战术战场报边长与网格", () => {
     const c = ctx(null, true);

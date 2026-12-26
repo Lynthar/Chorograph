@@ -1,25 +1,34 @@
 /* 笔刷尺度（2026-08-12 用户点单）：滑杆自此不是「格数」而是**物理尺度 32 档**——
-   战术 100m→20km（低端分段加密）、战略 20km→500km 线性（格子粗过 12.5 km 的图到 40 格宽）。档表按图种取（core/scale）。
+   战术 100m→20km（低端分段加密）、战略 20km→500km 线性（格子粗过 12.5 km 的图到 40 格宽，细过 6 km 的图从 3 格宽到图幅短边的一半）。档表按图种取（core/scale）。
    ⚠ 笔刷只能整格地涂（涂宽恒 2R+1 格），故档位是**名义**尺度，实际涂到多宽由网格密度定：
    名义不足一格即退化成单格。读数一律报 brushActualKm 的**实际**涂宽 + 格数——滑杆推不动时
    看得见是为什么（战略图地形格恒 1°≈111km，前十余档必然同落一格，是数据粒度使然不是缺陷；
    战术图 112m/格 时 32 档给得出 ~31 个不同尺寸）。名义值除了定档位之外不喂任何消费点。 */
 import { zoneStep } from "./climzone.ts";
-import { kmPerDeg } from "./geo.ts";
+import { kmPerDeg, kmPerDegXY } from "./geo.ts";
 import { gridStepDeg } from "./grid.ts";
 import { scaleProfile } from "./scale.ts";
 import { paintStep } from "./territory.ts";
-import type { Meta } from "./types.ts";
+import { DEFAULT_BBOX, type Meta } from "./types.ts";
 
 export const BRUSH_NOTCHES = 32;
 
 /** 第 notch 档的名义直径（公里）；notch 钳 [1,32]，非数当 1 */
 export function brushNominalKm(meta: Meta | undefined, notch: number): number {
   const n = Math.min(BRUSH_NOTCHES, Math.max(1, Math.round(notch) || 1));
-  const { brushLowKm: low, brushTopKm, brushTopCells } = scaleProfile(meta), top = Math.max(brushTopKm, brushTopCells * gridStepDeg(meta) * kmPerDeg(meta));
+  const { cellKm, brushLowKm: low, brushTopKm, brushTopCells, brushFineCells } = scaleProfile(meta), cell = gridStepDeg(meta) * kmPerDeg(meta);
+  if (brushFineCells && cell < 0.9 * cellKm) return fineNominalKm(meta, n, cell, brushFineCells * cell, brushTopKm);
+  const top = Math.max(brushTopKm, brushTopCells * cell);
   if (n <= low.length) return low[n - 1];
   const last = low[low.length - 1];
   return last + (top - last) * (n - low.length) / (BRUSH_NOTCHES - low.length);
+}
+
+/** 细格图的档位：自 low 起等比到图幅短边的一半（不过 topKm）；等比在低端不到一格一档，每档至少比前一档宽一圈（两格） */
+function fineNominalKm(meta: Meta | undefined, n: number, cell: number, low: number, topKm: number): number {
+  const b = (meta || {}).bbox || DEFAULT_BBOX, { kmx, kmy } = kmPerDegXY(meta, b);
+  const top = Math.min(topKm, Math.min((b.lonMax - b.lonMin) * kmx, (b.latMax - b.latMin) * kmy) / 2);
+  return Math.max(low + 2 * (n - 1) * cell, low * (top / low) ** ((n - 1) / (BRUSH_NOTCHES - 1)));
 }
 
 /** 笔刷所在网格的格边度数：涂域笔走 paintStep，气候笔走分区格（core/climzone），地形笔走地形网格步长 */
