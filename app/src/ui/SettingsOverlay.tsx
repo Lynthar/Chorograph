@@ -8,7 +8,7 @@
      物理在创建那一刻可见、可谈、然后定死，与「地势定形」同一个可读性哲学）。
    卡片以 token 为 key 整体重挂=每次打开重灌表单。 */
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { appForm, applyForm, carriedMeta, createForm, gen2Offered, newTerrain, newWorld, riverCount, sizeMeta, sizeReadout, snapBox, switchMarch, v2Style, yearEg, yearIssue, type CreateCtx, type Form, type FormKey } from "../app/settingsform.ts";
+import { appForm, applyForm, carriedMeta, createForm, gen2Offered, newTerrain, newWorld, sizeMeta, sizeReadout, snapBox, snapRiverFate, switchMarch, v2Style, yearEg, yearIssue, type CreateCtx, type Form, type FormKey } from "../app/settingsform.ts";
 import { WORLD_KM_PER_DEG, WORLD_RADIUS_KM } from "../core/world.ts";
 import { lonRefLock, TAC_DIA_KM, tacDiaClamp, TPL_DIA_MAX_KM } from "../core/tactical.ts";
 import { TPL_NAME, TPL_ORDER, tplOf } from "../core/battlefield.ts";
@@ -206,7 +206,7 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
   const ctx: CreateCtx = { tac: tacNew, from: base, shown, templates: calTemplatesSig.value };
   const size = create ? sizeMeta(now, ctx) : m;
   const tplNow = create ? null : tplOf(m), impNow = !create && !tplNow && world?.terrainSnap?.src === "import";   // 既有图的底稿是哪一种
-  const leftSnap = !create && shown.terrain === "snapshot" && terr !== "snapshot", rivers = leftSnap && world ? riverCount(world) : 0;
+  const leftSnap = !create && shown.terrain === "snapshot" && terr !== "snapshot", fate = leftSnap && world ? snapRiverFate(world) : "";
   const lonLock = !create && world ? lonRefLock(world) : false;   // 经度换算：锁在关的图（战略图、从平面母图生成的）不出这一行
   const tacDia = tacDiaClamp(parseFloat(now.dia!) || +shown.dia!);
   const bboxTip = model === "sphere"
@@ -391,7 +391,7 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
           : <label title="生成这张战术图时从母图取来的地形；改选别的项并应用＝不再用它"><input type="radio" name="sw_terr" value="snapshot" checked={terr === "snapshot"} onChange={() => setTerr("snapshot")} /> 母图快照</label>)}
         {terr === "snapshot" && tplNow
           ? <span class="sub" title="同一个模板、同一颗种子、同一个边长生成的是同一片地形；要换一片，用「以此参数新建」改种子另建一张">{TPL_NAME[tplNow]} · 种子 {String(m.tplSeed ?? 1)}，建图时按模板生成</span>
-          : leftSnap ? <span class="sub">应用后原来的底稿就不用了，地形照新选的初稿来{rivers ? `；图上的 ${rivers} 条河留着，不要的自己删` : ""}。撤销可以拿回来</span>
+          : leftSnap ? <span class="sub">应用后原来的底稿就不用了，地形照新选的初稿来{fate && "；" + fate}。撤销可以拿回来</span>
           : <span class="sub" title="「自动生成」按种子程序化生成海岸线、山川与生态；之后可以继续涂改，涂改过的地方始终压在初稿之上">只是底子，之后可继续涂改</span>}
       </div>
       {create && tacNew && <div class="setrow" style={{ display: tplOn ? "flex" : "none" }}><label for="sw_tpl">模板</label>

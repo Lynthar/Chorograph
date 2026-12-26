@@ -2,9 +2,11 @@
    控件的值就是这里的字符串；组件怎么渲染不在这里测。 */
 import { beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { appForm, applyForm, carriedMeta, createForm, newTerrain, newWorld, sizeMeta, sizeReadout, snapBox, switchMarch, type CreateCtx, type Form, yearIssue } from "../src/app/settingsform.ts";
+import { appForm, applyForm, carriedMeta, createForm, newTerrain, newWorld, sizeMeta, sizeReadout, snapBox, snapRiverFate, switchMarch, type CreateCtx, type Form, yearIssue } from "../src/app/settingsform.ts";
 import { blankWorld, normalizeWorld } from "../src/core/world.ts";
 import { blankTacticalWorld } from "../src/core/tactical.ts";
+import { templateTerrain } from "../src/core/battlefield.ts";
+import { gridGeom } from "../src/core/grid.ts";
 import { canRedoSig, canUndoSig, editVerSig, gridVerSig, readOnlySig, selSig, setWorldState, toastSig, toastUndoable, redoWorld, undoWorld, worldSig } from "../src/app/state.ts";
 import { MARCH_STAMP } from "../src/core/units.ts";
 import { validateWorld } from "../src/core/validate.ts";
@@ -164,15 +166,31 @@ describe("换地形初稿", () => {
     const m = now().meta;
     assert.deepStrictEqual([m.genVer, m.genStyle, m.genSeed, m.genLand, m.genMtn, m.genIsl, m.genRiv, m.genWater], [2, "mono", SEED0, 0.5, 0.8, 0.5, 0.5, 0.5]);
   });
-  it("战场模板换成空白平原：底稿与两个模板键都删，河留着、回执里说出来；撤销拿得回底稿", () => {
-    open(template());
+  it("战场模板换成空白平原：底稿、两个模板键与没改过的河都删，改过的和自己画的留着，回执里说出来；撤销一步全拿回来", () => {
+    const w = template(), r = templateTerrain(w.meta, gridGeom(w.meta))!, n = r.edges.length;
+    w.terrainSnap = r.snap; w.edges = [...r.edges, { type: "river", pts: [[113.9, 38], [114, 38]] }, { type: "wall", pts: [[113.9, 38], [114, 38.1]] }];
+    w.edges[1].名称 = "沙河";
+    open(w);
     const snap = now().terrainSnap, edges = structuredClone(now().edges);
-    assert.strictEqual(apply({ terrain: "plain" }), "已应用到当前世界；原来的底稿不用了，图上的 2 条河留着，不要的自己删");
+    selSig.value = { kind: "edge", idx: n + 1 };
+    assert.strictEqual(snapRiverFate(now()), `模板带来的河删掉没改过的 ${n - 1} 条，改过的和自己画的 2 条留着`);
+    assert.strictEqual(apply({ terrain: "plain" }), `已应用到当前世界；原来的底稿不用了，模板带来的河删掉没改过的 ${n - 1} 条，改过的和自己画的 2 条留着`);
     assert.deepStrictEqual(["terrainSnap" in now(), "tpl" in now().meta, "tplSeed" in now().meta], [false, false, false]);
-    assert.deepStrictEqual(now().edges, edges);
+    assert.deepStrictEqual(now().edges, [edges[1], edges[n], edges[n + 1]]);
+    assert.strictEqual(selSig.peek(), null, "连线按下标选中，删了几条之后下标指向别的线");
     undoWorld();
     assert.strictEqual(now().terrainSnap, snap);
     assert.deepStrictEqual([now().meta.terrain, now().meta.tpl, now().meta.tplSeed], ["snapshot", "valley", 9]);
+    assert.deepStrictEqual(now().edges, edges);
+    assert.strictEqual(canUndoSig.peek(), false, "一次应用只占一步");
+  });
+  it("从母图生成的战术图换掉底稿：带过来的河分不出哪几条归用户，全留着", () => {
+    const w = template(), r = templateTerrain(w.meta, gridGeom(w.meta))!;
+    w.terrainSnap = r.snap; w.edges = r.edges; delete w.meta.tpl; delete w.meta.tplSeed;
+    open(w);
+    const edges = structuredClone(now().edges);
+    assert.strictEqual(apply({ terrain: "plain" }), `已应用到当前世界；原来的底稿不用了，图上的 ${edges.length} 条河留着，不要的自己删`);
+    assert.deepStrictEqual([now().edges, "terrainSnap" in now()], [edges, false]);
   });
   it("种子框清空：不动种子", () => {
     open(v2());

@@ -5,10 +5,10 @@ import { sstep } from "./constants.ts";
 import { buildMesh, cellRand } from "./gen2mesh.ts";
 import { steady } from "./steady.ts";
 import { kmPerDeg } from "./geo.ts";
-import { packSnap, snapField, SNAP_H_CELLS } from "./snap.ts";
-import { routeLines, vnoise, type RouteRiver } from "./rivroute.ts";
+import { packSnap, snapField, snapOk, unpackRiv, SNAP_H_CELLS } from "./snap.ts";
+import { channelLine, routeLines, VALLEY_FLOOR_M, vnoise, type RouteRiver } from "./rivroute.ts";
 import { tget } from "./util.ts";
-import type { BBox, Edge, Meta, TerrainSnap, TplKind } from "./types.ts";
+import type { BBox, Edge, Meta, TerrainSnap, TplKind, World } from "./types.ts";
 
 /** 模板的显示名；键进存档（meta.tpl） */
 export const TPL_NAME: Record<TplKind, string> = { pass: "山口", valley: "河谷", hills: "丘陵" };
@@ -225,4 +225,23 @@ export function templateTerrain(meta: Meta, cg: { bb: BBox; step: number; cols: 
   /* 这三种模板的图上没有水：地面就是底稿的展开，不必建网格与高程场 */
   const rr = routeLines(cg, cellKm, Float32Array.from(snapField(s0, cg)!.m), new Uint8Array(cols * rows), rivers, +Math.max(TPL_SLOPE_MIN, Math.min(TPL_SLOPE_MAX, tp.relief / TPL_SLOPE_REF_M)).toFixed(3));
   return rr.riv ? { snap: { ...s0, riv: rr.riv }, edges: rr.lines.map((L): Edge => ({ type: "river", pts: L.pts, ws: L.w })) } : { snap: s0, edges: [] };
+}
+
+/**
+ * 模板带来、之后没改过的那些河。底稿里存着每条河道：照生成时那样再出一遍河线，点点相同、又没有多出别的字段的就是。不是模板图、底稿坏了＝空。
+ * 河宽只核得到宽过两倍 VALLEY_FLOOR_M 的河：河道里存的是谷底半宽，窄河都取那个下限。
+ */
+export function templateRivers(w: World): Set<Edge> {
+  const s = w.terrainSnap, out = new Set<Edge>(), made = new Map<string, number[]>();   // 河线 → 逐点的谷底半宽
+  if (!tplOf(w.meta) || !snapOk(s) || !s.riv) return out;
+  for (const V of unpackRiv(s.riv)) {
+    const { at, pts } = channelLine(V, s.bb, s.step);
+    made.set(JSON.stringify(pts), at.map(q => V[q * 4 + 3]));
+  }
+  for (const e of w.edges) {
+    const { type, pts, ws, ...more } = e, half = made.get(JSON.stringify(pts));
+    if (type !== "river" || Object.keys(more).length || !half || !Array.isArray(ws) || ws.length !== half.length) continue;
+    if (half.every((h, k) => Math.abs(Math.max(VALLEY_FLOOR_M, ws[k] / 2) - h) <= 0.25)) out.add(e);   // 河宽取整到米：半宽至多差四分之一米
+  }
+  return out;
 }

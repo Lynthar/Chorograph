@@ -13,7 +13,8 @@
      整幅视角下全零=旧缩放档观感保持）；**材质纹理**（林冠/沙丘/棱脊/沼泽，屏幕波长锚定+双档
      crossfade，只进光照法线，不进色阶/海岸/等高线判据——质感是示意不是地物）。
    - 坡度岩化 + 帐篷差谷影（AO）+ 水域近岸带与静态波纹（无动画，尊重空闲降频）。
-   ⚠ 噪声坐标一律用图幅局部坐标（ll-网格原点），深放大高频档才不在 fp32 下失谐；
+   ⚠ 着色器里的经纬一律相对图幅西南角（原点在 JS 里用双精度减掉）：绝对经度过 64° 时 fp32 一档 0.8 米，小战术图放大后接近一个像素；
+     真要绝对经纬的（宏观 fbm4、纬度改正、极地的冰）才加回 uGridBB.xy。
    ⚠ fwidth 只喂 e/es 两个一致控制流值，材质分支里不得调用。 */
 import { terrainProps, compositeIndex, allComposites, COMPOSITE_COUNT, WATER_EPS } from "../core/constants.ts";
 import { climRampGLSL, contourGLSL, glslF as glF, materialTable, rampGLSL, shadeGLSL, shoreGLSL, snowLatGLSL, textureGLSL, waterGLSL, CLIM_STOPS, CONTOUR, FINE_STEP_K, FULL_WRAP_DEG, MICRO_F0, NOISE, NRM_K, NRM_PX, FX, PAPER_RGB, SHADE_LIGHT, WATER, SHADE_FLAT } from "./material.ts";
@@ -35,7 +36,7 @@ const FS = `#version 300 es
 precision highp float; precision highp int;
 uniform sampler2D uGrid;          // RG32F: R=水面高程(海 0/内陆湖岸线高) G=复合索引(地貌×生态数+生态)——均粗格最近取
 uniform sampler2D uField;         // R32F 高程场（粗格=coarseField；细分=erode 产出）
-uniform vec4 uGridBB;             // lonMin,latMin,step,wrap中心经度
+uniform vec3 uGridBB;             // 图幅西南角的绝对经纬、类型格边（度）
 uniform ivec2 uGridDim;           // cols,rows（类型粗格）
 uniform ivec2 uFDim;              // 高程场维度（侵蚀细分后 ≠ uGridDim）
 uniform float uFStep;             // 度/场格
@@ -43,7 +44,7 @@ uniform sampler2D uRule;          // R32F 规则场（工作档）：等高线�
 uniform ivec2 uRDim;              // 规则场维度
 uniform float uRStep;             // 度/规则场格
 uniform vec2 uGridSpan;           // 网格真实跨度(lonMax-lonMin,latMax-latMin)：出界判定用，对齐 CPU/旧版 bbox
-uniform vec4 uViewBB;             // lonMin,latMin,lonMax,latMax
+uniform vec2 uViewTL;             // 视口左上角的经纬，相对图幅西南角
 uniform vec2 uRes;                // x=视口宽 y=缓冲高（像素行自缓冲顶起算；可见区贴缓冲顶，画布可大于可见区）
 uniform float uPXPD;              // 横向像素/度（经度有 cos(lat0) 校正，与纵向不同）
 uniform float uPXPDY;             // 纵向像素/度（对齐旧 drawTile 经 project 的各向异性贴图）
@@ -68,7 +69,7 @@ uniform float uIce;               // 1＝整张图（未涂处）的气候是冰
 uniform vec2 uFloeFK;             // 浮冰的频率与显隐（material.floeOf）
 uniform sampler2D uZW0, uZW1;     // 各档权重 RGBA8（档 0..3 / 4..7）
 uniform sampler2D uZLook;         // 每档观感 RGBA32F（zones.zoneLookTexels）
-uniform vec4 uZoneBB;             // 权重纹理覆盖范围：lonMin,latMin,经跨,纬跨
+uniform vec4 uZoneBB;             // 权重纹理覆盖范围：西南角（相对图幅西南角）,经跨,纬跨
 uniform int uTaps, uZoneN, uFloe; // 恒 5、ZONE_N、3：循环上界走 uniform，D3D 编译器才不展开（展开＝冷编译慢约三倍）
 uniform float uGain;              // 晕渲法线增益（material.shadeGain：夸张 E∈[4,8] 倍真实坡度）
 uniform float uSlopeK;            // 宏观坡 → 坡角正切（material.slopeKOf；0＝沼泽不按坡门控）
@@ -80,7 +81,7 @@ uniform float uTStep;             // 度/块格
 uniform ivec2 uTDim;              // 全图块格维度
 uniform int uTK;                  // 一块的块格边长
 uniform int uRiv;                 // 1＝有河段宽过本帧门槛（render/rivers：河当水体画）
-uniform vec4 uRivA;               // 河段分桶原点经纬、桶边长（度）、判水面门槛（度）
+uniform vec4 uRivA;               // 河段分桶原点（相对图幅西南角）、桶边长（度）、判水面门槛（度）
 uniform ivec2 uRivN;              // 桶数
 uniform highp sampler2D uRSeg;    // 河段 RGBA32F（rivers.riverTexels）
 uniform highp isampler2D uRIdx;   // 各桶（起点, 段数）+ 桶内段号 R32I
@@ -172,33 +173,31 @@ bool tileBil(vec2 rel, out float e){
   e=top+(bot-top)*t.y;
   return ok;
 }
-vec2 cellAt(vec2 ll){ // (双线性画面场高程, 最近格类型索引)——高程走细分场纹理、类型仍粗格最近取
+vec2 cellAt(vec2 rel){ // (双线性画面场高程, 最近格类型索引)——高程走细分场纹理、类型仍粗格最近取
   // 出界 clamp 延伸＝CPU elevBilinear 同语义：图廓外由叠加层铺纸，贴边法线不许落进深海画出一圈崖影
-  vec2 rel=ll-uGridBB.xy;
   ivec2 n=clamp(ivec2(floor(rel/uGridBB.z)), ivec2(0), uGridDim-1);
   float e=fieldBil(uField,uFDim,uFStep,rel), te;
   if(uTW>0.0 && tileBil(rel,te)) e=mix(e,te,uTW);   // 块按缩放权重混入（块只进画面，规则场不走这里）
   return vec2(e, texelFetch(uGrid,n,0).g);
 }
-float ruleAt(vec2 ll){ // 规则场（工作档）双线性高程：等高线的唯一采样源；出界语义同 cellAt
-  vec2 rel=ll-uGridBB.xy;
+float ruleAt(vec2 rel){ // 规则场（工作档）双线性高程：等高线的唯一采样源；出界语义同 cellAt
   return fieldBil(uRule,uRDim,uRStep,rel);
 }
 /* 高程细节场：双线性数据面 + 宏观 fbm4（旧式逐位）+ 微八度；dk=装饰噪声门（判据见 material.decoGate） */
-float eAt(vec2 ll, float mrough, float dk){
-  float e=cellAt(ll).x;
+float eAt(vec2 rel, float mrough, float dk){
+  float e=cellAt(rel).x;
   if(dk<=0.0) return e;   // 门关（平地或块权重满）＝噪声两项恒零，免算
   float rough=fbmRough(e,uEroded);
-  e+=(fbm4(ll*${glF(FX.fbmF)})-0.5)*rough*2.0*dk;
-  return e+micro(ll-uGridBB.xy)*mrough*float(${FX.microAmp})*dk;
+  e+=(fbm4((rel+uGridBB.xy)*${glF(FX.fbmF)})-0.5)*rough*2.0*dk;
+  return e+micro(rel)*mrough*float(${FX.microAmp})*dk;
 }
-float elevSmooth(vec2 ll){ // 画面场制图面：±半场格 4 抽头帐篷平滑（与 core/elev.elevSmooth 同式）；只喂谷影
+float elevSmooth(vec2 rel){ // 画面场制图面：±半场格 4 抽头帐篷平滑（与 core/elev.elevSmooth 同式）；只喂谷影
   float h=0.5*uFStep;
-  return 0.25*(cellAt(ll+vec2(-h,-h)).x+cellAt(ll+vec2(h,-h)).x+cellAt(ll+vec2(-h,h)).x+cellAt(ll+vec2(h,h)).x);
+  return 0.25*(cellAt(rel+vec2(-h,-h)).x+cellAt(rel+vec2(h,-h)).x+cellAt(rel+vec2(-h,h)).x+cellAt(rel+vec2(h,h)).x);
 }
-float ruleSmooth(vec2 ll){ // 规则场制图面：同式换源——等高线画在它上＝与光标读数同一个数（画面场为精修档时线不跟画面）
+float ruleSmooth(vec2 rel){ // 规则场制图面：同式换源——等高线画在它上＝与光标读数同一个数（画面场为精修档时线不跟画面）
   float h=0.5*uRStep;
-  return 0.25*(ruleAt(ll+vec2(-h,-h))+ruleAt(ll+vec2(h,-h))+ruleAt(ll+vec2(-h,h))+ruleAt(ll+vec2(h,h)));
+  return 0.25*(ruleAt(rel+vec2(-h,-h))+ruleAt(rel+vec2(h,-h))+ruleAt(rel+vec2(-h,h))+ruleAt(rel+vec2(h,h)));
 }
 /* 等高线助手：d=到最近整倍等值面的像素距（数值 +1e-6 防零梯度平台整面刷线）。
    计曲线带宽 0.9–1.65 只比首曲线 0.8–1.5 略宽，主要靠墨 0.70 与首曲线区分（2026-09-21 用户拍板）；bo=带宽外扩像素（亮晕用同一带外扩）；oddK=倍数奇偶（只淡入奇数倍新线） */
@@ -207,8 +206,7 @@ ${contourGLSL()}
 /* 水面高程（粗格最近取，同类型索引）：海=0，内陆湖=岸线高度，陆格取相邻水体水面
    （core/elev.waterSurface 已晕开一格＝湖岸线随细分场摆动，不被粗格边切成方块）。
    图幅外恒 0（那里铺纸，只剩贴边采样会越界）。 */
-float wsAt(vec2 ll){
-  vec2 rel=ll-uGridBB.xy;
+float wsAt(vec2 rel){
   if(outside(rel)) return 0.0;
   ivec2 n=clamp(ivec2(floor(rel/uGridBB.z)), ivec2(0), uGridDim-1);
   return texelFetch(uGrid,n,0).r;
@@ -250,13 +248,12 @@ vec3 elevRamp(float e,float ws,float dl){
 }
 void main(){
   float x=gl_FragCoord.x-0.5, yTop=uRes.y-gl_FragCoord.y-0.5;   // 与 CPU 版角点采样对齐
-  vec2 ll=vec2(uViewBB.x+x/uPXPD, uViewBB.w-yTop/uPXPDY);
+  vec2 rel=vec2(uViewTL.x+x/uPXPD, uViewTL.y-yTop/uPXPDY);
   // 球面环绕：经度折回以网格中心为轴的 ±180° 域——单次绘制即无缝跨越 ±180° 经线
-  if(uWrap==1) ll.x-=360.0*floor((ll.x-uGridBB.w+180.0)/360.0);
-  vec2 cd=cellAt(ll);   // (双线性画面场高程, 所在格类型索引)：推演平色与谷影用，晕渲另走带噪声的 eAt
-  vec2 rel=ll-uGridBB.xy;
-  float es=elevSmooth(ll);   // 画面场制图面（谷影的帐篷差；未扭曲族，此时 gWarp 恒 0）
-  float er=ruleSmooth(ll);   // 规则场制图面＝等高线的尺（与光标读数同源；观感底图的画面场可为精修档，线不跟它）
+  if(uWrap==1) rel.x-=360.0*floor((rel.x-0.5*uGridSpan.x+180.0)/360.0);
+  vec2 cd=cellAt(rel);   // (双线性画面场高程, 所在格类型索引)：推演平色与谷影用，晕渲另走带噪声的 eAt
+  float es=elevSmooth(rel);   // 画面场制图面（谷影的帐篷差；未扭曲族，此时 gWarp 恒 0）
+  float er=ruleSmooth(rel);   // 规则场制图面＝等高线的尺（与光标读数同源；观感底图的画面场可为精修档，线不跟它）
   float ad=fwidth(er)*uDPR+1e-7;  // 等高线线宽（CSS 像素锚定）：两种底图共用，故在 uMode 分支之前取（分支内 fwidth 未定义，软渲返 0）
   vec2 gd=vec2(dFdx(er),dFdy(er));   // 规则场制图面屏幕梯度（间曲线沿等值线切虚线）；与 fwidth 同处取＝一致控制流
   vec3 col; float ws, e;
@@ -265,7 +262,7 @@ void main(){
   if(uMode==1){
     /* 推演底图：所在格的类型平色（uTColor＝terrainProps.color），不扭曲、不晕渲、不铺纹理——
        像素的颜色就是光标读数与寻路读到的那一格；等高线与纸色在下方照画 */
-    ws=wsAt(ll); e=cd.x;
+    ws=wsAt(rel); e=cd.x;
     // 图幅外＝深海（同 CPU 兜底的底色；水域格的浅蓝只给格子，图幅界才看得见）；纸模式由末尾纸色覆盖
     col=outside(rel) ? ${WG.deep} : uTColor[int(cd.y+0.5)];
   } else {
@@ -273,24 +270,23 @@ void main(){
   /* 域扭曲一次共用：色调/材质查找与晕渲高程同一形变（涂改方块的直角沟壑随之弯成有机走向）。
      等高线/光标读数仍走未扭曲制图面 es——「晕渲是画、等高线是尺」，画可以形变，尺不动。
      邻点采样共用中心 warp（波长≈1.3 格≫1px，雅可比≈常数，法线误差可忽略）。 */
-  vec2 wp=warpOf(rel);
-  vec2 llw=ll+wp;
+  vec2 wp=warpOf(rel), rws=rel+wp;
   gWarp=wp;   // 此后的采样全属扭曲族
-  ws=wsAt(llw);   // 水陆判据、深浅色与近岸带的基准（内陆湖不在海平面）；与晕渲高程同取扭曲后坐标
-  vec2 rws=rel+wp; shs=shoreAt(rws);   // 画面的水陆由岸值定；五个采样点各取各的，法线才是同一张面的差分
-  Mat mt=matAt(rel+wp+warp2Of(rel));   // 色调/材质权重中心取一次，五点采样共用（边界差 1px 可忽略）
-  float dLat=latShift(ll.y,uSnowLat,uSnowRef,uSnowUnit);   // 球面图气候带的纬度改正：雪线、林线、色阶同一个
+  ws=wsAt(rws);   // 水陆判据、深浅色与近岸带的基准（内陆湖不在海平面）；与晕渲高程同取扭曲后坐标
+  shs=shoreAt(rws);   // 画面的水陆由岸值定；五个采样点各取各的，法线才是同一张面的差分
+  Mat mt=matAt(rws+warp2Of(rel));   // 色调/材质权重中心取一次，五点采样共用（边界差 1px 可忽略）
+  float dLat=latShift(rel.y+uGridBB.y,uSnowLat,uSnowRef,uSnowUnit);   // 球面图气候带的纬度改正：雪线、林线、色阶同一个
   /* 宏观场坡先行（±1 格、无噪声）：①光照里再计一份基础坡，压低噪声皱纹话语权；
      ②陡处按坡度补糙度/棱脊——手雕高山常落在平原类型上，材质只认类型＝草地质感的光滑圆包 */
-  vec2 mgv=vec2(cellAt(llw+vec2(-uGridBB.z,0.0)).x-cellAt(llw+vec2(uGridBB.z,0.0)).x,
-                cellAt(llw+vec2(0.0,uGridBB.z)).x-cellAt(llw+vec2(0.0,-uGridBB.z)).x);
+  vec2 mgv=vec2(cellAt(rws+vec2(-uGridBB.z,0.0)).x-cellAt(rws+vec2(uGridBB.z,0.0)).x,
+                cellAt(rws+vec2(0.0,uGridBB.z)).x-cellAt(rws+vec2(0.0,-uGridBB.z)).x);
   float smac=length(mgv)/(2.0*uGridBB.z);   // |∇e| 每度
   mt.tw.w*=marshGate(smac,uSlopeK);   // 沼泽按坡淡出
   float roughEff=slopeRough(smac,mt.rough);
   vec4 twEff=vec4(mt.tw.xy, slopeRidge(smac,mt.tw.z), mt.tw.w);
   float ftc=uClim==1 ? treeFade(uTreeE,dLat,uTreeBand,cd.x) : 0.0;   // 林线以上森林淡出
   vec3 mead=uMeadow;
-  if(uZone==1){ zoneW(ll); zoneTree(cd.x,dLat,ftc,mead); }   // 气候分区：各档林线按权重混
+  if(uZone==1){ zoneW(rel); zoneTree(cd.x,dLat,ftc,mead); }   // 气候分区：各档林线按权重混
   float fk=meadowK(ftc,mt.tw.x);
   twEff.x*=1.0-ftc;
   // 屏幕锚定纹理的幅度按 1/像素密度折算（明暗对比恒定不随缩放）；陡坡增纹已删（见 FX.texW 注）
@@ -300,12 +296,12 @@ void main(){
   // 装饰噪声门（decoGate 同式；land 平滑过渡防岸线阶跃；fine 纯 uniform=一致控制流,粗格恒 1）
   float fine=max(uFStep<uGridBB.z*${glF(FINE_STEP_K)}?1.0:0.0, uEroded);   // 1× 细分的侵蚀场（60 km 缺省战场）同样过门
   float decoK=decoGate(smac, mt.rough*(1.0-uEroded), smoothstep(ws-${EPS},ws+${EPS},cd.x), fine);   // 侵蚀场上类型糙度不算数
-  float tb; if(uTW>0.0 && tileBil(llw-uGridBB.xy,tb)) decoK*=1.0-uTW;   // 块里的起伏是真算的：装饰噪声随块退场，否则同一波段画两遍
+  float tb; if(uTW>0.0 && tileBil(rws,tb)) decoK*=1.0-uTW;   // 块里的起伏是真算的：装饰噪声随块退场，否则同一波段画两遍
   // 中心与四邻五点同一个循环（上界 uTaps）：写成五份＝编译器把 eAt / shoreAt / texAt 各内联五遍
   float eN[5];
   for(int i=0;i<uTaps;i++){
     vec2 o=i==1?vec2(-px,0.0):i==2?vec2(px,0.0):i==3?vec2(0.0,py):i==4?vec2(0.0,-py):vec2(0.0);
-    float v=shoreFix(eAt(llw+o,roughEff,decoK),ws,i==0?shs:shoreAt(rws+o));
+    float v=shoreFix(eAt(rws+o,roughEff,decoK),ws,i==0?shs:shoreAt(rws+o));
     if(i>0) v+=texAt(rel+o,twEff)*texW;
     eN[i]=v;
   }
@@ -329,11 +325,11 @@ void main(){
   float dn=dot(normalize(vec3(sv*(sl>1e-6? slc/sl : 1.0),1.0)), uLight);
   float sh; vec3 shT; shadeOf(dn,sh,shT);
   float cav=cavOf(es-cd.x,uFStep,uGain);
-  if(uRiv==1){ float sdd=riverSD(ll); if(sdd<1e8) rsd=sdd*uPXPDY; }   // 河取未扭曲位置：河是数据，与叠加层的线、拾取同一个位置
+  if(uRiv==1){ float sdd=riverSD(rel); if(sdd<1e8) rsd=sdd*uPXPDY; }   // 河取未扭曲位置：河是数据，与叠加层的线、拾取同一个位置
   float ec=rsd<0.0 && e>=ws-${EPS} ? ws-${glF(WATER.riverE)} : e;   // 陆上的河面＝紧贴判据线下的浅水（水段色阶最浅一档、满近岸带）
   col=elevRamp(ec,ws,dLat);   // 赋外层 col（此处若写 vec3 col 即遮蔽＝观感底图整幅黑）
   float zsn=0.0, iw=uZone==1 ? zoneIce(uIce) : uIce, ik=0.0; vec2 iq=vec2(0.0);
-  if(iw>${glF(FX.wMin)}){ iq=iceQ(ll,rel,float(uWrap)); ik=iceK(iw,iceN(iq)); }   // 冰的盖度：陆上并进雪盖，水上盖一层海冰
+  if(iw>${glF(FX.wMin)}){ iq=iceQ(rel+uGridBB.xy,rel,float(uWrap)); ik=iceK(iw,iceN(iq)); }   // 冰的盖度：陆上并进雪盖，水上盖一层海冰
   if(ec>=ws-${EPS}){
     if(uZone==1) zoneCol(e,dLat,col,zsn);   // 气候分区：各档色阶与雪盖按权重混
     if(uBeach==1){ vec2 bd=bandAt(rws); col=mix(col, vec3(${FX.beachC.join(",")}), beachK(bd.x, e-bd.y)); }   // 滩带：水边的浅色带（先于类型色调：林地、沼泽照旧盖过它）
@@ -388,10 +384,10 @@ void main(){
     float eh=er;
     gWarp=vec2(0.0);   // 粗坡采样属制图面族（本块之后再无扭曲族采样）
     float kx=${glF(C.gcPx)}/uPXPD*uDPR, ky=${glF(C.gcPx)}/uPXPDY*uDPR;
-    vec2 gc=vec2(ruleSmooth(ll+vec2(kx,0.0))-ruleSmooth(ll-vec2(kx,0.0)), ruleSmooth(ll+vec2(0.0,ky))-ruleSmooth(ll-vec2(0.0,ky)))/${glF(2 * C.gcPx)};   // ±10 CSS px 的差分÷20＝每 CSS px 的坡；再除 DPR 就成了每物理像素，高分屏上间曲线提前浮现
+    vec2 gc=vec2(ruleSmooth(rel+vec2(kx,0.0))-ruleSmooth(rel-vec2(kx,0.0)), ruleSmooth(rel+vec2(0.0,ky))-ruleSmooth(rel-vec2(0.0,ky)))/${glF(2 * C.gcPx)};   // ±10 CSS px 的差分÷20＝每 CSS px 的坡；再除 DPR 就成了每物理像素，高分屏上间曲线提前浮现
     float gsl=abs(gc.x)+abs(gc.y)+1e-7;
     vec2 tg=normalize(vec2(-gd.y,gd.x)+vec2(1e-9,0.0));
-    float sdp=dot(tg,(ll-uGridBB.xy)*vec2(uPXPD,uPXPDY))/uDPR;
+    float sdp=dot(tg,rel*vec2(uPXPD,uPXPDY))/uDPR;
     float k=contourK(eh,uCStep,ad,gsl,sdp,0.0), kh=contourK(eh,uCStep,ad,gsl,sdp,float(${FX.haloPx}));
     // 亮晕只画核外环（kh−k），按底色亮度渐隐：暗坡上棕线与底同亮，靠环保证可见（判据见 material.FX.halo*）
     col=mix(col, vec3(${FX.haloC.join(",")}), haloK(dot(col,vec3(${FX.luma.join(",")})),k,kh));
@@ -709,7 +705,7 @@ export async function createTerrainGL(canvas: HTMLCanvasElement, onRestoreFail: 
     for (const t of new Set([fDisp, fRule])) if (t && t !== nd && t !== nr) gl.deleteTexture(t.tex);   // 旧的两份里没被留用的删掉
     fDisp = nd; fRule = nr;
     lastKey = null;
-    gl.uniform4f(U("uGridBB"), grid.bb.lonMin, grid.bb.latMin, grid.step * gk, (grid.bb.lonMin + grid.bb.lonMax) / 2);
+    gl.uniform3f(U("uGridBB"), grid.bb.lonMin, grid.bb.latMin, grid.step * gk);
     gl.uniform2i(U("uGridDim"), gc, gr);
     gl.uniform2f(U("uGridSpan"), grid.bb.lonMax - grid.bb.lonMin, grid.bb.latMax - grid.bb.latMin);
   }
@@ -773,7 +769,8 @@ export async function createTerrainGL(canvas: HTMLCanvasElement, onRestoreFail: 
       bindField(1, f, "uFDim", "uFStep");
       gl.uniform1f(U("uEroded"), f.eroded);
       bindField(2, fRule, "uRDim", "uRStep");
-      gl.uniform4f(U("uViewBB"), viewBB.lonMin, viewBB.latMin, viewBB.lonMax, viewBB.latMax);
+      const { lonMin: x0, latMin: y0 } = g.bb;   // 着色器坐标的原点（图幅西南角）：交进去的位置都在这里先减，别传绝对经纬
+      gl.uniform2f(U("uViewTL"), viewBB.lonMin - x0, viewBB.latMax - y0);
       gl.uniform2f(U("uRes"), vw, H);
       gl.uniform1f(U("uPXPD"), vw / (viewBB.lonMax - viewBB.lonMin));
       gl.uniform1f(U("uPXPDY"), vh / (viewBB.latMax - viewBB.latMin));
@@ -805,7 +802,7 @@ export async function createTerrainGL(canvas: HTMLCanvasElement, onRestoreFail: 
           zwFor = Z.wt;
         }
         if (Z.looks.key !== zlKey) { zlook = zoneTex(5, zlook, ZLOOK_W, ZONE_N, zoneLookTexels(Z.looks), true); zlKey = Z.looks.key; }
-        gl.uniform4f(U("uZoneBB"), Z.wt.bb.lonMin, Z.wt.bb.latMin, Z.wt.cols * Z.wt.pd, Z.wt.rows * Z.wt.pd);
+        gl.uniform4f(U("uZoneBB"), Z.wt.bb.lonMin - x0, Z.wt.bb.latMin - y0, Z.wt.cols * Z.wt.pd, Z.wt.rows * Z.wt.pd);
       }
       const tOn = !!TL && tw > 0 && residentTiles(TL, viewBB);
       gl.uniform1f(U("uTW"), tOn ? tw : 0);
@@ -819,7 +816,7 @@ export async function createTerrainGL(canvas: HTMLCanvasElement, onRestoreFail: 
       gl.uniform1i(U("uRiv"), rivOn && rivOk ? 1 : 0);
       if (rivOn && rivOk) {
         const s = RV!.set;
-        gl.uniform4f(U("uRivA"), s.ox, s.oy, s.bs, rthr);
+        gl.uniform4f(U("uRivA"), s.ox - x0, s.oy - y0, s.bs, rthr);
         gl.uniform2i(U("uRivN"), s.nx, s.ny);
       }
       gl.uniform1f(U("uGain"), opts.gain ?? 1);

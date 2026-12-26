@@ -2,9 +2,10 @@
    每种模板各生成一张，看的是产物：过得了存档校验、河在谷底且沿程只降、各模板说好的那样东西在图上。 */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { templateTerrain, tplOf, TPL_NAME, TPL_ORDER } from "../src/core/battlefield.ts";
+import { templateRivers, templateTerrain, tplOf, TPL_NAME, TPL_ORDER } from "../src/core/battlefield.ts";
 import { blankTacticalWorld } from "../src/core/tactical.ts";
 import { gridGeom } from "../src/core/grid.ts";
+import { normalizeWorld } from "../src/core/world.ts";
 import { packRiv, snapField, snapOk } from "../src/core/snap.ts";
 import { validateWorld } from "../src/core/validate.ts";
 import { handleRouteMsg } from "../src/worker/routeProto.ts";
@@ -94,6 +95,30 @@ describe("战场模板：产物", () => {
     assert.deepStrictEqual(again, { t: "tpl", id: 5, snap: VALLEY.snap, edges: VALLEY.edges });
     assert.notStrictEqual(make("valley", 4, 30).snap.h, VALLEY.snap.h);
     assert.deepStrictEqual(handleRouteMsg({}, { t: "tpl", id: 6, meta: { ...VALLEY.w.meta, tpl: undefined }, geom: gridGeom(VALLEY.w.meta) }), { t: "tpl", id: 6, snap: null, edges: [] });
+  });
+  it("存过又打开的图上，模板带来的河一条不少地认得出；挪过、反过、改过宽、添了字段的都算改过，自己画的不算", () => {
+    for (const [name, x] of ALL) {
+      const w = normalizeWorld(JSON.parse(JSON.stringify(x.w)));
+      assert.ok(w.edges.length === x.edges.length && w.edges.every(e => templateRivers(w).has(e)), name);
+    }
+    const saved = JSON.stringify(PASS.w), wide = VALLEY.edges.findIndex(e => e.ws!.some(v => v > 310));
+    const change: [string, World, number, (e: Edge) => void][] = ([
+      ["挪了一点", 0, e => { e.pts![1][0] += 1e-5; }], ["掉了个头", 1, e => { e.pts!.reverse(); e.ws!.reverse(); }], ["整条改成一个宽", 2, e => { delete e.ws; e.widthM = 80; }],
+      ["起了名", 3, e => { e.名称 = "沙河"; }], ["加了时段", 4, e => { e.since = 2; }], ["调了曲流", 5, e => { e.mz = e.pts!.map(() => 1); }], ["记了可靠性", 6, e => { e.certainty = "legend"; }]
+    ] as [string, number, (e: Edge) => void][]).map(([n, k, f]) => [n, JSON.parse(saved) as World, k, f]);
+    change.push(["宽河的逐点宽翻倍", JSON.parse(JSON.stringify(VALLEY.w)), wide, e => { e.ws = e.ws!.map(v => 2 * v); }]);
+    for (const [name, w, k, f] of change) {
+      f(w.edges[k]);
+      w.edges.push({ type: "river", pts: [[114, 38], [114.01, 38]], ws: [9, 9] });
+      const got = templateRivers(w);
+      assert.deepStrictEqual(w.edges.filter(e => !got.has(e)), [w.edges[k], w.edges[w.edges.length - 1]], name);
+    }
+  });
+  it("没有模板键的图（从母图生成的）与底稿坏了的图：一条也不认", () => {
+    const w = JSON.parse(JSON.stringify(VALLEY.w)) as World, bad = JSON.parse(JSON.stringify(VALLEY.w)) as World;
+    delete w.meta.tpl;
+    bad.terrainSnap!.riv!.d = "";
+    assert.deepStrictEqual([templateRivers(w).size, templateRivers(bad).size, templateRivers({ ...w, terrainSnap: undefined }).size], [0, 0, 0]);
   });
   it("谷坡随快照存：打包河道时给的谷坡原样进存档，不给就是母图快照的那个数", () => {
     const one = [Float32Array.of(0, 0, 10, 150, 1, 0, 9, 150)];

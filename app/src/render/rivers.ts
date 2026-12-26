@@ -233,12 +233,12 @@ export function riverSD(s: RiverSet, lon: number, lat: number, thr: number): num
   return sd;
 }
 
-/** GL 的 riverSD（同式；纹理布局见 riverTexels）。p 是相对分桶原点的经纬度，uRivA.w＝门槛 */
+/** GL 的 riverSD（同式；纹理布局见 riverTexels）。rel 与 uRivA.xy 同以图幅西南角为原点，uRivA.w＝门槛 */
 export function riverGLSL(): string {
   const W = RIV_TEX_W;
   return `int ridx(int k){ return texelFetch(uRIdx,ivec2(k%${W},k/${W}),0).r; }
-float riverSD(vec2 ll){
-  vec2 p=ll-uRivA.xy; ivec2 b=ivec2(floor(p/uRivA.z));
+float riverSD(vec2 rel){
+  vec2 p=rel-uRivA.xy; ivec2 b=ivec2(floor(p/uRivA.z));
   if(b.x<0||b.y<0||b.x>=uRivN.x||b.y>=uRivN.y) return 1e9;
   int bi=2*(b.y*uRivN.x+b.x), st=ridx(bi), cn=ridx(bi+1);
   float sd=1e9;

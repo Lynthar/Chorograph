@@ -327,6 +327,13 @@ export function routeRivers(cols: number, rows: number, cellKm: number, z: Float
 
 /** 重走出来的河线抽稀的容差（格）：离弦不到它的顶点不要——河道本身一格一个顶点地存在快照里，这里只管画的那条线 */
 const SNAP_RIVER_SIMPLIFY_CELLS = 0.2;
+/** 一条河道画在图上的线：抽稀后的顶点（经纬），at＝各在河道的第几个顶点。lonMin / latMin / step＝河道坐标所在的格网 */
+export function channelLine(V: Float32Array, { lonMin, latMin }: BBox, step: number): { at: number[]; pts: [number, number][] } {
+  const P: [number, number][] = [];
+  for (let q = 0; q < V.length >> 2; q++) P.push([V[q * 4], V[q * 4 + 1]]);
+  const idx = new Map(P.map((p, q) => [p, q])), kept = rdp(P, SNAP_RIVER_SIMPLIFY_CELLS);
+  return { at: kept.map(p => idx.get(p)!), pts: kept.map(p => [+(lonMin + p[0] * step).toFixed(5), +(latMin + p[1] * step).toFixed(5)]) };
+}
 /** 重走出来的一段河线：src＝rivers 的下标；pts 是这张图的经纬；w 逐点水面宽（米） */
 export interface SnapLine { src: number; pts: [number, number][]; w: number[] }
 /**
@@ -338,12 +345,10 @@ export interface SnapLine { src: number; pts: [number, number][]; w: number[] }
  */
 export function routeLines(g: { bb: BBox; step: number; cols: number; rows: number }, cellKm: number, z: Float32Array, wat: Uint8Array, rivers: RouteRiver[], slope = SNAP_VALLEY_SLOPE): { riv: SnapRiv | null; lines: SnapLine[]; edgy: Set<number> } {
   const all = rivers.length ? routeRivers(g.cols, g.rows, cellKm, z, wat, rivers, slope) : [], routed = all.filter(r => r.V.length);
-  const { lonMin, latMin } = g.bb, step = g.step, edgy = new Set(all.filter(r => !r.V.length).map(r => r.src));
+  const edgy = new Set(all.filter(r => !r.V.length).map(r => r.src));
   const lines = routed.map(r => {
-    const P: [number, number][] = [];
-    for (let q = 0; q < r.V.length >> 2; q++) P.push([r.V[q * 4], r.V[q * 4 + 1]]);
-    const at = new Map(P.map((p, q) => [p, q])), kept = rdp(P, SNAP_RIVER_SIMPLIFY_CELLS);
-    return { src: r.src, pts: kept.map(p => [+(lonMin + p[0] * step).toFixed(5), +(latMin + p[1] * step).toFixed(5)] as [number, number]), w: kept.map(p => Math.max(1, Math.round(r.w[at.get(p)!]))) };
+    const { at, pts } = channelLine(r.V, g.bb, g.step);
+    return { src: r.src, pts, w: at.map(q => Math.max(1, Math.round(r.w[q]))) };
   });
   for (const L of lines) edgy.delete(L.src);
   return { riv: routed.length ? packRiv(routed.map(r => r.V), cellKm * 1000, slope) : null, lines, edgy };

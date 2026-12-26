@@ -2,7 +2,7 @@
    组件（ui/SettingsOverlay）只管渲染控件、把值读成 Form、调这里、显示回执。 */
 import { blankWorld, clampWorldBBox, genRiverKey, genTerrKey, WORLD_KM_PER_DEG, WORLD_RADIUS_KM, type BlankWorldSpec } from "../core/world.ts";
 import { blankTacticalWorld, TAC_DIA_KM, type BlankTacSpec } from "../core/tactical.ts";
-import { TPL_NAME, tplOf } from "../core/battlefield.ts";
+import { templateRivers, TPL_NAME, tplOf } from "../core/battlefield.ts";
 import type { Gen2Style } from "../core/gen2.ts";
 import { calOf, fmtYearForm, yearFormWhole } from "../core/calendar.ts";
 import { CLIMATE, MARK_PX, MARK_SHAPES } from "../core/constants.ts";
@@ -93,10 +93,11 @@ function writeItems(w: World, v: Form, was: Form): string {
   const drafted = moved("terrain");   // 换了地形初稿
   if (drafted) {
     m.terrain = v.terrain as TerrainMode;
-    if (w.terrainSnap && m.terrain !== "snapshot") {   // 改选别的地形初稿＝不要这份底稿了（撤销能拿回来）。底稿的河是普通的连线，分不出哪几条归用户，留着
-      const n = riverCount(w);
+    if (w.terrainSnap && m.terrain !== "snapshot") {   // 改选别的地形初稿＝不要这份底稿了（撤销能拿回来）
+      const cut = templateRivers(w), fate = snapRiverFate(w);
+      if (cut.size) w.edges = w.edges.filter(e => !cut.has(e));
       delete w.terrainSnap; delete m.tpl; delete m.tplSeed;
-      if (n) note += `；原来的底稿不用了，图上的 ${n} 条河留着，不要的自己删`;
+      if (fate) note += `；原来的底稿不用了，${fate}`;
     }
   }
   if (v.terrain === "auto") {   // 刚切到自动生成＝整套落；本来就是＝只落动过的
@@ -135,16 +136,21 @@ function writeItems(w: World, v: Form, was: Form): string {
   return note;
 }
 
-/** 设置的表单落进世界（写什么见 writeItems）。note＝接在回执后面的话，redrawn＝自动生成的河换过一批 */
+/** 设置的表单落进世界（写什么见 writeItems）。note＝接在回执后面的话，redrawn＝图上的连线换过一批 */
 export function writeForm(w: World, v: Form, was: Form): { note: string; redrawn: boolean } {
-  const m = w.meta, rk = genRiverKey(m), tk = genTerrKey(m), note = writeItems(w, v, was);
+  const m = w.meta, rk = genRiverKey(m), tk = genTerrKey(m), edges = w.edges, note = writeItems(w, v, was);
   /* 河的参数变了才重画：地形换了先用宏观河顶上、删改记录作废；只挪了两个河流滑杆，地形不变，host 按新滑杆重抽 */
-  if (genRiverKey(m) === rk) return { note, redrawn: false };
+  if (genRiverKey(m) === rk) return { note, redrawn: w.edges !== edges };
   const r = genTerrKey(m) !== tk ? regenRivers(w, true) : { added: 1, removed: 0 }, redrawn = r.added + r.removed > 0;
   return { note: (!redrawn ? "" : r.added ? "，河流按新参数重画" : "，自动生成的河一并撤下") + note, redrawn };
 }
-/** 图上有几条河 */
-export const riverCount = (w: World): number => w.edges.filter(e => e.type === "river").length;
+/** 不要底稿之后图上的河怎么办（面板的提示与应用的回执同一句；图上没有河＝空串）：模板带来、没改过的一并删掉，其余留着。
+    从母图带过来的与导入时画的分不出哪几条归用户，全留 */
+export function snapRiverFate(w: World): string {
+  const cut = templateRivers(w).size, left = w.edges.filter(e => e.type === "river").length - cut;
+  if (!cut) return left ? `图上的 ${left} 条河留着，不要的自己删` : "";
+  return `模板带来的河删掉没改过的 ${cut} 条` + (left ? `，改过的和自己画的 ${left} 条留着` : "");
+}
 
 /** 「应用到当前世界」：一步撤销；地形没变的不重建。一个字没改＝不留撤销步、不触发保存 */
 export function applyForm(v: Form, was: Form): void {

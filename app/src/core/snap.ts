@@ -154,7 +154,7 @@ export function packRiv(chans: Float32Array[], cellM: number, slope = SNAP_VALLE
   return { n: chans.map(c => c.length >> 2), d: bytesToB64(b), cellM, slope };
 }
 /** 解出各条河道的顶点；带非数或离谱值的那一条整条不要 */
-function unpackRiv(v: SnapRiv): Float32Array[] {
+export function unpackRiv(v: SnapRiv): Float32Array[] {
   const b = b64ToBytes(v.d), dv = new DataView(b.buffer, b.byteOffset, b.byteLength), out: Float32Array[] = [];
   let o = 0;
   for (const k of v.n) {

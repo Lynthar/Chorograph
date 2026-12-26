@@ -165,8 +165,8 @@ export function zoneIce(Z: ZoneLooks, w: Float32Array): number { return w[ICE_K]
     按档的两个循环上界读 uZoneN（恒 ZONE_N）：写成常数＝D3D 编译器把各档连同每档的色阶全部展开，冷编译多约一秒 */
 export function zoneGLSL(): string {
   return `float zw[${ZONE_N}];
-void zoneW(vec2 ll){
-  vec2 uv=(ll-uZoneBB.xy)/uZoneBB.zw;
+void zoneW(vec2 rel){
+  vec2 uv=(rel-uZoneBB.xy)/uZoneBB.zw;
   vec4 a=textureLod(uZW0,uv,0.0), b=textureLod(uZW1,uv,0.0);
   float s=max(1e-4,a.x+a.y+a.z+a.w+b.x+b.y+b.z+b.w);
   zw[0]=a.x/s; zw[1]=a.y/s; zw[2]=a.z/s; zw[3]=a.w/s; zw[4]=b.x/s; zw[5]=b.y/s; zw[6]=b.z/s; zw[7]=b.w/s;
