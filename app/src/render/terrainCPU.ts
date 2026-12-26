@@ -11,7 +11,7 @@ import { fbm } from "../core/noise.ts";
 import { terrainProps, compositeIndex, WATER_EPS } from "../core/constants.ts";
 import { elevBilinear, elevSmooth, waterMask, type ElevField, type RuleField } from "../core/elev.ts";
 import { zoneColMix, zoneIce, zoneTreeMix, zoneWeightsAt, ZONE_N, type ZoneWeights } from "./zones.ts";
-import { airK, albM, beachK, blendSharp, iceK, iceN, iceQ, floeAt, leadK, cavOf, climRampColor, contourK, fbmRough, haloK, latShift, lodF, macroK, marshK, materialFor, meadowK, micro, octaveGate, decoGate, marshGate, patchN, poolGate, poolMask, rampColor, rockK, rockT,
+import { airK, albM, beachK, blendSharp, iceK, iceN, iceQ, floeAt, leadK, cavOf, climRampColor, contourK, dashPos, fbmRough, haloK, latShift, lodF, macroK, marshK, materialFor, meadowK, micro, octaveGate, decoGate, marshGate, patchN, poolGate, poolMask, rampColor, rockK, rockT,
   sandK, shadeOf, shoreElev, shoreK, slopeRidge, slopeRough, slopeSoft, snowAt, snowLine, snowSlope, texAt, texPatchK, tintK, treeFade, warp2Of, warpOf, waterT, waveM,
   albAv, poolN, sstep01 as sstep, waveWv, CONTOUR, PAPER, PAPER_RGB, FINE_STEP_K, FULL_WRAP_DEG, MICRO_F0, NRM_K, NRM_PX, FX, SHADE_LIGHT, WATER, type ClimLook, SHADE_FLAT, abyssT, seaShadeK } from "./material.ts";
 import { riverDirty, riverSD } from "./rivers.ts";
@@ -231,12 +231,12 @@ export function createTerrainCPU(canvas: HTMLCanvasElement): TerrainRenderer | n
     const gx = ed[y * W + Math.min(W - 1, x + 1)] - ed[i], gy = ed[Math.min(H - 1, y + 1) * W + x] - ed[i];   // 屏幕梯度（y 朝下）
     const ad = (Math.abs(gx) + Math.abs(gy)) * dpr + 1e-7;   // 线宽与挤线门按 CSS 像素锚定（同 GL uDPR）
     /* 间曲线的浮现门看 ±10 px 差分的粗坡（同 GL），不看逐像素梯度：侵蚀微起伏让局部梯度远大于宏观坡，按它算线距会低估几十倍；
-       虚线相位锚网格原点的像素坐标，切向取世界 y 朝上的帧（gy 取反），与 GL 的 dFdy 同向 */
+       虚线走向也看它（dashPos），相位锚网格原点的像素坐标 */
     const kx = CONTOUR.gcPx / pxpd * dpr, ky = CONTOUR.gcPx / pxpdY * dpr;
     const gcx = (elevSmooth(src.data, src, lon + kx, lat) - elevSmooth(src.data, src, lon - kx, lat)) / (2 * CONTOUR.gcPx);   // 每 CSS px 的坡（同 GL：不再除 dpr）
     const gcy = (elevSmooth(src.data, src, lon, lat + ky) - elevSmooth(src.data, src, lon, lat - ky)) / (2 * CONTOUR.gcPx);
-    const gsl = Math.abs(gcx) + Math.abs(gcy) + 1e-7, tl = Math.hypot(gy, gx) || 1;
-    const sdp = ((gy / tl) * (lon - grid!.bb.lonMin) * pxpd + (gx / tl) * (lat - grid!.bb.latMin) * pxpdY) / dpr;
+    const gsl = Math.abs(gcx) + Math.abs(gcy) + 1e-7;
+    const sdp = dashPos(gcx, gcy, (lon - grid!.bb.lonMin) * pxpd / dpr, (lat - grid!.bb.latMin) * pxpdY / dpr);
     const k = contourK(eh, cs, ad, gsl, sdp, 0), kh = contourK(eh, cs, ad, gsl, sdp, FX.haloPx);
     // 亮晕只画核外环（kh−k），按底色亮度渐隐（同 GL；判据见 material.FX.halo*）
     const hg = haloK((FX.luma[0] * col[0] + FX.luma[1] * col[1] + FX.luma[2] * col[2]) / 255, k, kh);

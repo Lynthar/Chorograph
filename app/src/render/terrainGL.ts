@@ -255,7 +255,6 @@ void main(){
   float es=elevSmooth(rel);   // 画面场制图面（谷影的帐篷差；未扭曲族，此时 gWarp 恒 0）
   float er=ruleSmooth(rel);   // 规则场制图面＝等高线的尺（与光标读数同源；观感底图的画面场可为精修档，线不跟它）
   float ad=fwidth(er)*uDPR+1e-7;  // 等高线线宽（CSS 像素锚定）：两种底图共用，故在 uMode 分支之前取（分支内 fwidth 未定义，软渲返 0）
-  vec2 gd=vec2(dFdx(er),dFdy(er));   // 规则场制图面屏幕梯度（间曲线沿等值线切虚线）；与 fwidth 同处取＝一致控制流
   vec3 col; float ws, e;
   float shs=0.5;   // 岸值（观感底图才取；推演底图恒 0.5＝不描岸线）
   float rsd=1e9;   // 到当水画的河面的有向距离（像素，负＝在河里；1e9＝附近没有）：只在观感底图取
@@ -386,8 +385,7 @@ void main(){
     float kx=${glF(C.gcPx)}/uPXPD*uDPR, ky=${glF(C.gcPx)}/uPXPDY*uDPR;
     vec2 gc=vec2(ruleSmooth(rel+vec2(kx,0.0))-ruleSmooth(rel-vec2(kx,0.0)), ruleSmooth(rel+vec2(0.0,ky))-ruleSmooth(rel-vec2(0.0,ky)))/${glF(2 * C.gcPx)};   // ±10 CSS px 的差分÷20＝每 CSS px 的坡；再除 DPR 就成了每物理像素，高分屏上间曲线提前浮现
     float gsl=abs(gc.x)+abs(gc.y)+1e-7;
-    vec2 tg=normalize(vec2(-gd.y,gd.x)+vec2(1e-9,0.0));
-    float sdp=dot(tg,rel*vec2(uPXPD,uPXPDY))/uDPR;
+    float sdp=dashPos(gc,rel*vec2(uPXPD,uPXPDY)/uDPR);
     float k=contourK(eh,uCStep,ad,gsl,sdp,0.0), kh=contourK(eh,uCStep,ad,gsl,sdp,float(${FX.haloPx}));
     // 亮晕只画核外环（kh−k），按底色亮度渐隐：暗坡上棕线与底同亮，靠环保证可见（判据见 material.FX.halo*）
     col=mix(col, vec3(${FX.haloC.join(",")}), haloK(dot(col,vec3(${FX.luma.join(",")})),k,kh));

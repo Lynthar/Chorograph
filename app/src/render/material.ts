@@ -408,7 +408,7 @@ export const NOISE = {
 /** 等高线着墨（两端同式）：带宽＝到等值面像素距的 smoothstep 两沿；crowd＝线距（像素）的挤线门；index＝计曲线每第几条；dash＝间曲线 / 助曲线虚线空段的半宽（周期分数）；
     ink＝首 / 计 / 间 / 助曲线的墨；color＝线色 0–255；gcPx＝间曲线浮现门那个粗坡的差分半距（CSS 像素，CPU 补画外缘按它留） */
 export const CONTOUR = {
-  minorW: [0.8, 1.5], indexW: [0.9, 1.65], crowd: [2.5, 6], index: 5, dash: [0.125, 0.25],
+  minorW: [0.8, 1.5], indexW: [0.9, 1.65], crowd: [2.5, 6], index: 5, dash: [0.125, 0.25], dashTan: Math.SQRT2 - 1,
   ink: [0.5, 0.7, 0.5, 0.42], color: [90, 70, 40], gcPx: 10,
   stepDef: 0.12   // 调用方没给等高距时的缺省（抽象单位）
 } as const;
@@ -604,7 +604,7 @@ const oddK = (eh: number, itv: number): number => Math.round(eh / itv) % 2 === 0
 /**
  * 一套线系在此像素的着墨（GL 由 contourGLSL 生成同式）：首曲线（挤线抑制：线距不足数像素的陡坎隐去）、计曲线（每第 CONTOUR.index 条，按自身线距评估）、
  * 间曲线（1/2 距，长虚线）与助曲线（1/4 距，短虚线）——上一级线距 ≥ core/elev.SUP_* 才浮现。
- * @param ad 线宽量（每 CSS 像素的高程变化）　@param gsl 粗坡（高程 / CSS 像素）　@param sdp 沿等值线切向的像素坐标（虚线相位）　@param bo 带宽外扩像素（亮晕用）
+ * @param ad 线宽量（每 CSS 像素的高程变化）　@param gsl 粗坡（高程 / CSS 像素）　@param sdp 虚线相位（dashPos）　@param bo 带宽外扩像素（亮晕用）
  */
 export function contourK(eh: number, itv: number, ad: number, gsl: number, sdp: number, bo: number): number {
   const C = CONTOUR, mn = contourW(eh, itv, ad, C.minorW[0] + bo, C.minorW[1] + bo) * sstep01(C.crowd[0], C.crowd[1], itv / ad);
@@ -619,12 +619,24 @@ export function contourK(eh: number, itv: number, ad: number, gsl: number, sdp: 
   }
   return Math.max(mn * C.ink[0], ix * C.ink[1], m2 * C.ink[2], m4 * C.ink[3]);
 }
+/**
+ * 虚线相位：点 (x, y) 沿等值线走向的坐标（CSS 像素，自图幅角点量起，y 朝北）。gx / gy＝那里的坡，只用来定走向，要给 ±gcPx 差分的粗坡。
+ * 走向只分横、竖、两条斜线四档（档界 CONTOUR.dashTan＝tan 22.5°）：逐像素照切线投影＝切线抖一度，几千像素外的相位就跳几段，虚线碎成点。
+ */
+export function dashPos(gx: number, gy: number, x: number, y: number): number {
+  const ax = Math.abs(gx), ay = Math.abs(gy), k = CONTOUR.dashTan;
+  return ax <= k * ay ? x : ay <= k * ax ? y : (gx * gy < 0 ? x + y : x - y) * Math.SQRT1_2;
+}
 /** contourK 的 GLSL（cwMinor / cwIndex＝首曲线与计曲线两组带宽的 contourW） */
 export function contourGLSL(): string {
   const f = glslF, C = CONTOUR, lo = SUP_LO_PX.toFixed(1), hi = SUP_HI_PX.toFixed(1);
   return `float cwMinor(float eh,float itv,float aa,float bo){ float u=eh/itv; float d=(abs(u-round(u))*itv+1e-6)/aa; return 1.0-smoothstep(${f(C.minorW[0])}+bo,${f(C.minorW[1])}+bo,d); }
 float cwIndex(float eh,float itv,float aa,float bo){ float u=eh/itv; float d=(abs(u-round(u))*itv+1e-6)/aa; return 1.0-smoothstep(${f(C.indexW[0])}+bo,${f(C.indexW[1])}+bo,d); }
 float oddK(float eh,float itv){ return mod(round(eh/itv),2.0); }
+float dashPos(vec2 g,vec2 p){
+  vec2 a=abs(g);
+  return a.x<=${f(C.dashTan)}*a.y ? p.x : a.y<=${f(C.dashTan)}*a.x ? p.y : (g.x*g.y<0.0 ? p.x+p.y : p.x-p.y)*${f(Math.SQRT1_2)};
+}
 float contourK(float eh,float itv,float aa,float gsl,float sdp,float bo){
   float mn=cwMinor(eh,itv,aa,bo)*smoothstep(${f(C.crowd[0])},${f(C.crowd[1])},itv/aa);
   float ix=cwIndex(eh,itv*${f(C.index)},aa,bo)*smoothstep(${f(C.crowd[0])},${f(C.crowd[1])},itv*${f(C.index)}/aa);

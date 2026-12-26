@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import * as M from "../src/render/material.ts";
 import {
   cell3, floeAt, floeOf, iceK, iceN, iceQ, leadK,
-  airK, albAv, albM, cavOf, contourK, fbmRough, gnoise, haloK, latShift, lodF, macroK, marshK, meadowK, micro, patchN, poolGate, poolMask, poolN,
+  airK, albAv, albM, cavOf, contourK, dashPos, fbmRough, gnoise, haloK, latShift, lodF, macroK, marshK, meadowK, micro, patchN, poolGate, poolMask, poolN,
   rockK, rockT, sandK, shadeOf, shoreK, slopeRidge, slopeRough, slopeSoft, snowAt, snowLine, snowSlope, texAt, texPatchK, tintK, treeFade,
   warp2Of, warpOf, waterT, waveM, waveWv, abyssT, seaShadeK, SHADE_FLAT, CONTOUR, FOREST_CANOPY, FX, MICRO_F0, WATER
 } from "../src/render/material.ts";
@@ -40,6 +40,7 @@ function* rules(U: Record<string, any>): Generator<Rule> {
   for (const [name, at] of Object.entries(SAME)) yield { name, at, ts: (M as unknown as Record<string, Rule["ts"]>)[name] };
   for (const eroded of [0, 1]) yield { name: "fbmRough", at: [[-1, 2]], ts: e => fbmRough(e, eroded), gl: (F, e) => F.fbmRough(e, eroded) };
   yield { name: "contourK", at: [[-0.1, 1], [0.05, 0.1], [0.002, 0.01], [0.0001, 0.001], [-40, 40], [0, 1]], ts: contourK };   // 坡缓、间曲线与助曲线都浮现的一段：上面那组量程里这两种线的虚线太少见
+  yield { name: "dashPos", at: [[-0.01, 0.01], [-0.01, 0.01], [-5000, 5000], [-5000, 5000]], ts: dashPos, gl: (F, gx, gy, x, y) => F.dashPos([gx, gy], [x, y]) };
   yield { name: "latShift", at: [[-90, 90], [0, 5000], [500, 4000]], ts: latShift, gl: (F, lat, ref, unit) => F.latShift(lat, 1, ref, 1 / unit) };
   yield { name: "shadeOf", at: [[-1, 1]], ts: d => wrote(4, o => shadeOf(d, o)) };
   yield { name: "poolMask", at: [[0, 1]], ts: d => wrote(2, o => poolMask(d, o)) };
@@ -204,6 +205,25 @@ describe("两端同式的观感规则（render/material）", () => {
     assert.strictEqual(contourK(0.3, itv, itv / 2, 1, 0, 0), 0, "线距不到挤线门的下沿：陡坎上的线隐去");
     assert.ok(contourK(0.3, itv, ad, 1, 0, FX.haloPx) >= contourK(0.3, itv, ad, 1, 0, 0), "外扩带只更宽");
     assert.strictEqual(haloK(1, 0, 1), 0, "亮底不画晕"); assert.strictEqual(haloK(0, 0.5, 1), 0.5);
+  });
+
+  it("虚线：离图幅角点多远都匀速走，坡抖一度也不乱跳；走向反过来不变", () => {
+    /** 半径 r 的一圈等值线（圆心离角点几千像素），每隔 0.5 像素取一点：相邻两点相位差的绝对值 */
+    const steps = (jitter: number): number[] => {
+      const out: number[] = [], r = 200, n = Math.round(2 * Math.PI * r / 0.5);
+      for (let i = 0, last = NaN; i <= n; i++) {
+        const t = 2 * Math.PI * i / n, q = t + (i % 2 ? jitter : -jitter);   // 坡朝外，左右轮着偏 jitter
+        const s = dashPos(Math.cos(q), Math.sin(q), 7000 + r * Math.cos(t), 4000 + r * Math.sin(t));
+        if (i) out.push(Math.abs(s - last));
+        last = s;
+      }
+      return out;
+    };
+    const even = (d: number): boolean => d >= 0.5 * Math.cos(Math.PI / 8) - 0.01 && d <= 0.51;   // 走向至多偏 22.5°：虚线至多拉长 8%
+    assert.strictEqual(steps(0).filter(d => !even(d)).length, 8, "转一圈换八次档，只在换档那一下不接");
+    const loose = steps(Math.PI / 180).filter(d => d > 1).length;
+    assert.ok(loose < 0.06 * steps(0).length, `坡抖一度时乱跳的只在档界两旁：${loose}`);
+    for (const [gx, gy] of [[1, 0.1], [0.1, 1], [1, 1], [1, -0.9]]) assert.strictEqual(dashPos(gx, gy, 5000, 300), dashPos(-gx, -gy, 5000, 300));
   });
 
   it("取样与纹理：lodF 两档成二倍、份额在 [0,1)；整幅视角下微八度与材质纹理为零；扭曲小于半格", () => {
