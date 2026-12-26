@@ -679,17 +679,19 @@ export async function createTerrainGL(canvas: HTMLCanvasElement, onRestoreFail: 
       console.warn(`高程场 ${fieldIn.cols}×${fieldIn.rows} 超出本机纹理上限 ${maxTex}，画面改用 ${field.cols}×${field.rows} 的一份（地形仍可用，少的是细节）`);
     }
     /* 类型粗格纹理：R=水面高程（core/elev.waterSurface）G=复合索引（core/constants.compositeIndex）。
-       同一 Grid 实例配同一份水面（两者都按 Grid 记忆）＝只动了高程的重建，纹理原样留用不重传 */
+       同一 Grid 实例配同一份水面（两者都按 Grid 记忆）＝只动了高程的重建，纹理原样留用不重传。
+       网格也可能放不进纹理（从高程建的战略图到 3600 列）：每 gk×gk 格取正中一格 */
+    const gk = Math.ceil(Math.max(grid.cols, grid.rows) / maxTex), gc = Math.ceil(grid.cols / gk), gr = Math.ceil(grid.rows / gk);
     if (!(tex && grid === texFor && wsurf === texWS)) {
       if (tex) gl.deleteTexture(tex);
-      const data = new Float32Array(grid.cols * grid.rows * 2);
-      for (let r = 0; r < grid.rows; r++) {
-        const row = grid.cells[r];
+      const data = new Float32Array(gc * gr * 2), mid = gk >> 1;
+      for (let r = 0; r < gr; r++) {
+        const y = Math.min(grid.rows - 1, r * gk + mid), row = grid.cells[y];
         let last = "", idx = compositeIndex(last);   // 一行里连着的同一个串只查一次表
-        for (let c = 0; c < grid.cols; c++) {
-          const k = r * grid.cols + c, i = k * 2, s = row[c];
+        for (let c = 0; c < gc; c++) {
+          const x = Math.min(grid.cols - 1, c * gk + mid), i = (r * gc + c) * 2, s = row[x];
           if (s !== last) { last = s; idx = compositeIndex(s); }
-          data[i] = wsurf[k];
+          data[i] = wsurf[y * grid.cols + x];
           data[i + 1] = idx;
         }
       }
@@ -697,7 +699,7 @@ export async function createTerrainGL(canvas: HTMLCanvasElement, onRestoreFail: 
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG32F, grid.cols, grid.rows, 0, gl.RG, gl.FLOAT, data);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG32F, gc, gr, 0, gl.RG, gl.FLOAT, data);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
       texFor = grid; texWS = wsurf;
@@ -707,8 +709,8 @@ export async function createTerrainGL(canvas: HTMLCanvasElement, onRestoreFail: 
     for (const t of new Set([fDisp, fRule])) if (t && t !== nd && t !== nr) gl.deleteTexture(t.tex);   // 旧的两份里没被留用的删掉
     fDisp = nd; fRule = nr;
     lastKey = null;
-    gl.uniform4f(U("uGridBB"), grid.bb.lonMin, grid.bb.latMin, grid.step, (grid.bb.lonMin + grid.bb.lonMax) / 2);
-    gl.uniform2i(U("uGridDim"), grid.cols, grid.rows);
+    gl.uniform4f(U("uGridBB"), grid.bb.lonMin, grid.bb.latMin, grid.step * gk, (grid.bb.lonMin + grid.bb.lonMax) / 2);
+    gl.uniform2i(U("uGridDim"), gc, gr);
     gl.uniform2f(U("uGridSpan"), grid.bb.lonMax - grid.bb.lonMin, grid.bb.latMax - grid.bb.latMin);
   }
 
