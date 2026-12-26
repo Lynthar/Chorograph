@@ -93,6 +93,19 @@ describe("静态守卫：单一真源", () => {
     });
     assert.deepStrictEqual(hits, [], "渲染器里又手写了表里的数——同义就从 material 的表取（GL 经 glslF 注入），异义才进 SKIP：\n" + hits.join("\n"));
   });
+  it("GL 观感底图的五个取样点各取各的岸值：四邻拿中心那份顶替，岸边的法线就不是同一张面的差分", () => {
+    const gl = readFileSync(path.join(SRC, "render/terrainGL.ts"), "utf8").replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "");
+    const loop = /for\(int (\w+)=0;\1<uTaps;\1\+\+\)\{([\s\S]*?)\n {2}\}/.exec(gl);
+    assert.ok(loop, "找不到按 uTaps 取样的循环——挪了地方就把这条一起改");
+    const vecs = [...loop[2].matchAll(/\bvec2 (\w+)/g)].map(m => m[1]);   // 循环里现算的向量：取样点的偏移在其中
+    const shores = [...loop[2].matchAll(/\bshoreAt\(((?:[^()]|\([^()]*\))*)\)/g)].map(m => m[1]);
+    assert.ok(shores.some(a => vecs.some(v => new RegExp(`\\b${v}\\b`).test(a))), "循环里没有按取样点偏移再取的 shoreAt(…)");
+  });
+  it("本机的内存与核数只有两处读：画面精修的预算（shell/host）、分块的车道数（worker/routeClient）", () => {
+    const hits = files.flatMap(([f, ls]) => ["shell/host.ts", "worker/routeClient.ts"].includes(f) ? []
+      : stripComments(ls.join("\n")).split("\n").flatMap((l, i) => /\b(deviceMemory|hardwareConcurrency)\b/.test(l) ? [`${f}:${i + 1}`] : []));
+    assert.deepStrictEqual(hits, [], "网格、侵蚀工作档、母图快照这些按本机条件定数，同一张图换台机器就是两份地形、两套读数");
+  });
   it("平滑阶只有两份：一参的 core/constants.sstep、三参（两沿与取值）的 render/material.sstep01", () => {
     assert.deepStrictEqual(hitsOutside(/\bsstep\w*\s*=\s*\(|function sstep/, ["core/constants.ts", "render/material.ts"]), [], "又抄了一份平滑阶——core 与 render 都能引 core/constants 的 sstep");
   });

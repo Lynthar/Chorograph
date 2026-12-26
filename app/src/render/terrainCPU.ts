@@ -552,7 +552,7 @@ export function createTerrainCPU(canvas: HTMLCanvasElement): TerrainRenderer | n
       const copies = wrapCopies(viewBB, grid.bb, !!opts.wrap);
       /* 键须罩住瓦片读到的每个选项（增益随缩放变）：数据不变时瓦片留用，漏一项＝改那项设置后画面不动 */
       const S = opts.snow, Z = opts.zones;
-      const key = `g${(opts.gain ?? 1).toFixed(2)}d${opts.dpr ?? 1}` + (opts.contour ? `c${opts.cStep || CONTOUR.stepDef}` : "") + (opts.paper ? "p" : "") + (opts.pools ? "w" : "") + (opts.beach !== false ? "b" : "") + `m${opts.slopeK ?? 0}`
+      const key = `g${(opts.gain ?? 1).toFixed(2)}d${opts.dpr ?? 1}` + (opts.contour ? `c${opts.cStep || CONTOUR.stepDef}` : "") + (opts.wrap ? "r" : "") + (opts.paper ? "p" : "") + (opts.pools ? "w" : "") + (opts.beach !== false ? "b" : "") + `m${opts.slopeK ?? 0}`
         + (S ? `s${S.base},${S.lat ? 1 : 0},${S.refM},${S.unitM}` : "") + (opts.clim ? `k${opts.clim.key}` : "") + (Z || (opts.clim && opts.clim.ice) ? `f${opts.floe}` : "")
         + (Z ? `z${Z.looks.key}@${Z.wt.cols}x${Z.wt.rows},${Z.wt.pd},${Z.wt.bb.lonMin},${Z.wt.bb.latMin}` : "") + (tw > 0 ? `t${tw}` : "");   // 权重换代不进键：同几何走下面的补画
       if (Z && lastZW && Z.wt !== lastZW && Z.wt.cols === lastZW.cols && Z.wt.rows === lastZW.rows && Z.wt.pd === lastZW.pd) {

@@ -3,7 +3,11 @@
 import { useLayoutEffect, useRef } from "preact/hooks";
 import type { RefObject } from "preact";
 import type { CalendarSpec } from "../core/calendar.ts";
-import { filledKV } from "../app/editops.ts";
+import { ALL_KINDS } from "../core/constants.ts";
+import type { Unit } from "../core/types.ts";
+import { unitFireDirect } from "../core/units.ts";
+import { tget } from "../core/util.ts";
+import { filledKV, type UnitFormValues } from "../app/editops.ts";
 import { parseWhenInput, warnNumInput } from "../app/state.ts";
 
 type Field = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
@@ -136,4 +140,12 @@ export function kvShown(字段: Record<string, unknown> | undefined, tmpl: strin
     if (Object.keys(t).length === has.length && has.every(([k, v]) => t[k] === String(v))) return typed;
   }
   return has.length ? has.map(([k, v]) => `${k}：${v}`).join("\n") : tmpl;
+}
+
+/** 部队表单里兵种、移动方式与射击方式一起交：换了兵种，后两样回新兵种的缺省，它们的格里还停着旧兵种的那一档。
+    射击方式显式落键——沿用旧兵种的档，火炮改成装甲就静默成了曲射；战略图、没有火力的与飞行的不交 */
+export function unitKindFields(r: Pick<FormRead, "val">, tac: boolean): Pick<UnitFormValues, "kind" | "arm" | "fire"> {
+  const kind = r.val("uf_kind"), k = kind === undefined ? null : tget(ALL_KINDS, kind);
+  return { kind, arm: r.val("uf_arm"),
+    fire: !k ? r.val("uf_fire") : tac && !k.noFire && k.arm !== "air" ? (unitFireDirect({ kind } as Unit) ? "direct" : "arc") : undefined };
 }

@@ -14,7 +14,7 @@ import { detectSig, layersSig, mutateWorld, playingSig, ruleFieldSig, toastSig, 
 import type { ShellCtx } from "../src/shell/ctx.ts";
 import type { SightReq, SightRes, VisReq, VisRes } from "../src/worker/routeProto.ts";
 import type { VisMask } from "../src/core/viewshed.ts";
-import type { World } from "../src/core/types.ts";
+import type { Unit, World } from "../src/core/types.ts";
 
 const settle = (): Promise<void> => new Promise(r => setTimeout(r, 130));   // 防抖 80 + 微任务
 /** 轮询到条件成立（最多 2 s）：只数「发了几单」的断言不该押在固定等待上，机器一忙就误红 */
@@ -66,9 +66,9 @@ const U = (id: string, extra: object = {}) => ({ id, kind: "rng", track: [{ t: 3
 
 describe("视域编排（shell/viewshed）", () => {
   it("视线类圈带驻地半径（无足印 100 m、有足印按长边一半），曲射不带", () => {
-    const w = TAC([U("a", { vision: 3, range: 2, fire: "direct" }), U("b", { range: 2, frontKm: 2 }), U("c", { vision: 3, frontKm: 1, depthKm: 3 })]);
-    const obs = visObservers(w, 3050, { vision: true, ranges: true }, w.meta);
-    assert.deepEqual(obs.map(o => `${o.id}:${o.ring}:${o.vantageM ?? "-"}:${o.gainM ?? "-"}`), ["a:vision:100:1", "a:fire:100:1", "b:fire:-:-", "c:vision:1500:1"]);
+    const w = TAC([U("a", { vision: 3, range: 2, fire: "direct" }), U("b", { range: 2, frontKm: 2 }), U("c", { vision: 3, radar: 9, frontKm: 1, depthKm: 3 })], { period: "modern" });
+    const obs = visObservers(w, 3050, { vision: true, ranges: true, radar: true }, w.meta);
+    assert.deepEqual(obs.map(o => `${o.id}:${o.ring}:${o.vantageM ?? "-"}:${o.gainM ?? "-"}`), ["a:vision:100:1", "a:fire:100:1", "b:fire:-:-", "c:vision:1500:1", "c:radar:1500:1"]);
   });
 
   let ctx: ShellCtx, seen: Seen, unwire: () => void;
@@ -132,6 +132,27 @@ describe("视域编排（shell/viewshed）", () => {
     mutateWorld(x => { x.meta.名称 = "改名"; });
     await settle();
     assert.equal(seen.calls.length, 2, "无关编辑不发单");
+  });
+
+  it("复用的键罩住整张单：观察者的哪一样变了，用到它的圈都重算，别的圈不动", async () => {
+    open(ctx, TAC([U("g", { kind: "mart", vision: 3, range: 2, radar: 40 }), U("j", { kind: "mftr", vision: 20, altM: 3000 })], { period: "modern" }));
+    await settle();
+    const edits: [string, (g: Unit, j: Unit) => void, string[]][] = [
+      ["飞行高度", (_, j) => { j.altM = 5000; }, ["j:vision"]],
+      ["视野半径", g => { g.vision = 4; }, ["g:vision"]],
+      ["观察高度", g => { g.eyeM = 20; }, ["g:vision", "g:fire"]],
+      ["阵形正面（驻地范围）", g => { g.frontKm = 2; }, ["g:vision", "g:radar"]],
+      ["射角", g => { g.arcDeg = 60; }, ["g:fire"]],
+      ["直射 / 曲射", g => { g.fire = "direct"; }, ["g:fire"]],
+      ["天线高度", g => { g.radarM = 30; }, ["g:radar"]],
+      ["雷达目标高度", g => { g.radarTgtM = 500; }, ["g:radar"]]
+    ];
+    for (const [名, edit, want] of edits) {
+      const n = seen.calls.length;
+      mutateWorld(w => edit(w.units[0], w.units[1]));
+      await settle();
+      assert.deepEqual(seen.calls.slice(n).flat().map(o => `${o.id}:${o.ring}`), want, 名);
+    }
   });
 
   it("规则场演算中（sig 为 null）不发单、沿用上一份；落定换引用再算且再推送一次", async () => {

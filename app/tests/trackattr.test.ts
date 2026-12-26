@@ -7,10 +7,14 @@ import { trackDeclAt, unitFactionAt, unitFireKmAt, unitFootKmAt, unitInheritedAt
 import { applyUnitForm, removeFaction, setUnitRing, setUnitWaypointNum, setUnitWaypointText, type UnitFormValues } from "../src/app/editops.ts";
 import { normalizeWorld } from "../src/core/world.ts";
 import { objectIssues, validateWorld } from "../src/core/validate.ts";
-import { layoutUnits, unitSpots } from "../src/render/unitlayout.ts";
+import { layoutUnits, pickUnit, unitSpots } from "../src/render/unitlayout.ts";
+import { pickRangeHandle } from "../src/render/units.ts";
+import { drawOverlay } from "../src/render/overlay.ts";
+import { legendItems } from "../src/render/legend.ts";
 import { sightReqs, visObservers } from "../src/shell/viewshed.ts";
 import { VANTAGE_M } from "../src/core/constants.ts";
-import type { Meta, Unit, World } from "../src/core/types.ts";
+import type { Meta, TrackPt, Unit, World } from "../src/core/types.ts";
+import type { SightRes } from "../src/worker/routeProto.ts";
 
 const META: Meta = { terrain: "plain", gridN: 48, mapKind: "tactical", period: "modern", markPx: 20, kmPerDeg: 111.19, worldModel: "flat",
   bbox: { lonMin: 99, lonMax: 101, latMin: 29, latMax: 31 } };
@@ -176,5 +180,45 @@ describe("随航点变的属性：摆位与视域按当刻取值", () => {
     const w = mk([eye, air]), L = { vision: true, ranges: false, radar: false };
     assert.equal(sightReqs(w, 5, visObservers(w, 5, L, META)).length, 0, "同派不判");
     assert.ok(sightReqs(w, 15, visObservers(w, 15, L, META)).length > 0, "倒戈之后要判");
+  });
+});
+
+/* 声明在当刻航点上的值，与从来就写在基线里的同一个值，读的人看到的必须一样：哪一处读了基线，两张图就在那里分家 */
+describe("随航点变的属性：画图、图例、视域与点选读的都是当刻的值", () => {
+  const T = 15, cam: Camera = { lon0: 100, lat0: 30, degPerPx: 0.0006, w: 800, h: 600, flat: true, lonShift: 0 };
+  const L = { units: true, labels: true, ranges: true, vision: true, radar: true, spots: false, contour: false };
+  /** 每一样改成别的值、改成没有 */
+  const NEW = { org: ["第 2 军", ""], faction: ["b", ""], frontKm: [8, 0], depthKm: [1.5, 0], range: [20, 0], vision: [3, 0], radar: [50, 0] };
+  /** 两支同上级的挨着，另有一架同阵营的飞机。正面 2 km 画不出防区，两支并成一个记号；5 km 画得出，圈成一组。
+      over 进基线、at 进当刻的航点；both＝两支都改，不然只改头一支 */
+  const scene = (front: number, both: boolean, over: Partial<Unit>, at: Partial<TrackPt> = {}): World => mk([
+    ...[true, both].map((mine, k) => base({ id: "uv"[k], frontKm: front, ...(mine ? over : {}), track: base().track.map((q, i) => ({ ...q, lon: 100 + 0.02 * k, lat: 30 + 0.01 * k, ...(mine && i === 1 ? at : {}) })) })),
+    { id: "j", 名称: "飞机", kind: "mftr", arm: "air", faction: "a", altM: 3000, track: [{ t: 0, lon: 100.05, lat: 30.05 }] }]);
+  /** 画布上的每一笔：方法与参数、换过的样式 */
+  const tape = (w: World, sel: string | null): string[] => {
+    const log: string[] = [], own: Record<string, unknown> = { canvas: { width: 800, height: 600 }, measureText: (s: string) => ({ width: s.length * 10 }) };
+    const ctx = new Proxy(own, { get: (o, k) => k in o ? o[k as string] : (...a: unknown[]) => { log.push(String(k) + JSON.stringify(a)); }, set: (_, k, v) => { log.push(`${String(k)}=${v}`); return true; } });
+    const seen = [{ owner: "unit", id: "u", ring: "radar", idx: 0, tgt: "j", hit: { inRange: true, seen: true } }] as SightRes[];
+    drawOverlay(ctx as unknown as CanvasRenderingContext2D, cam, META, w, T, 1, { layers: L, editing: true, unitSelId: sel, detect: new Map([["j", seen]]) });
+    return log;
+  };
+  const span = (n: number, step: number): number[] => Array.from({ length: n }, (_, i) => i * step);
+  const READERS: Record<string, (w: World) => unknown> = {
+    "叠加层，没选中": w => tape(w, null),
+    "叠加层，选中着": w => tape(w, "u"),
+    图例: w => legendItems(w, T, L, META),
+    视域成单: w => visObservers(w, T, L, META),
+    谁看见谁: w => sightReqs(w, T, visObservers(w, T, L, META)),
+    圈的手柄: w => span(270, 3).map(x => pickRangeHandle(cam, META, w, T, x, 300, "u", null, { fire: true, vision: true })?.ring ?? "").join(),
+    点部队: w => span(40, 5).map(y => span(50, 5).map(x => { const h = pickUnit(cam, META, w, T, 275 + x, 200 + y); return h ? h.u.id + (h.stack ? h.stack.length : "") : ""; }).join()).join("\n")
+  };
+  for (const [名, read] of Object.entries(READERS)) it(名, () => {
+    const told = new Set<string>();
+    for (const [key, vs] of Object.entries(NEW)) for (const v of vs) for (const front of [2, 5]) for (const both of [false, true]) {
+      const see = (over: Partial<Unit>, at?: Partial<TrackPt>): string => JSON.stringify(read(scene(front, both, over, at))), late = see({}, { [key]: v });
+      assert.ok(late === see({ [key]: v }), `${key} 改成 ${JSON.stringify(v)}：读的不是当刻的值`);
+      if (late !== see({})) told.add(key);
+    }
+    assert.ok(told.size >= (名.startsWith("叠加层") ? Object.keys(NEW).length : 1), `前提：这里只看得出 ${[...told].join("、") || "零样"} 变了`);
   });
 });

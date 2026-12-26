@@ -15,8 +15,8 @@ import { calOf, quantT } from "../core/calendar.ts";
 import { segClipRect } from "../core/geometry.ts";
 import { activeAt } from "../core/time.ts";
 import { genRiverEdges, riverCells } from "../core/world.ts";
-import { TRACK_OK, arrowMul, isModern, setUnitPoint, unitKind, idxAt, type TrackKey, trackDeclAt, type TrackText } from "../core/units.ts";
-import { ALL_KINDS, ARR_L, ARR_W, armOptional, canonComposite, CERTAINTY, LANDFORM_ORDER, MZ_MAX, NOTE_MARKS, parseComposite, UNIT_KINDS } from "../core/constants.ts";
+import { TRACK_OK, arrowMul, isModern, setUnitPoint, idxAt, type TrackKey, trackDeclAt, type TrackText } from "../core/units.ts";
+import { ALL_KINDS, ARR_L, ARR_W, armOptional, canonComposite, CERTAINTY, LANDFORM_ORDER, MZ_MAX, NOTE_MARKS, parseComposite } from "../core/constants.ts";
 import { baseCells, buildGridCells, gridGeom, stampRect, type Grid } from "../core/grid.ts";
 import type { Arm, Asset, BaseOverrides, BBox, Certainty, Decor, Edge, Faction, HeightOverride, Meta, NodeRange, NoteMark, Op, Owner, Phase, TerrainId, TerrainOverride, Timed, TrackPt, Unit, UpliftOverride, World, WorldNode } from "../core/types.ts";
 
@@ -1242,16 +1242,6 @@ export function applyUnitForm(u: Unit, v: UnitFormValues): void {
   putPos(u, "frontKm", v.frontKm); putPos(u, "depthKm", v.depthKm);
   if (v.note !== undefined) u.note = v.note;
 }
-
-/** 改兵种（立即生效那一步；同步移动方式，对齐旧 uf_kind——不可选的兵种删键回落默认，同 applyUnitForm） */
-export function changeUnitKind(u: Unit, kind: string): void {
-  u.kind = kind;
-  if (armOptional(kind)) u.arm = ((tget(ALL_KINDS, kind) || {}).arm || "land") as Arm;
-  else delete u.arm;
-}
-
-/** 兵种默认速度（表单占位/展示用；unitKind 已导出于 core） */
-export function unitKindDefaultSpeed(u: Unit): number { return (unitKind(u) || UNIT_KINDS.linf).v; }
 
 /* —— 相位（战术图分帧命名时刻;meta.phases 纯书签,时间为基底）—— */
 

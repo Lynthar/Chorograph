@@ -13,7 +13,9 @@ import { errText } from "../src/core/util.ts";
 import { distKm } from "../src/core/geo.ts";
 import { calOf, fmtYear } from "../src/core/calendar.ts";
 import { normalizeWorld } from "../src/core/world.ts";
-import { tacCarried } from "../src/core/tactical.ts";
+import { blankTacticalWorld, tacCarried } from "../src/core/tactical.ts";
+import { templateTerrain } from "../src/core/battlefield.ts";
+import { gridGeom } from "../src/core/grid.ts";
 import type { World } from "../src/core/types.ts";
 
 /** 用户这一路上听见的话，按次序：弹框 / 控制台警告 / 轻提示 */
@@ -351,6 +353,23 @@ describe("新建", () => {
     act().createWorld(normalizeWorld({ meta: { 名称: "新乙" }, nodes: [] }), "");
     await until(() => worldSig.peek()!.meta.名称 === "新乙" && !loadStageSig.peek(), "开图");
     assert.deepStrictEqual(said, []);
+  });
+  it("战场模板：地形没生成出来就不入库、不打开，带着刚填的参数重开新建面板；生成出来了，底稿与河一起存进去", async () => {
+    const { ctx, io } = mk(), river = [{ type: "river", from: "", to: "", pts: [[100.1, 30.1], [100.2, 30.2]] }];
+    let made: unknown = null;
+    Object.assign(ctx.routeClient, { template: async () => made });
+    await io.boot();
+    const names = async (): Promise<string[]> => (await ctx.lib!.list()).map(e => e.name).filter(n => n.startsWith("模板")), w = blankTacticalWorld({ 名称: "模板图", lon: 100, lat: 30, diaKm: 20, battleYear: 0, tpl: "valley", tplSeed: 7 }, "2000-01-01");
+    settingsSig.value = null; said.length = 0;
+    act().createWorld(w);
+    await until(() => !!settingsSig.peek(), "新建面板重新打开");
+    assert.match(said.join(), /^弹框 按模板生成地形没有成功，这张图没有创建/);
+    assert.deepStrictEqual([await names(), worldSig.peek(), loadStageSig.peek(), settingsSig.peek()!.from], [[], null, null, w.meta]);
+    settingsSig.value = null; made = { snap: templateTerrain(w.meta, gridGeom(w.meta))!.snap, edges: river };
+    act().createWorld(w);
+    await until(() => worldSig.peek()?.meta.名称 === "模板图" && !loadStageSig.peek(), "开图");
+    assert.deepStrictEqual([await names(), worldSig.peek()!.edges.length, settingsSig.peek()], [["模板图"], 1, null]);
+    assert.ok(worldSig.peek()!.terrainSnap, "带着底稿");
   });
 });
 

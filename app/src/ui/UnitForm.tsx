@@ -10,7 +10,7 @@ import { commitEdit, deleteUnitAt, isTacSig, noteFormWarn, pickFaction, worldSig
 import type { Arm, MarkShape, Unit } from "../core/types.ts";
 import { tget } from "../core/util.ts";
 import { FactionOptions, Fold, FormActions } from "./FormParts.tsx";
-import { useLiveForm } from "./liveform.ts";
+import { unitKindFields, useLiveForm } from "./liveform.ts";
 import { unitNow } from "./unitnow.ts";
 import { dayNote, marchKmh } from "./marchread.ts";
 import { calOf } from "../core/calendar.ts";
@@ -74,15 +74,13 @@ export function UnitForm({ u, children }: { u: Unit; children?: ComponentChildre
     r.warn("uf_alt", "飞行高度", "该项已清空", true);
     r.warn("uf_front", `${fw}正面`, "该项已清空");
     r.warn("uf_depth", `${fw}纵深`, "该项已清空");
-    /* 换兵种：移动方式与射击方式都回新兵种的缺省。射击方式显式落键——沿用旧兵种的档，火炮改成装甲就静默成了曲射 */
-    const k = r.val("uf_kind"), nk = k === undefined ? null : tget(ALL_KINDS, k), fac = r.val("uf_fac");
-    const fire = !nk ? r.val("uf_fire") : tac && !nk.noFire && nk.arm !== "air" ? (unitFireDirect({ kind: k } as Unit) ? "direct" : "arc") : undefined;
+    const fac = r.val("uf_fac");
     return commitEdit("unit", w => (w.units || []).find(x => x.id === u.id), (t, w) => applyUnitForm(t, {
-      名称: r.val("uf_name"), faction: fac === undefined ? undefined : pickFaction(w, fac), kind: k, arm: r.val("uf_arm"),
+      名称: r.val("uf_name"), faction: fac === undefined ? undefined : pickFaction(w, fac), ...unitKindFields(r, tac),
       strength: unitHit ? r.raw("uf_str") : r.val("uf_str"), strengthUnit, full: unitHit ? r.raw("uf_full") : r.val("uf_full"), shape: r.val("uf_shape"), color: r.val("uf_color"),
       gear: r.val("uf_gear"), gearN: r.val("uf_gearn"), gearFull: r.val("uf_gearfull"),
       speed: r.val("uf_speed"), morale: r.val("uf_morale"),
-      range: r.val("uf_range"), fire, arcDeg: r.val("uf_arc"), vision: r.val("uf_vision"), eyeM: r.val("uf_eye"),
+      range: r.val("uf_range"), arcDeg: r.val("uf_arc"), vision: r.val("uf_vision"), eyeM: r.val("uf_eye"),
       radar: r.val("uf_radar"), radarM: r.val("uf_radarm"), radarTgtM: r.val("uf_radartgt"), altM: r.val("uf_alt"), note: r.val("uf_note"),
       frontKm: r.val("uf_front"), depthKm: r.val("uf_depth"), org: r.val("uf_org"), ...over
     }));

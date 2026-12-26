@@ -3,7 +3,9 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import * as S from "../src/app/state.ts";
 import { calOf } from "../src/core/calendar.ts";
-import { enroll, fieldDraft, keepClick, kvShown, liveForm, type FormRead } from "../src/ui/liveform.ts";
+import { enroll, fieldDraft, keepClick, kvShown, liveForm, unitKindFields, type FormRead } from "../src/ui/liveform.ts";
+import { applyUnitForm } from "../src/app/editops.ts";
+import type { Unit } from "../src/core/types.ts";
 
 interface Fake { id: string; tag: string; value: string; defaultValue: string; validity: { badInput: boolean }; own: boolean; closest(s: string): unknown }
 const PART = {};   // 自己管提交的那一块
@@ -132,5 +134,32 @@ describe("检查器表单的即存", () => {
     assert.equal(kvShown(undefined, "模板", null), "模板");
     assert.equal(kvShown(undefined, "模板", "人口："), "人口：");
     assert.equal(kvShown({ 人口: 5 }, "模板", null), "人口：5");
+  });
+});
+
+describe("部队表单换兵种：移动方式与射击方式回新兵种的缺省", () => {
+  /** 部队 u 的表单里把几格改成 to（下拉停在 u 现在的档上，与界面上一样），交一次 */
+  const edit = (u: Partial<Unit>, to: Record<string, string>, tac = true): Unit => {
+    const o = { id: "u", 名称: "某部", track: [], ...u } as unknown as Unit;
+    const sel = (id: string, v: unknown): Fake => box(id, String(v ?? ""), { tag: "select", defaultValue: undefined }), f = [sel("uf_kind", u.kind), sel("uf_arm", u.arm), sel("uf_fire", u.fire)], t = rig(f);
+    t.on(r => applyUnitForm(o, unitKindFields(r, tac)));
+    for (const x of f) if (x.id in to) { x.value = to[x.id]; t.change(x); }
+    return o;
+  };
+  const got = (u: Unit): unknown[] => [u.kind, u.arm, u.fire];
+  it("射击方式：火炮改装甲＝直射、装甲改火炮＝曲射，两档都落键；没有火力的把键清掉；飞行的恒直射，不落键", () => {
+    assert.deepEqual(got(edit({ kind: "mart", fire: "arc" }, { uf_kind: "marmor" })), ["marmor", undefined, "direct"]);
+    assert.deepEqual(got(edit({ kind: "marmor", fire: "direct" }, { uf_kind: "mart" })), ["mart", undefined, "arc"]);
+    assert.deepEqual(got(edit({ kind: "mart", fire: "arc" }, { uf_kind: "meng" })), ["meng", undefined, undefined]);
+    assert.deepEqual(got(edit({ kind: "mart" }, { uf_kind: "mftr" })), ["mftr", undefined, undefined]);
+  });
+  it("移动方式：可选的兵种之间换，回新兵种的缺省，不带着旧的；换成定死的兵种删键", () => {
+    assert.deepEqual(got(edit({ kind: "scout", arm: "water" }, { uf_kind: "log" })).slice(0, 2), ["log", "land"]);
+    assert.deepEqual(got(edit({ kind: "scout", arm: "water" }, { uf_kind: "linf" })).slice(0, 2), ["linf", undefined]);
+  });
+  it("没换兵种：改哪一格交哪一格；战略图上没有射击方式那一格，换兵种也不写它", () => {
+    assert.deepEqual(got(edit({ kind: "scout", arm: "land", fire: "arc" }, { uf_arm: "water" })), ["scout", "water", "arc"]);
+    assert.deepEqual(got(edit({ kind: "mart", fire: "arc" }, { uf_fire: "direct" })), ["mart", undefined, "direct"]);
+    assert.deepEqual(got(edit({ kind: "mart" }, { uf_kind: "marmor" }, false)), ["marmor", undefined, undefined]);
   });
 });

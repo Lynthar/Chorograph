@@ -5,18 +5,11 @@ import assert from "node:assert/strict";
 import { startRenderer } from "../src/shell/startrenderer.ts";
 import { toastSig } from "../src/app/state.ts";
 import type { TerrainRenderer } from "../src/render/renderer.ts";
+import { fakeGL } from "./fixtures/gl.ts";
 
 /** 哪块画布上编得过：探针（一次性画布）与真画布分开拨 */
 let probeOk = true, realOk = true, has2d = true;
 const noop = (): undefined => undefined;
-function fakeGL(ok: () => boolean): WebGL2RenderingContext {
-  const own: Record<string, unknown> = {
-    getExtension: (n: string) => n === "KHR_parallel_shader_compile" ? { COMPLETION_STATUS_KHR: "DONE" } : null,
-    getProgramParameter: (_: unknown, k: string) => k === "DONE" || ok(), getShaderParameter: () => true, getProgramInfoLog: () => "", getShaderInfoLog: () => "",
-    getParameter: () => 8192, isContextLost: () => false, createShader: () => ({}), createProgram: () => ({}), createTexture: () => ({})
-  };
-  return new Proxy(own, { get: (o, k) => typeof k !== "string" ? undefined : k in o ? o[k] : /^[A-Z][A-Z0-9_]*$/.test(k) ? k : noop }) as unknown as WebGL2RenderingContext;
-}
 /** 同浏览器的规矩：头一次取到哪种上下文就锁在哪种，另一种此后恒 null */
 function fakeCanvas(ok: () => boolean): HTMLCanvasElement & { fire(type: string): void } {
   let mode = "";

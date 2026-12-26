@@ -721,6 +721,16 @@ describe("看得见的都点得中，悬停与点击报的是同一个", () => {
     r.click(...r.xy(100.16, 30.1)); assert.deepEqual(S.opSelSig.value, { evId: null, i: 0 });
     r.move(...r.xy(100.12, 30.1)); assert.match(r.tip(), /大道/);
   });
+  it("部队的浮签：阵营与上级是当刻的，不是出场时的（单支、一摞都一样）", () => {
+    const late = { faction: "f", org: "一军" }, turned = (id: string, lon: number): object => unit(id, lon, 30.15, { ...late, track: [{ t: 0, lon, lat: 30.15 }, { t: 10, lon, lat: 30.15, faction: "g", org: "二军" }] });
+    const r = bootPointer(tacWorld({ factions: [{ id: "f", 名称: "红", color: "#cc3333" }, { id: "g", 名称: "蓝", color: "#3333cc" }], units: [turned("p", 100.15), turned("q", 100.1502), turned("s", 100.1)] }));
+    for (const [T, 阵营, 上级] of [[5, "红", "一军"], [12, "蓝", "二军"]] as const) {
+      S.yearSig.value = T;
+      r.move(...r.xy(100.1, 30.15)); assert.match(r.tip(), new RegExp(`<b>s</b>.*${阵营}`));
+      const k = layoutUnits(r.host.cam(), r.ctx.meta, r.world(), T).stacks[0];
+      r.move(k.x, k.y); assert.match(r.tip(), new RegExp(`<b>${上级}</b> ×2 · ${阵营}`));
+    }
+  });
   it("「军」工具里：画出来的线点得中、别的对象也选得上，点空处两套选中都清", () => {
     const r = bootPointer(tacWorld({ nodes: ends, edges: [road], ops: [{ kind: "trail", pts: [[100.12, 30.18], [100.18, 30.18]] }] })); S.setRailTool("units");
     r.click(...r.xy(100.15, 30.18)); assert.deepEqual(S.opSelSig.value, { evId: null, i: 0 });
@@ -961,5 +971,80 @@ describe("检查器里正敲着的格与落点、擦除", () => {
     r = boot(); [x, y] = r.xy(100.15, 30.15);
     S.pickEditSub("decor"); S.brushEraseSig.value = true; S.decorEraseSig.value = 1; r.click(x, y);
     assert.deepEqual(left(r), ["t0", "t2", "t3"]);
+  });
+});
+
+describe("十种手势：被打断就收住，Esc 作罢退回按下之前，按着的时候换不了工具", () => {
+  type XY = [number, number];
+  /** 换好工具、选好对象之后，自 from 按着拖到 to；cursor＝from 处该是这个光标（手柄就在底下） */
+  interface Gesture { world: object; prep: () => void; from: (r: PointerRig) => XY; to: (r: PointerRig) => XY; cursor?: string }
+  const off = (dx: number, dy: number, of: (r: PointerRig) => XY) => (r: PointerRig): XY => { const [x, y] = of(r); return [x + dx, y + dy]; };
+  const at = (lon: number, lat: number) => (r: PointerRig): XY => r.xy(lon, lat), px = (x: number, y: number) => (): XY => [x, y];
+  const draw = (s?: S.EditSub, then = (): void => {}) => (): void => { S.setRailTool("draw"); if (s) S.pickEditSub(s); then(); };
+  const a = city("a", 100.1, 30.1), ringed = { units: [unit("u", 100.15, 30.15, { vision: 3, track: [{ t: 0, lon: 100.15, lat: 30.15, facing: 90 }] })] };
+  const pickU = draw(undefined, () => { S.layersSig.value = { ...S.layersSig.value, vision: true }; S.selSig.value = { kind: "unit", id: "u" }; });
+  /** 视野圈左缘、朝向箭头尖外的手柄 */
+  const ringAt = (r: PointerRig): XY => { const [x, y] = r.xy(100.15, 30.15); return [x - 3 / 111.19 / r.ctx.view.degPerPx, y]; };
+  const faceAt = (r: PointerRig): XY => facingHandlePx(spotArrow(r.host.cam(), r.ctx.meta, layoutUnits(r.host.cam(), r.ctx.meta, r.world(), 0).singles[0], 0, true)!);
+  const G: Record<string, Gesture> = {
+    拖对象: { world: { nodes: [a] }, prep: draw(), from: at(100.1, 30.1), to: off(120, 30, at(100.1, 30.1)) },
+    拖圈的半径: { world: ringed, prep: pickU, from: ringAt, to: off(-90, 0, ringAt), cursor: "ew-resize" },
+    拖朝向箭头: { world: ringed, prep: pickU, from: faceAt, to: off(-60, 120, at(100.15, 30.15)), cursor: "grab" },
+    框选: { world: { nodes: [a] }, prep: draw(), from: off(-40, -40, at(100.1, 30.1)), to: off(40, 40, at(100.1, 30.1)) },
+    拉连线: { world: { nodes: [a, city("b", 100.2, 30.1)] }, prep: draw("link"), from: at(100.1, 30.1), to: at(100.2, 30.1) },
+    点一下量距: { world: {}, prep: () => S.setRailTool("measure"), from: px(300, 300), to: px(300, 300) },
+    涂域: { world: { factions: [{ id: "f", 名称: "红", color: "#cc3333" }] }, prep: draw("paint", () => { S.paintFactionSig.value = "f"; }), from: px(300, 300), to: px(420, 330) },
+    地貌笔: { world: {}, prep: draw("terrain", () => { S.paintTerrainSig.value = "hills"; }), from: px(300, 300), to: px(420, 330) },
+    落印章: { world: {}, prep: draw("decor"), from: px(300, 300), to: px(420, 330) },
+    画河: { world: {}, prep: draw("link", () => S.pickLinkType("river")), from: px(300, 300), to: px(420, 330) }
+  };
+  /** 手势会改到的一切：世界、选中、连线起点与量距的点 */
+  const state = (r: PointerRig): string => JSON.stringify([r.world(), S.selSig.value, S.linkFromSig.value, S.routePtsSig.value]);
+  for (const [名, g] of Object.entries(G)) {
+    /** 按下、拖到半路。w0＝按下之前的世界；finish＝左键没松，接着拖完再松手 */
+    const begin = (): { r: PointerRig; end: XY; w0: string; finish: () => void } => {
+      const r = bootPointer(tacWorld(g.world));
+      S.routePtsSig.value = []; S.linkFromSig.value = null; g.prep();
+      const w0 = JSON.stringify(r.world()), p = g.from(r), q = g.to(r), walk = (k0: number): void => { for (let i = 1; i <= 6; i++) { const k = k0 + i / 12; r.move(p[0] + (q[0] - p[0]) * k, p[1] + (q[1] - p[1]) * k); } };
+      r.move(...p); if (g.cursor) assert.equal(r.cursor(), g.cursor, "前提：手柄就在光标下");
+      r.down(...p); walk(0);
+      return { r, end: q, w0, finish: () => { walk(0.5); r.up(...q); } };
+    };
+    it(`${名}：被打断之后接着动不再写，松手什么都不成交`, () => {
+      const free = begin(), was = state(free.r); free.finish();
+      assert.notEqual(state(free.r), was, "前提：没被打断时，后半程与松手会改到东西");
+      for (const cut of ["pointercancel", "中键"]) {
+        const { r, end, finish } = begin();
+        if (cut === "中键") { r.fire("pointerdown", ...end, { button: 1, buttons: 5 }); r.fire("pointerup", ...end, { button: 1, buttons: 1 }); } else r.fire(cut, ...end);
+        const kept = state(r); finish();
+        assert.equal(state(r), kept, cut);
+      }
+    });
+    it(`${名}：按 Esc 作罢，世界回到按下之前、不占撤销；接着动也不再写`, () => {
+      const { r, w0, finish } = begin();
+      r.key("Escape"); finish();
+      assert.equal(JSON.stringify(r.world()), w0); assert.equal(S.canUndoSig.value, false);
+    });
+    it(`${名}：按着的时候按 1 不换工具，松手之后才换`, () => {
+      const { r, finish } = begin(), mode = S.modeSig.value;
+      r.key("1"); assert.equal(S.modeSig.value, mode);
+      finish(); r.key("1"); assert.equal(S.modeSig.value, "browse");
+    });
+  }
+});
+
+describe("播放中改图：写进存档的是停下来的那一刻", () => {
+  /** 正放到一个落在两分钟之间的时刻 */
+  const playing = (over: object): PointerRig => { const r = bootPointer(tacWorld(over, { phases: [{ t: 10 }, { t: 12 }] })); S.yearSig.value = 10.12345; S.togglePlay(); assert.ok(S.playingSig.value && S.yearSig.value === 10.12345, "前提：在放，时刻没动"); return r; };
+  const landed = (t: number | null | undefined): void => { assert.equal(S.playingSig.value, false); assert.equal(t, S.yearSig.value); assert.ok(Math.abs(t! * 1440 - Math.round(t! * 1440)) < 1e-6, `${t} 不在整分上`); };
+  it("把部队从列表拖进地图：入场航点的时刻", () => {
+    const r = playing({ units: [unit("u", 0, 0, { track: [] })] });
+    r.fire("drop", 400, 300, { dataTransfer: { types: ["text/unit-id"], getData: () => "u" } });
+    landed(r.world().units![0].track![0].t);
+  });
+  it("落一个事件点：它的时刻", () => {
+    const r = playing({}); S.setRailTool("draw"); S.pickEditSub("add"); S.addTypeSig.value = "event";
+    try { r.click(400, 300); } finally { S.addTypeSig.value = "city"; }
+    landed(r.world().nodes[0].year);
   });
 });

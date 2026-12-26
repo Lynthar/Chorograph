@@ -2837,8 +2837,8 @@ describe("经向折算 lonCos（平面恒 1、球面 cos 纬度、极区地板 c
 });
 
 describe("对象 id 工厂 newId（同毫秒靠序号、跨会话靠随机位）", () => {
-  it("同一毫秒内连造两千个也不撞；前缀原样、其余只含 base36 字符", () => {
-    const ids = Array.from({ length: 2000 }, () => newId("n"));
+  it("同一毫秒内连造一整圈序号（1296 个）也不撞；前缀原样、其余只含 base36 字符", () => {
+    const ids = Array.from({ length: 1296 }, () => newId("n"));
     assert.strictEqual(new Set(ids).size, ids.length, "同毫秒撞号——序号位失效");
     for (const id of ids) assert.match(id, /^n[0-9a-z]{10,}$/);
     assert.match(newId("ev"), /^ev[0-9a-z]+$/, "多字符前缀原样");
