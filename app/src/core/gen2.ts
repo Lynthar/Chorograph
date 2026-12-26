@@ -2069,12 +2069,12 @@ const MZ_S0 = 0.5, MZ_S1 = 5;
 /** 抽稀时曲流强度偏离两端线性插值到这么多档的点留下：汇合处的 0 与比降转折不被抽掉 */
 const MZ_KEEP = 2;
 /**
- * 折线抽稀（Douglas–Peucker，P 为格坐标 x、y 交错）：离弦超过 RIV_SIMPLIFY 的点留下，水面宽偏离两端线性插值一成以上的点也留下（汇合处的宽度台阶），
+ * 折线抽稀（Douglas–Peucker，P 为格坐标 x、y 交错）：离弦超过 tol 格的点留下，水面宽偏离两端线性插值一成以上的点也留下（汇合处的宽度台阶），
  * 曲流强度偏离线性插值 MZ_KEEP 档以上的也留下（汇合处的 0 要落在点上，渲染端才在那里拉直）。
  * @returns 逐点是否留下，两端恒留
  */
-function simplifyLine(P: number[], W: number[], Z: Uint8Array): Uint8Array {
-  const m = W.length, keep = new Uint8Array(m), st = [0, m - 1], t2 = RIV_SIMPLIFY * RIV_SIMPLIFY;
+export function simplifyLine(P: number[], W: number[], Z: Uint8Array, tol: number): Uint8Array {
+  const m = W.length, keep = new Uint8Array(m), st = [0, m - 1], t2 = tol * tol;
   keep[0] = 1; keep[m - 1] = 1;
   while (st.length) {
     const b = st.pop()!, a = st.pop()!;
@@ -2091,6 +2091,19 @@ function simplifyLine(P: number[], W: number[], Z: Uint8Array): Uint8Array {
     keep[far] = 1; st.push(a, far, far, b);
   }
   return keep;
+}
+/** 河网的点原地平滑（Taubin）：去掉一格一格的锯齿、留住弯。down / up 是下游与干流来水那一点的号，−1＝没有；缺一头的点不动 */
+export function smoothNet(sx: Float64Array, sy: Float64Array, down: Int32Array, up: Int32Array): void {
+  const tx = sx.slice(), ty = sy.slice();
+  const pass = (lam: number): void => {
+    for (let k = 0; k < sx.length; k++) {
+      const j = down[k], u = up[k];
+      if (j < 0 || u < 0) continue;
+      tx[k] = sx[k] + lam * ((sx[j] + sx[u]) / 2 - sx[k]); ty[k] = sy[k] + lam * ((sy[j] + sy[u]) / 2 - sy[k]);
+    }
+    sx.set(tx); sy.set(ty);
+  };
+  for (let t = 0; t < RIV_TAUBIN_N; t++) { pass(RIV_TAUBIN_L); pass(RIV_TAUBIN_M); }
 }
 /** x^(11/32)＝x^(1/4)·x^(1/16)·x^(1/32)：开方链才跨引擎逐位 */
 const pow11_32 = (x: number): number => { const a = Math.sqrt(Math.sqrt(x)), b = Math.sqrt(Math.sqrt(a)); return a * b * Math.sqrt(b); };
@@ -2312,22 +2325,12 @@ function mesoRivers(pr: MesoPrep, rt: MesoRoute, rp: RiverParams, base: Float32A
   /* 河线位置（格坐标）：河网节点顺河道（下游点与干流来水点）Taubin 平滑，两头与汇合处之外才动 */
   const ids: number[] = [], ix = new Int32Array(n).fill(-1);
   for (let i = 0; i < n; i++) if (net[i]) { ix[i] = ids.length; ids.push(i); }
-  const m0 = ids.length, sx = new Float64Array(m0), sy = new Float64Array(m0), tx = new Float64Array(m0), ty = new Float64Array(m0);
-  for (let k = 0; k < m0; k++) { sx[k] = X(ids[k]); sy[k] = Y(ids[k]); }
-  const pass = (lam: number): void => {
-    tx.set(sx); ty.set(sy);
-    for (let k = 0; k < m0; k++) {
-      const i = ids[k], j = rcv[i], u = main[i];
-      if (j === i || !net[j] || u < 0 || !net[u]) continue;
-      tx[k] = sx[k] + lam * ((sx[ix[j]] + sx[ix[u]]) / 2 - sx[k]); ty[k] = sy[k] + lam * ((sy[ix[j]] + sy[ix[u]]) / 2 - sy[k]);
-    }
-    sx.set(tx); sy.set(ty);
-  };
-  for (let t = 0; t < RIV_TAUBIN_N; t++) { pass(RIV_TAUBIN_L); pass(RIV_TAUBIN_M); }
+  const sx = Float64Array.from(ids, X), sy = Float64Array.from(ids, Y);
+  smoothNet(sx, sy, Int32Array.from(ids, i => rcv[i] === i ? -1 : ix[rcv[i]]), Int32Array.from(ids, i => main[i] < 0 ? -1 : ix[main[i]]));
   const wOf = (i: number): number => Math.max(1, Math.round(RIV_WIDTH * Math.sqrt(Q[i] * wf)));
   const out: GenRiver[] = [];
   const emit = (P: number[], W: number[], Z: Uint8Array, mouth: boolean): void => {
-    const keep = simplifyLine(P, W, Z), pts: [number, number][] = [], ws: number[] = [], mz: number[] = [];
+    const keep = simplifyLine(P, W, Z, RIV_SIMPLIFY), pts: [number, number][] = [], ws: number[] = [], mz: number[] = [];
     for (let k = 0; k < W.length; k++) {
       if (!keep[k]) continue;
       const x = r4(bb.lonMin + (P[2 * k] + 0.5) * step), y = r4(bb.latMin + (P[2 * k + 1] + 0.5) * step), l = pts[pts.length - 1];

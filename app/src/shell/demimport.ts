@@ -1,8 +1,8 @@
 /* 导入高程栅格的编排：读文件（按块、流式）、挑概览层、把块喂给 core/demimport 累加、报进度、可取消。
    不碰图库与信号——入库、开图与回执由调用方给（shell/library 经 demActions 接上）。 */
 import { openTiff, readBlock, type GeoTiff, type TiffImage, type TiffInflate, type TiffRead } from "../core/tiff.ts";
-import { blocksIn, COVER_MIN_PX, coverAcc, coverAdd, demAcc, demAdd, demBlankWorld, demFinish, demGrid, demLonIssue, DEM_MIN_PX, demTacSide, lakeMask, lakeMaskOk,
-  levelGeo, pickLevel, rasterExt, type DemEstimate, type DemFileInfo, type DemGrid, type DemImportReq, type DemKind, type DemProgress, type DemStats } from "../core/demimport.ts";
+import { blocksIn, COVER_MIN_PX, coverAcc, coverAdd, demAcc, demAdd, demBlankWorld, demFinish, demGrid, demLonIssue, demMinPx, demTacSide, lakeMask, lakeMaskOk,
+  levelGeo, pickLevel, rasterExt, type DemEstimate, type DemFileInfo, type DemGrid, type DemImportReq, type DemKind, type DemProgress, type DemRivers, type DemStats } from "../core/demimport.ts";
 import { GEO_CAPS, scanGeoJSON } from "../core/geojson.ts";
 import type { BBox, World } from "../core/types.ts";
 
@@ -70,7 +70,7 @@ async function eachBlock(src: DemSource, plan: ReadPlan, fn: (v: Float64Array, L
  * @param water 已解析的水体 GeoJSON（可选）
  * @throws TiffError（读块失败）· AbortError（signal 取消）
  */
-export async function runImport(opts: { dem: DemSource; cover?: DemSource | null; water?: unknown; waterName?: string; kind: DemKind; name: string; today: string; radiusKm: number },
+export async function runImport(opts: { dem: DemSource; cover?: DemSource | null; water?: unknown; waterName?: string; kind: DemKind; name: string; today: string; radiusKm: number; rivers: DemRivers },
                                 onProgress: (p: DemProgress) => void, signal?: AbortSignal): Promise<{ world: World; stats: DemStats; notes: string[] }> {
   const bad = demLonIssue(opts.dem.ext, opts.kind);
   if (bad) throw new Error(bad);
@@ -90,7 +90,7 @@ export async function runImport(opts: { dem: DemSource; cover?: DemSource | null
     }
     if (scan.truncated) notes.push("水体文件太大，只读了前面一部分");
   }
-  const acc = demAcc(grid, lake), dp = readPlan(opts.dem, grid, DEM_MIN_PX), lgD = levelGeo(opts.dem.tiff, opts.dem.tiff.levels[dp.level]);
+  const acc = demAcc(grid, lake), dp = readPlan(opts.dem, grid, demMinPx(grid)), lgD = levelGeo(opts.dem.tiff, opts.dem.tiff.levels[dp.level]);
   if (!dp.blocks.length) throw new Error("高程栅格与图幅不相交");
   await eachBlock(opts.dem, dp, (v, L, k) => demAdd(acc, v, L.BW, L.BH, (k % L.BX) * L.BW, Math.floor(k / L.BX) * L.BH, lgD, opts.dem.tiff.nodata), "dem", onProgress, signal);
   let cov: Uint32Array | null = null;
@@ -103,7 +103,7 @@ export async function runImport(opts: { dem: DemSource; cover?: DemSource | null
     }
   }
   onProgress({ stage: "build", done: 0, total: 1 });
-  const stats = demFinish(world, acc, cov);
+  const stats = demFinish(world, acc, cov, opts.rivers);
   const src = [`高程：${opts.dem.name}`, opts.water != null ? `水体：${opts.waterName || "GeoJSON"}` : "", opts.cover ? `地类：${opts.cover.name}` : ""].filter(Boolean).join("；");
   world.meta.说明 = `导入的高程（${src}）。发布前请核对各份数据的许可与署名。`;
   if (stats.filled) notes.push(`${stats.filled} 格没有数据，按最近的格补上`);
@@ -133,7 +133,7 @@ export function demActions(deps: { importWorld(w: World, name: string): Promise<
     demEstimate(dem: File, cover: File | null, kind: DemKind, radiusKm: number): DemEstimate | null {
       const s = srcs.get(dem), c = cover ? srcs.get(cover) : undefined;
       if (!s) return null;
-      const { grid } = planImport(s, kind, "", deps.today(), radiusKm), dp = readPlan(s, grid, DEM_MIN_PX), cp = c ? readPlan(c, grid, COVER_MIN_PX) : null;
+      const { grid } = planImport(s, kind, "", deps.today(), radiusKm), dp = readPlan(s, grid, demMinPx(grid)), cp = c ? readPlan(c, grid, COVER_MIN_PX) : null;
       return { cols: grid.cols, rows: grid.rows, k: grid.k, demBlocks: dp.blocks.length, demMB: dp.bytes / 1048576,
         coverBlocks: cp ? cp.blocks.length : 0, coverMB: cp ? cp.bytes / 1048576 : 0 };
     },
@@ -142,12 +142,12 @@ export function demActions(deps: { importWorld(w: World, name: string): Promise<
       const dem = srcs.get(req.dem) || await openSource(req.dem, req.dem.name);
       const cover = req.cover ? srcs.get(req.cover) || await openSource(req.cover, req.cover.name) : null;
       const water = req.water ? (waters.has(req.water) ? waters.get(req.water) : JSON.parse(await req.water.text())) : undefined;
-      const r = await runImport({ dem, cover, water, waterName: req.water?.name, kind: req.kind, name: req.name, today: deps.today(), radiusKm: req.radiusKm }, onProgress, signal);
+      const r = await runImport({ dem, cover, water, waterName: req.water?.name, kind: req.kind, name: req.name, today: deps.today(), radiusKm: req.radiusKm, rivers: req.rivers }, onProgress, signal);
       signal.throwIfAborted();
       if (!await deps.importWorld(r.world, req.name)) return false;
       const g = r.world.terrainSnap!, st = r.stats, lakes = st.lakesSurface + st.lakesBed;
       deps.toast(`「${req.name}」导入完成：${req.kind === "tactical" ? "战术图" : "战略图"} ${g.cols}×${g.rows} 格${st.sea ? ` · 海 ${st.sea} 格` : ""}`
-        + `${lakes ? ` · 湖 ${lakes} 片` : ""}${r.notes.length ? "　" + r.notes.join("；") : ""}`);
+        + `${lakes ? ` · 湖 ${lakes} 片` : ""}${st.rivers ? ` · 河 ${st.rivers} 条` : ""}${r.notes.length ? "　" + r.notes.join("；") : ""}`);
       return true;
     }
   };

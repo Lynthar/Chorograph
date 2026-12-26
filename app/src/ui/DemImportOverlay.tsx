@@ -3,12 +3,13 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { scrimProps, useModalFocus } from "./modal.ts";
 import { closeDemImport, demBusySig, demImportSig, libActionsSig } from "../app/state.ts";
-import { demAutoKind, demLonIssue, demTacSide, extKm, type DemFileInfo, type DemKind, type DemProgress } from "../core/demimport.ts";
+import { demAutoKind, demLonIssue, demTacSide, extKm, type DemFileInfo, type DemKind, type DemProgress, type DemRivers } from "../core/demimport.ts";
 import { GEO_NEW } from "../core/geojson.ts";
 import { WORLD_RADIUS_KM } from "../core/world.ts";
 import { snapNumInput } from "./numfield.ts";
 
 const STAGE: Record<DemProgress["stage"], string> = { water: "画水体", dem: "读高程", cover: "读地类", build: "打包" };
+const RIVERS: [DemRivers, string][] = [["none", "不画"], ["few", "少"], ["some", "中"], ["many", "多"]];
 /** 块数过这么多就提醒可能读很久 */
 const SLOW_BLOCKS = 20000;
 const deg = (v: number, pos: string, neg: string): string => `${Math.abs(v).toFixed(2)}°${v < 0 ? neg : pos}`;
@@ -48,6 +49,7 @@ function DemCard() {
   const [water, setWater] = useState<Picked<number> | null>(null), [waterErr, setWaterErr] = useState("");
   const [kindSet, setKind] = useState<DemKind | null>(null), [name, setName] = useState("");
   const [radius, setRadius] = useState(GEO_NEW.radiusKm), [radiusWarn, setRadiusWarn] = useState("");
+  const [rivers, setRivers] = useState<DemRivers>("some");
   const [prog, setProg] = useState<DemProgress | null>(null), [runErr, setRunErr] = useState("");
   const ctrl = useRef<AbortController | null>(null), lastPct = useRef(-1);
   useEffect(() => () => ctrl.current?.abort(), []);   // 弹层被卸掉（出错换掉这一栏）＝导入也停
@@ -69,7 +71,7 @@ function DemCard() {
     const c = new AbortController();
     ctrl.current = c; lastPct.current = -1;
     setRunErr(""); setProg({ stage: "dem", done: 0, total: 1 });
-    acts.demImport({ dem: dem.f, cover: cover ? cover.f : null, water: water ? water.f : null, kind, name: name.trim() || dem.f.name, radiusKm: radius },
+    acts.demImport({ dem: dem.f, cover: cover ? cover.f : null, water: water ? water.f : null, kind, name: name.trim() || dem.f.name, radiusKm: radius, rivers },
       p => {   // 逐块回报：只在换阶段或进了一个百分点时重绘
         const pct = Math.floor(p.done * 100 / Math.max(1, p.total)) + (p.stage === "dem" ? 0 : p.stage === "cover" ? 1000 : 2000);
         if (pct !== lastPct.current) { lastPct.current = pct; setProg(p); }
@@ -129,6 +131,13 @@ function DemCard() {
               {kind === "tactical" && tac?.grown ? `⚠ 栅格较短边只有约 ${tac.short.toFixed(1)} km，不到下限：栅格之外的部分按最近的格补出来。不想要补出来的地，换一份至少 ${tacSide} km 见方的栅格。` : ""}
               {kind === demAutoKind(dem.v.ext, radius) ? "（按范围的缺省）" : ""}
             </span>
+          </div>
+          <div class="setrow">
+            <label id="dem_riv_lab">河流</label>
+            <div class="seg" role="group" aria-labelledby="dem_riv_lab">
+              {RIVERS.map(([k, t]) => <button key={k} type="button" class={"tbtn" + (rivers === k ? " on" : "")} aria-pressed={rivers === k} disabled={busy} onClick={() => setRivers(k)}>{t}</button>)}
+            </div>
+            <span class="sub">按地势推出来的，导入后逐条可改可删。平原上的河和从图外流进来的大河要对着地图核一遍</span>
           </div>
           {lonBad && <div class="hint">⚠ {lonBad}</div>}
           {est && <div class="setrow">

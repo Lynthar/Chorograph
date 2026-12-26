@@ -51,7 +51,7 @@ export function fillHeights(w: World, a: Asc, cover: Asc | null): DemStats {
   }
   const acc = demAcc(d, lake);
   demAdd(acc, a.v, a.W, a.H, 0, 0, lg, a.nodata);
-  const st = demFinish(w, acc, cover ? eco : null);
+  const st = demFinish(w, acc, cover ? eco : null, "none");
   if (force.some(v => v)) relabel(w, d.k, d.sc, force);
   return st;
 }

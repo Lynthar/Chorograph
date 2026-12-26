@@ -39,7 +39,7 @@ function build(lake: (lon: number, lat: number) => number, withLake = true): { w
   const w = demBlankWorld(EXT, "strategic", "测试", "2026-11-29", 6371, 0.001), d = demGrid(w, 0.001), { lg, vals } = raster(d, EXT, zOf(lake));
   const a = demAcc(d, withLake ? lakeMask(d, square(11.5, 41.5, 0.12), GEO_CAPS)!.mask : null);
   demAdd(a, vals, lg.W, lg.H, 0, 0, lg, null);
-  return { w, st: demFinish(w, a, null) };
+  return { w, st: demFinish(w, a, null, "none") };
 }
 
 describe("core/demimport：导入高程栅格", () => {
@@ -103,7 +103,7 @@ describe("core/demimport：导入高程栅格", () => {
     const z0 = (lon: number, lat: number): number => lon < 10.4 ? 0 : Math.hypot(lon - 11.5, lat - 41.5) < 0.2 ? 0 : 120 + (lon - 10.4) * 50;
     const w = demBlankWorld(EXT, "strategic", "零海", "2026-12-23", 6371, 0.001), d = demGrid(w, 0.001), { lg, vals } = raster(d, EXT, z0), acc = demAcc(d, null);
     demAdd(acc, vals, lg.W, lg.H, 0, 0, lg, null);
-    const st = demFinish(w, acc, null), s = screen(w);
+    const st = demFinish(w, acc, null, "none"), s = screen(w);
     assert.ok(validateWorld(w).ok);
     assert.ok(st.sea > 0 && st.noBedSea === st.sea, `海 ${st.sea} 格都没有床面数据（实得 ${st.noBedSea}）`);
     const sea = s.at(10.1, 41), flat = s.at(11.5, 41.5), land = s.at(10.8, 41.5);
@@ -133,7 +133,7 @@ describe("core/demimport：导入高程栅格", () => {
     coverAdd(acc, d, cv.vals, cv.lg.W, cv.lg.H, 0, 0, cv.lg);
     const a = demAcc(d, null);
     demAdd(a, vals, lg.W, lg.H, 0, 0, lg, null);
-    demFinish(w, a, acc);
+    demFinish(w, a, acc, "none");
     const s = screen(w);
     assert.strictEqual(s.at(10.5, 41).t, "plain/forest");
     assert.strictEqual(s.at(11.5, 41).t, "plain/desert");
@@ -143,13 +143,13 @@ describe("core/demimport：导入高程栅格", () => {
     const { lg, vals } = raster(d, half, (lon, lat) => 100 + lat);
     const a = demAcc(d, null);
     demAdd(a, vals, lg.W, lg.H, 0, 0, lg, null);
-    const st = demFinish(w, a, null);
+    const st = demFinish(w, a, null, "none");
     assert.ok(st.filled > 0 && Math.abs(screen(w).at(11.8, 41).e - 141) < 1.5, `${st.filled} · ${screen(w).at(11.8, 41).e}`);
     const w2 = demBlankWorld(EXT, "strategic", "k", "2026-11-29", 6371, 0.001), g2 = gridGeom(w2.meta), d2 = demGrid(w2, g2.step * 2.5);
     assert.strictEqual(d2.k, 3);
     const r2 = raster(d2, EXT, (lon, lat) => 100 + 100 * (lon - 10) + lat, g2.step * 2.5), a2 = demAcc(d2, null);
     demAdd(a2, r2.vals, r2.lg.W, r2.lg.H, 0, 0, r2.lg, null);
-    assert.strictEqual(demFinish(w2, a2, null).filled, 0);
+    assert.strictEqual(demFinish(w2, a2, null, "none").filled, 0);
     const s2 = screen(w2), p = s2.at(11.03, 41.01);
     assert.ok(Math.abs(p.e - (100 + 103 + 41.01)) < 8, JSON.stringify(p));
   });
@@ -161,7 +161,7 @@ describe("core/demimport：导入高程栅格", () => {
     const { lg, vals } = raster(d, EXT, z), a = demAcc(d, null);
     assert.ok(a.wet, "子格的湿票该开着");
     demAdd(a, vals, lg.W, lg.H, 0, 0, lg, null);
-    demFinish(w, a, null);
+    demFinish(w, a, null, "none");
     const s = screen(w), inner = s.at(11, 41.5), basin = s.at(11.5, 40.5);
     assert.ok(terrainProps(inner.t).lf === "water" && inner.ws === 0, `里面那片海 ${JSON.stringify(inner)}`);
     assert.ok(terrainProps(basin.t).lf === "water" && Math.abs(basin.ws - 150) < 1 && basin.e < basin.ws, `深盆 ${JSON.stringify(basin)}`);
@@ -203,7 +203,7 @@ describe("导入高程的地貌：按当地起伏分，不看绝对高度", () =
   it("整条导入：海拔一千米的台地出平原，台地边的陡坎出山；旧图不受影响（底稿存在档里）", () => {
     const ext: BBox = { lonMin: 10, lonMax: 10.4, latMin: 40, latMax: 40.3 }, w = demBlankWorld(ext, "tactical", "t", "2026-12-25", 6371, 0.001), d = demGrid(w, 0.0002);
     const { lg, vals } = raster(d, ext, lon => lon < 10.2 ? 1000 : lon < 10.23 ? 1000 - (lon - 10.2) / 0.03 * 800 : 200, 0.0003), a = demAcc(d, null);
-    demAdd(a, vals, lg.W, lg.H, 0, 0, lg, null); demFinish(w, a, null);
+    demAdd(a, vals, lg.W, lg.H, 0, 0, lg, null); demFinish(w, a, null, "none");
     const s = screen(w), at = (lon: number): string => terrainProps(s.at(d.clon + (lon - d.clon) * d.cos, 40.15).t).lf;
     assert.deepStrictEqual([10.12, 10.215, 10.28].map(at), ["plain", "mountain", "plain"]);
   });
@@ -217,7 +217,7 @@ describe("从导入高程的战略图里的事件生成战术图：底稿与带�
     const { lg, vals } = raster(d, EXT, (lon, lat) => zOf(bedOf)(lon, lat) + (lat < 41.45 ? 2000 * Math.exp(-(((lon - 11.1) / 0.1) ** 2)) : 0));
     const a = demAcc(d, lakeMask(d, square(11.5, 41.5, 0.12), GEO_CAPS)!.mask);
     demAdd(a, vals, lg.W, lg.H, 0, 0, lg, null);
-    demFinish(w, a, null);
+    demFinish(w, a, null, "none");
     w.nodes.push({ id: "pass", 名称: "山口", type: "city", lon: 11.1, lat: 41.4 } as WorldNode);
     return w;
   })();
@@ -312,5 +312,34 @@ describe("粗格的导入图生成战术图：岸线与疆界磨圆，手改的�
     const w = mother(), fine = { ...w, meta: { ...w.meta, kmPerDeg: 2 } } as World;   // 一格 120 米
     const k = createTacticalWorld(fine, { id: "e", 名称: "役", type: "event", lon: 30 * step, lat: 30 * step, year: 0 } as WorldNode, 20, { today: "2026-12-24" });
     assert.strictEqual(k.terrainSnap, fine.terrainSnap);
+  });
+});
+
+describe("导入高程顺带出河", () => {
+  /* 东高西低的弯谷，两边是坡；图种不同，河都该在谷底（战术图的经度按中心纬度压过） */
+  const box: BBox = { lonMin: 10, lonMax: 10.6, latMin: 40, latMax: 40.5 }, bed = (lon: number): number => 40.25 + 0.08 * Math.sin((lon - 10) * 20);
+  const z = (lon: number, lat: number): number => 200 + 600 * (lon - 10) + 3000 * Math.abs(lat - bed(lon));
+  const go = (kind: "tactical" | "strategic", rivers: "none" | "few" | "many") => {
+    const w = demBlankWorld(box, kind, "测试", "2026-12-25", 6371, 0.001), d = demGrid(w, 0.001), { lg, vals } = raster(d, box, z, 0.001), a = demAcc(d, null);
+    demAdd(a, vals, lg.W, lg.H, 0, 0, lg, null);
+    return { w, a, st: demFinish(w, a, null, rivers) };
+  };
+  it("河是普通的河：在谷底、不出图幅、逐点有宽，校验没有话说；格子粗的战略图照样弯得过来", () => {
+    for (const kind of ["tactical", "strategic"] as const) {
+      const { w, a, st } = go(kind, "few"), b = w.meta.bbox!, main = w.edges.reduce((p, q) => (q.widthM! > p.widthM! ? q : p));
+      assert.ok(st.rivers === w.edges.length && st.rivers > 0);
+      for (const e of w.edges) {
+        assert.ok(e.type === "river" && !e.gen && e.ws!.length === e.pts!.length && e.widthM === Math.max(...e.ws!));
+        for (const [x, y] of e.pts!) assert.ok(x >= b.lonMin - 1e-5 && x <= b.lonMax + 1e-5 && y >= b.latMin - 1e-5 && y <= b.latMax + 1e-5);
+      }
+      for (const [x, y] of main.pts!.slice(main.pts!.length >> 1, -1)) assert.ok(Math.abs(y - bed(geoLon(w.meta, x))) < 0.012, `${kind} ${x},${y}`);
+      assert.deepStrictEqual(validateWorld(w).warnings, []);
+      assert.ok(kind === "tactical" || a.m > 3, "战略图一格几公里，走水的格细得多");
+    }
+  });
+  it("选不画就一条没有，地形不随选哪一档变；选多比选少多", () => {
+    const [n, f, m] = (["none", "few", "many"] as const).map(k => go("tactical", k));
+    assert.ok(n.w.edges.length === 0 && n.st.rivers === 0 && m.st.rivers > f.st.rivers);
+    assert.deepStrictEqual(n.w.terrainSnap, m.w.terrainSnap);
   });
 });

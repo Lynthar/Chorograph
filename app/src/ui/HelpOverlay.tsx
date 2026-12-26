@@ -94,7 +94,7 @@ const HELP: readonly { id: string; t: string; html: string }[] = [
 { id: "save", t: "存档与分享", html: `<table>
     <tr><td>图库</td><td>每张图自动保存在这个浏览器里。清站点数据、换电脑就没了，重要的图用设置里的「💾 导出 JSON」另存。</td></tr>
     <tr><td>文件夹图库</td><td>图库页「📁 链接文件夹」直接读写那个文件夹里的 .json（Edge、Chrome 可用），下次打开要再授权一次。</td></tr>
-    <tr><td>导入</td><td>图库页「📥 导入」把文件变成新图：舆图的 .json、GeoJSON、GeoTIFF 高程。图内设置里的「导入 JSON」是替换当前这张。</td></tr>
+    <tr><td>导入</td><td>图库页「📥 导入」把文件变成新图：舆图的 .json、GeoJSON、GeoTIFF 高程（可以顺带按地势画出河）。图内设置里的「导入 JSON」是替换当前这张。</td></tr>
     <tr><td>出图</td><td>设置里「出图」一节：清晰度 ×1 到 ×4，取景选当前视野或整幅。</td></tr>
     <tr><td>只读分享</td><td>「🔗 复制只读链接」把整张图压进网址，不经服务器；链接太长时用「📄 导出只读网页」。对方改不了，点「↓ 存入我的图库」存成自己的再改。</td></tr>
     <tr><td>直达网址</td><td>网址后面加 <b>#map=图名</b>，打开就进那张图；再加 <b>&amp;base=flat</b> 用推演底图。</td></tr>
