@@ -9,15 +9,22 @@ export function mapKindOf(meta: Meta | undefined): MapKind {
   return (meta || {}).mapKind === "tactical" ? "tactical" : "strategic";
 }
 
-export interface ScaleProfile {
+/** 地形网格的三道上限 */
+export interface GridCaps {
+  /** 列数（格；显式 gridN 与自动档同钳） */
+  readonly gridNMax: number;
+  /** 自动档的总格数（格） */
+  readonly cellCap: number;
+  /** 行数（格）：再多就把格边抬粗，不截断图幅 */
+  readonly rowsMax: number;
+}
+export interface ScaleProfile extends GridCaps {
   /** 显式 meta.gridN 的列数下限（格） */
   readonly gridNMin: number;
-  /** 地形网格的列数上限（格；显式 gridN 与自动档同钳） */
-  readonly gridNMax: number;
   /** 自动档的目标格边（公里） */
   readonly cellKm: number;
-  /** 自动档的总格数上限（格） */
-  readonly cellCap: number;
+  /** 地形初稿是底稿（meta.terrain 为 snapshot）的图用的上限：高程现成，不现算河与侵蚀，开得动更密的格 */
+  readonly base: GridCaps;
   /** 侵蚀工作档的细格数预算（细格） */
   readonly fineCap: number;
   /** 精修档预算相对主机精修预算的倍率（无量纲；有块计划的图不精修） */
@@ -47,6 +54,8 @@ export const SCALE_PROFILES: Readonly<Record<MapKind, ScaleProfile>> = {
     gridNMin: 60, gridNMax: 1600,
     cellKm: 0.1,              // ＝笔刷首档：格边即最小笔刷
     cellCap: 2_600_000,       // 约主机精修预算高档的 1/4：域内战术图 4K 精修恒 ≥ 2×
+    rowsMax: 2048,
+    base: { gridNMax: 1600, cellCap: 2_600_000, rowsMax: 2048 },
     fineCap: 1_500_000,
     ultraCapK: 1, tiles: false,
     scaleFloorKm: 0.55,       // ＝5 m/px、比例尺停在 500 m 档；20 km 的小图靠护栏放到整图一屏的 1/10
@@ -60,6 +69,8 @@ export const SCALE_PROFILES: Readonly<Record<MapKind, ScaleProfile>> = {
     gridNMax: 1800,
     cellKm: 20 / 3,           // 笔刷首档 20 km 恰 3 格，且不粗过 32 档逐档互异的上限 7.74 km
     cellCap: 1_500_000,       // 出厂星球全球图 1500×708＝106 万格在内
+    rowsMax: 2048,
+    base: { gridNMax: 3600, cellCap: 6_500_000, rowsMax: 4096 },   // 整球 3600×1800，一格 0.1°
     fineCap: 2_400_000,
     ultraCapK: 0.5, tiles: true,
     scaleFloorKm: 50,
@@ -73,4 +84,13 @@ export const SCALE_PROFILES: Readonly<Record<MapKind, ScaleProfile>> = {
 
 export function scaleProfile(meta: Meta | undefined): ScaleProfile {
   return SCALE_PROFILES[mapKindOf(meta)];
+}
+
+/** 自动档的列数下限（格） */
+export const AUTO_COLS_MIN = 60;
+/** 这张图的网格上限。没盖过列数、或列数停在自动档下限的底稿图照旧用平常那份：
+    后者是极细长的图，格边由行数上限定，换一份上限＝已经建好的图格边跟着变 */
+export function gridCaps(meta: Meta | undefined): GridCaps {
+  const P = scaleProfile(meta);
+  return meta && meta.terrain === "snapshot" && +(meta.gridN as number) > AUTO_COLS_MIN ? P.base : P;
 }

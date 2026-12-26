@@ -2782,6 +2782,9 @@ describe("标高点 core/spots：真山顶按突出度、水面按连通块", ()
     assert.ok(w[0].lon > 100.042 && w[0].lon < 100.046 && w[0].lat > 30.012 && w[0].lat < 30.014, `应在湖心一带，实得 ${w[0].lon},${w[0].lat}`);
     assert.deepStrictEqual(waterSpots(grid, wsurf, 2000, km, 2).map(s => Math.round(s.e * 2000)), [300, 400], "同值 2 km 内只标大湖，异值照标");
     assert.deepStrictEqual(waterSpots(grid, wsurf, 2000, km, 1).map(s => Math.round(s.e * 2000)), [300, 300, 400], "同值但相距超过合并距离＝都标");
+    const up = wsurf.map(v => v * 2), same = waterSpots(grid, up, 2000, km, 0);
+    assert.deepStrictEqual(same, waterSpots({ ...grid, cells: grid.cells.map(r => r.slice()) }, up, 2000, km, 0), "水陆没变、水面变了：数字跟着新水面走，与从头找的一样");
+    assert.deepStrictEqual(same.map(s => s.e), w.map(s => s.e * 2));
   });
   it("水面按显示值判：取整为 0 的不标，取整相同即同值（连续值的湖面不靠浮点全等）", () => {
     const km = { kmx: 100, kmy: 100 }, ws = new Float32Array(cols * rows);

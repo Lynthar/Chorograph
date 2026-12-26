@@ -3,7 +3,9 @@
    base64url 不含 `&` 与 `=`，可直接当 hash 参数值放进深链，不必再转义。 */
 
 /** 解包上限：deflate 的解压比可达千倍，不限长就是「一条 URL 打爆内存」 */
-export const SHARE_CAP = 8 * 1024 * 1024;
+export const SHARE_CAP = 64 * 1024 * 1024;
+/** 整条只读链接至多这么多个字符：Firefox 不开超过 1 MiB 的网址，Chromium 不开超过 2 MiB 的 */
+export const LINK_MAX = 1_000_000;
 
 const B64URL = /^[A-Za-z0-9_-]*$/;
 
@@ -48,7 +50,7 @@ async function drain(rs: ReadableStream<Uint8Array>, cap: number): Promise<Uint8
 }
 
 /**
- * 文本 → 分享载荷（UTF-8 → deflate-raw → base64url）。
+ * 文本 → 分享载荷（UTF-8 → deflate-raw → base64url）。放不放得进链接由调用方按整条网址的长度判（LINK_MAX）。
  * @throws {Error} 原文超过 SHARE_CAP：解包端按解压后的 UTF-8 字节限长，压缩前不拦就会发出一条对方必定打不开的链接
  */
 export async function packShare(text: string): Promise<string> {

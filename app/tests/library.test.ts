@@ -499,10 +499,10 @@ describe("导入 JSON 替换当前图", () => {
 describe("复制只读链接", () => {
   const nav = Object.getOwnPropertyDescriptor(globalThis, "navigator")!;
   let copied: string[] = [];
-  const at = async (href: string): Promise<void> => {
+  const at = async (href: string, 说明 = ""): Promise<void> => {
     copied = [];
     mk();
-    setWorldState(normalizeWorld({ meta: { 名称: "图" }, nodes: [] }));
+    setWorldState(normalizeWorld({ meta: { 名称: "图", ...(说明 && { 说明 }) }, nodes: [] }));
     g.location = new URL(href);
     Object.defineProperty(globalThis, "navigator", { configurable: true, value: { clipboard: { writeText: async (t: string) => { copied.push(t); } } } });
     try { await act().copyShareLink(); }
@@ -512,6 +512,15 @@ describe("复制只读链接", () => {
     await at("https://example.org/a/#map=x");
     assert.deepStrictEqual(said, ["提示 已复制只读链接"]);
     assert.match(copied[0], /^https:\/\/example\.org\/a\/#ro=1&/);
+  });
+  it("图太大：链接长到浏览器打不开就不复制，说清改发只读网页", async () => {
+    let r = 1; const noise = Array.from({ length: 400_000 }, () => (r = r * 48271 % 2147483647).toString(36)).join("");   // 压不动的内容
+    await at("https://example.org/a/", noise);
+    assert.deepStrictEqual(copied, []);
+    assert.strictEqual(said.length, 1);
+    assert.match(said[0], /这张图太大，链接要 [\d.]+ MB.*没有复制.*只读网页/);
+    await at("https://example.org/a/", "平".repeat(4_000_000));   // 原文十几兆、压得动的照发
+    assert.strictEqual(copied.length, 1);
   });
   it("离线单文件：网址是本机路径，别人打不开——不复制，说清能怎么分享", async () => {
     await at("file:///C:/%E5%9B%BE/Chorograph.html");

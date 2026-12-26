@@ -24,7 +24,7 @@ import type { ErodeMode } from "../core/erode.ts";
 import { PAPER } from "../render/material.ts";
 import { safeName, errText, newId } from "../core/util.ts";
 import { exportScaleFit, pngSetDpi } from "../core/png.ts";
-import { SHARED_TAG_ID, embedShareHtml, packShare, shareHash, unpackShare } from "../core/share.ts";
+import { LINK_MAX, SHARED_TAG_ID, embedShareHtml, packShare, shareHash, unpackShare } from "../core/share.ts";
 import { drawLegend } from "../render/legend.ts";
 import { layerOn, noteMeasure, pinnedStackH } from "../render/overlay.ts";
 import { mayPeak } from "../render/spots.ts";
@@ -961,7 +961,12 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
         });
       } catch (e) { showToast("生成只读链接失败：" + errText(e), { err: true }); return; }
       const kb = Math.round(url.length / 1024);
-      /* 8000 字符是「多数聊天软件不截断」的经验线，不是浏览器上限（Chrome 能吃到 MB 级）。
+      if (url.length > LINK_MAX) {   // 整张图都写在网址里，太长的浏览器不开
+        showToast(`这张图太大，链接要 ${(url.length / 1048576).toFixed(1)} MB，浏览器打不开，所以没有复制。改发只读网页：一个文件，双击就能看`,
+          { err: true, ms: 12000, action: { label: "导出只读网页", run: () => { void libActions.exportShareHtml(); } } });
+        return;
+      }
+      /* 8000 字符是「多数聊天软件不截断」的经验线，不是浏览器上限。
          超线仍复制——截不截断由对方的软件说了算，我们只把风险和出路说清楚。 */
       const long = url.length > 8000 ? `　⚠ 链接较长（约 ${kb} KB），部分聊天软件会截断——大图建议用「📄 导出只读网页」` : "";
       try { await navigator.clipboard.writeText(url); showToast("已复制只读链接" + long); }

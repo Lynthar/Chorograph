@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { buildGridCells, gridGeom, type Grid } from "../src/core/grid.ts";
 import { baseElev, buildSurface, elevUnitM, snapDh } from "../src/core/elev.ts";
 import { erodeGate, erodeInput } from "../src/core/erode.ts";
-import { packSnap, snapField, snapOk } from "../src/core/snap.ts";
+import { packSnap, snapField, snapHeights, snapOk } from "../src/core/snap.ts";
 import { validateWorld } from "../src/core/validate.ts";
 import { createHistory } from "../src/app/history.ts";
 import { createTacticalWorld } from "../src/core/tactical.ts";
@@ -39,6 +39,22 @@ describe("母图快照的存档形态（packSnap / snapOk / snapField）", () =>
     for (const [c, r] of [[0, 1], [5, 5], [7, 7], [1, 6]]) near(f.m[at(c, r)], hm[at(c, r)], 1e-3, `(${c},${r}) 的基底`);
     assert.ok(f.has.every(v => v === 1));
     assert.strictEqual(snapField(snap, gridGeom(M)), f, "同一份快照、同一几何＝同一份展开");
+  });
+  it("紧凑存法：误差不过半级，没有数据的样点照旧，体积小一大截；坏档拒收", () => {
+    const W = 90, H = 70, z = Float32Array.from({ length: W * H }, (_, i) => i % 11 === 3 ? NaN : i === 40 ? -11034.5 : i === 41 ? 8848.86 : 900 * Math.sin(i / 37) * Math.cos((i / W | 0) / 9) - 200);
+    const bb = { lonMin: 0, lonMax: W, latMin: 0, latMax: H }, cls = new Uint16Array(W * H), pack = (q?: number): TerrainSnap => ({ ...packSnap(bb, 1, W, H, ["plain", "water"], 1, cls, 1, W, H, z, q), v: 4, src: "import" });
+    const a = snapHeights(pack())!, plain = pack();
+    assert.strictEqual(plain.q, undefined, "不给 q＝老存法，一个键都不多");
+    for (let i = 0; i < z.length; i++) assert.ok(Object.is(a[i], z[i]), "老存法逐位");
+    for (const q of [1, 20, 100, 1000]) {
+      const s = pack(q), b = snapHeights(s)!;
+      assert.ok(snapOk(s) && snapOk(JSON.parse(JSON.stringify(s))));
+      for (let i = 0; i < z.length; i++) assert.ok(z[i] !== z[i] ? b[i] !== b[i] : Math.abs(b[i] - z[i]) <= 0.5 / q + 1e-3, `q ${q} 第 ${i} 个：${b[i]} / ${z[i]}`);
+    }
+    const s = pack(20);
+    assert.ok(s.h.length < plain.h.length * 0.6, `${s.h.length} / ${plain.h.length}`);
+    for (const bad of [{ q: 0 }, { q: 1.5 }, { q: 1001 }, { q: "20" }, { h: s.h.slice(0, -4) }, { h: s.h + "AAAA" }, { h: "////" + s.h.slice(4) }, { h: "*".repeat(s.h.length) }, { q: undefined }])
+      assert.ok(!snapOk({ ...s, ...bad }), JSON.stringify(bad).slice(0, 40));
   });
   it("样点比网格粗时按双三次取：线性坡面上，四个样点都在范围内的格读数落在坡面上（贴边一个样点之内沿用边缘样点，略平）", () => {
     const cls = new Uint16Array(N * N), hm = new Float32Array(16);

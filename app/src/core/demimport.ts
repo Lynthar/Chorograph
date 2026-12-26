@@ -1,13 +1,13 @@
 /* 导入高程栅格：GeoTIFF 的样点按地形网格聚合成第四版母图快照（导入的高程）。读文件在外壳（shell/demimport），
    这里管图幅与图种、逐块累加、判海与湖、定湖面、分地貌与地类、打包。只新建图，不动已有的图。 */
 import { kmPerDeg, lonCos, lonRefOf } from "./geo.ts";
-import { gridGeom } from "./grid.ts";
+import { autoGridN, fitGridN, gridGeom } from "./grid.ts";
 import { GEO_NEW, rasterizeMask, type GeoCaps } from "./geojson.ts";
-import { SCALE_PROFILES } from "./scale.ts";
+import { SCALE_PROFILES, scaleProfile } from "./scale.ts";
 import { packSnap } from "./snap.ts";
 import { blankTacticalWorld, TAC_DIA_KM, TAC_KM_PER_DEG } from "./tactical.ts";
 import { blankWorld } from "./world.ts";
-import type { BBox, Ecotype, Landform, World } from "./types.ts";
+import type { BBox, Ecotype, Landform, Meta, World } from "./types.ts";
 import type { GeoTiff, TiffImage } from "./tiff.ts";
 
 export type DemKind = "tactical" | "strategic";
@@ -31,7 +31,9 @@ const INLAND_RIM_Q = 0.1;
 /** 比这更高或更低的样点当无数据（−32768、−9999 这类没写进无数据标签的占位） */
 const DEM_VALID_M = 12000;
 /** 水体掩膜的格数上限（子格）：盖得住两种图自动开得出的最密的网格，否则大图上水体整个画不出、判海也退回按格 */
-const MASK_CAP = Math.max(SCALE_PROFILES.tactical.cellCap, SCALE_PROFILES.strategic.cellCap) * DEM_SUB * DEM_SUB;
+const MASK_CAP = Math.max(SCALE_PROFILES.tactical.base.cellCap, SCALE_PROFILES.strategic.base.cellCap) * DEM_SUB * DEM_SUB;
+/** 存进底稿的高程取整到几分之一米：战略图 5 厘米，战术图 1 厘米（格小，等高线密） */
+const DEM_Q: Record<DemKind, number> = { strategic: 20, tactical: 100 };
 
 /** 一层影像的地理参考（全分辨率与概览按宽高比例换算） */
 export interface LevelGeo { lon0: number; lat0: number; dx: number; dy: number; W: number; H: number }
@@ -64,18 +66,25 @@ export function demTacSide(b: BBox, radiusKm: number): { side: number; short: nu
 export const demLonIssue = (b: BBox, kind: DemKind): string | null => kind === "strategic" && (b.lonMin < -180.5 || b.lonMax > 180.5)
   ? "栅格的范围跨过了 180° 经线，战略图不支持。先用 GDAL 把经度换成 -180 ~ 180，或裁成 180° 经线一侧的一块再导入；范围不大的可以选战术图" : null;
 
+/** 照高程建的战略图要多少列：开得比别的图密，但只密到栅格的像素（pxDeg，经度宽，度）那么细——再密没有新东西，存档与内存白占 */
+export function demGridN(m: Meta, pxDeg: number): number {
+  const b = m.bbox!;
+  return Math.max(autoGridN(m), Math.min(fitGridN(m, scaleProfile(m).base), Math.ceil((b.lonMax - b.lonMin) / pxDeg - 1e-6)));
+}
 /**
  * 按栅格范围建一张空白图（地形初稿＝快照、侵蚀关闭、没有起伏）。战术图以范围中心为中心、边长取较短边（钳进战术图的边长范围），
  * 方图整个落在数据里，较长方向两头不进图；
  * 平面坐标的经度按中心纬度的 cos 压，压法记进 meta.lonRef。战略图是球面、图幅＝范围。
  * @param radiusKm 栅格所在星球的半径：两种图的里程都按它算
+ * @param pxDeg 栅格一个像素的经度宽（度），见 demGridN
  */
-export function demBlankWorld(ext: BBox, kind: DemKind, name: string, today: string, radiusKm: number): World {
+export function demBlankWorld(ext: BBox, kind: DemKind, name: string, today: string, radiusKm: number, pxDeg: number): World {
   let w: World;
   if (kind === "tactical") {
     const { wKm, hKm } = extKm(ext, radiusKm), kmPerDeg = radiusKm === GEO_NEW.radiusKm ? TAC_KM_PER_DEG : +(radiusKm * Math.PI / 180).toFixed(4);
     w = blankTacticalWorld({ 名称: name, lon: (ext.lonMin + ext.lonMax) / 2, lat: (ext.latMin + ext.latMax) / 2, diaKm: Math.min(wKm, hKm), kmPerDeg, battleYear: 1, terrain: "snapshot", relief: 0, lonRef: true }, today);
   } else w = blankWorld({ 名称: name, worldModel: "sphere", planetRadiusKm: radiusKm, terrain: "snapshot", bbox: ext }, today);
+  if (kind === "strategic") w.meta.gridN = demGridN(w.meta, pxDeg);
   w.meta.terrain = "snapshot";
   w.meta.erode = "none";
   delete w.meta.relief;
@@ -414,7 +423,7 @@ export function demFinish(w: World, a: DemAcc, cover: Uint32Array | null): DemSt
   }
   const { cols, rows, k } = d, cls = new Uint16Array(cols * rows);
   for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) cls[r * cols + c] = clsS[Math.floor(r / k) * sc + Math.floor(c / k)];
-  w.terrainSnap = { ...packSnap(d.bb, d.step, cols, rows, names, 0, cls, d.sstep, sc, sr, hm), v: 4, src: "import" };
+  w.terrainSnap = { ...packSnap(d.bb, d.step, cols, rows, names, 0, cls, d.sstep, sc, sr, hm, DEM_Q[w.meta.mapKind === "tactical" ? "tactical" : "strategic"]), v: 4, src: "import" };
   let sea = 0;
   for (let i = 0; i < N; i++) if (kind[i] === SEA) sea++;
   return { cells: N, sea, lake: lakeCells, lakesSurface, lakesBed, filled, noBedSea };

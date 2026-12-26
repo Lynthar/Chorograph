@@ -107,9 +107,27 @@ export function pickPeaks(t: PeakTable, f: ElevField, o: PickOpts): SpotHeight[]
     判据一律按显示值（取整米，unitM＝米/抽象单位）：为 0 的不标（海与贴着海平面的水体）、不足 minCells 格的水洼不标；
     按块大小降序，与已标的同显示值水面相距 < sepKm 就不再标。km＝经/纬向每度公里。 */
 export function waterSpots(grid: Grid, wsurf: Float32Array, unitM: number, km: { kmx: number; kmy: number }, sepKm: number, minCells = 4): SpotHeight[] {
-  const { cols, rows } = grid, n = cols * rows;
-  const water = waterMask(grid);
-  if (!water.includes(1)) return [];   // 图上没有水：不必为它开三份整幅的数组
+  const { cols, rows } = grid, water = waterMask(grid);
+  let P = pondMemo.get(water);
+  if (!P) pondMemo.set(water, P = ponds(water, cols, rows));
+  const { best, count } = P, shown = (e: number): number => Math.round(e * unitM), dry = grid.meso ? grid.meso.basin : null;   // 水面为负只认画的盆地里的湖（旧图沼泽旁的湖类型高程为负，不标）
+  const byCount = Array.from(best, (_, k) => k).filter(k => (shown(wsurf[best[k]]) > 0 || (!!dry && (dry[best[k]] & 1) !== 0 && shown(wsurf[best[k]]) !== 0)) && count[k] >= minCells)
+    .sort((a, b) => count[b] - count[a] || a - b);
+  const out: SpotHeight[] = [];
+  for (const k of byCount) {
+    const i = best[k], ws = wsurf[i], c = i % cols, r = (i - c) / cols;
+    const lon = grid.bb.lonMin + (c + 0.5) * grid.step, lat = grid.bb.latMin + (r + 0.5) * grid.step;
+    if (out.some(s => shown(s.e) === shown(ws) && Math.hypot((s.lon - lon) * km.kmx, (s.lat - lat) * km.kmy) < sepKm)) continue;
+    out.push({ lon, lat, e: ws, kind: "water" });
+  }
+  return out;
+}
+/** 各片水：标点格（离岸最远的那格）与格数。只跟水陆分布有关，按掩码数组记；升降高程不换掩码，不必每动一下把全图的水重找一遍 */
+interface Ponds { best: Int32Array; count: Int32Array }
+const pondMemo = new WeakMap<Uint8Array, Ponds>();
+function ponds(water: Uint8Array, cols: number, rows: number): Ponds {
+  if (!water.includes(1)) return { best: new Int32Array(0), count: new Int32Array(0) };   // 图上没有水：不必为它开三份整幅的数组
+  const n = cols * rows;
   const comp = new Int32Array(n).fill(-1), dist = new Int32Array(n).fill(-1), q = new Int32Array(n);
   const near = (i: number, fn: (j: number) => void): boolean => {   // 四邻回调；返回是否贴图幅边
     const c = i % cols, r = (i - c) / cols;
@@ -137,15 +155,5 @@ export function waterSpots(grid: Grid, wsurf: Float32Array, unitM: number, km: {
     const k = comp[i]; count[k]++;
     if (best[k] < 0 || dist[i] > dist[best[k]]) best[k] = i;
   }
-  const shown = (e: number): number => Math.round(e * unitM), dry = grid.meso ? grid.meso.basin : null;   // 水面为负只认画的盆地里的湖（旧图沼泽旁的湖类型高程为负，不标）
-  const byCount = Array.from({ length: nComp }, (_, k) => k).filter(k => (shown(wsurf[best[k]]) > 0 || (!!dry && (dry[best[k]] & 1) !== 0 && shown(wsurf[best[k]]) !== 0)) && count[k] >= minCells)
-    .sort((a, b) => count[b] - count[a] || a - b);
-  const out: SpotHeight[] = [];
-  for (const k of byCount) {
-    const i = best[k], ws = wsurf[i], c = i % cols, r = (i - c) / cols;
-    const lon = grid.bb.lonMin + (c + 0.5) * grid.step, lat = grid.bb.latMin + (r + 0.5) * grid.step;
-    if (out.some(s => shown(s.e) === shown(ws) && Math.hypot((s.lon - lon) * km.kmx, (s.lat - lat) * km.kmy) < sepKm)) continue;
-    out.push({ lon, lat, e: ws, kind: "water" });
-  }
-  return out;
+  return { best, count };
 }

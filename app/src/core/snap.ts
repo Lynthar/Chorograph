@@ -5,8 +5,10 @@ import type { BBox, SnapRiv, TerrainSnap } from "./types.ts";
 
 /** 基底高程样点的间距（图上的格）：母图的嵌套解约 0.8 km 一个样点，四格一个不丢东西；战场模板照同一个间距求解 */
 export const SNAP_H_CELLS = 4;
-/** 栅格边长上限（格）：与地形网格的 2048 轴封顶同值，再大的是坏档 */
-export const SNAP_MAX_DIM = 2048;
+/** 栅格边长上限（格）：与带底稿的图的行列封顶同值（core/scale 的 base），再大的是坏档 */
+export const SNAP_MAX_DIM = 4096;
+/** 紧凑存法一级最细到 1/SNAP_Q_MAX 米 */
+const SNAP_Q_MAX = 1000;
 /** 类别表上限：复合地类远少于它，超了是坏档 */
 const SNAP_MAX_NAMES = 256;
 /** 挨着水的陆格钳到水面之上的范围（格）与每远一格抬高的量（米）。第四版只钳紧挨着水的一圈、不抬：样点与格一样密，钳远了会把湖下游的低地抬到湖面 */
@@ -46,6 +48,45 @@ export interface SnapField { cols: number; rows: number; cells: string[][]; has:
 
 const b64ToBytes = (s: string): Uint8Array => { const bin = atob(s), o = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) o[i] = bin.charCodeAt(i); return o; };
 const bytesToB64 = (a: Uint8Array): string => { let s = ""; for (let i = 0; i < a.length; i += 0x8000) s += String.fromCharCode(...a.subarray(i, i + 0x8000)); return btoa(s); };
+/* 高程的紧凑存法：取整到 1/q 米，与西、南、西南三格的平面预测作差，正负交错成非负数再加一，按 7 位一节写成变长字节；0＝没有数据。
+   没有数据的格顶着预测值往下传，水陆交错处不会来回跳。 */
+function packH(z: Float32Array, W: number, q: number): Uint8Array {
+  const n = z.length, v = new Int32Array(n), out = new Uint8Array(n * 5);
+  let o = 0;
+  for (let i = 0; i < n; i++) {
+    const g = predict(v, i, W);
+    if (!(z[i] > -1e5 && z[i] < 1e5)) { v[i] = g; out[o++] = 0; continue; }
+    v[i] = Math.round(z[i] * q);
+    const d = v[i] - g;
+    let u = (d < 0 ? -2 * d - 1 : 2 * d) + 1;
+    while (u > 127) { out[o++] = (u % 128) | 128; u = Math.floor(u / 128); }
+    out[o++] = u;
+  }
+  return out.slice(0, o);
+}
+const predict = (v: Int32Array, i: number, W: number): number => i % W ? (i >= W ? v[i - 1] + v[i - W] - v[i - W - 1] : v[i - 1]) : i >= W ? v[i - W] : 0;
+function unpackH(b: Uint8Array, n: number, W: number, q: number): Float32Array {
+  const v = new Int32Array(n), z = new Float32Array(n);
+  for (let i = 0, o = 0; i < n; i++) {
+    let u = 0, m = 1, x = 0;
+    do { x = b[o++]; u += (x & 127) * m; m *= 128; } while (x & 128);
+    const g = predict(v, i, W);
+    if (!u) { v[i] = g; z[i] = NaN; continue; }
+    u--;
+    v[i] = g + (u % 2 ? -(u + 1) / 2 : u / 2);
+    z[i] = v[i] / q;
+  }
+  return z;
+}
+/** 紧凑存法的字节对不对得上：恰好 n 个数，每个至多五节 */
+function packedOk(s: string, n: number): boolean {
+  if (s.length % 4 || s.length > 4 * Math.ceil(n * 5 / 3)) return false;
+  let b: Uint8Array;
+  try { b = b64ToBytes(s); } catch { return false; }
+  let k = 0, run = 0;
+  for (let i = 0; i < b.length; i++) if (b[i] & 128) { if (++run > 4) return false; } else { k++; run = 0; }
+  return k === n && !run;
+}
 const dimOk = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= SNAP_MAX_DIM;
 const posOk = (v: unknown): v is number => typeof v === "number" && isFinite(v) && v > 0;
 const rivOk = (v: unknown): v is SnapRiv => {
@@ -76,7 +117,9 @@ export function snapOk(s: unknown): s is TerrainSnap {
   if (t.riv != null && !rivOk(t.riv)) return false;
   if (t.v != null && t.v !== 2 && t.v !== 3 && t.v !== 4) return false;
   if (t.src != null && t.src !== "import") return false;
-  return typeof t.h === "string" && t.h.length === 4 * Math.ceil(t.hcols * t.hrows * 4 / 3);
+  if (typeof t.h !== "string") return false;
+  if (t.q == null) return t.h.length === 4 * Math.ceil(t.hcols * t.hrows * 4 / 3);
+  return Number.isInteger(t.q) && (t.q as number) >= 1 && (t.q as number) <= SNAP_Q_MAX && packedOk(t.h, t.hcols * t.hrows);
 }
 
 /** 这份底稿存着海底与湖底：吃水与水深读数只在这种图上有数 */
@@ -87,11 +130,13 @@ export const hasBed = (w: { meta: { terrain?: string }; terrainSnap?: TerrainSna
  * @param cls 类别栅格（行主序 rows×cols，行自南起），值是 names 的下标
  * @param sea names 里代表海的那个水类的下标（−1＝图上没有海）；别的水类都是湖
  * @param hm 基底高程样点（米，行主序 hrows×hcols，样点在格心）；水域上的样点存那片水的水面
+ * @param q 高程取整到 1/q 米、用紧凑存法（整数 1–1000）；0＝逐位照存，体积是紧凑存法的两三倍。取整不能粗过几厘米：平地上一级一级的台阶会被等高线描出来
  */
-export function packSnap(bb: BBox, step: number, cols: number, rows: number, names: string[], sea: number, cls: Uint16Array, hstep: number, hcols: number, hrows: number, hm: Float32Array): TerrainSnap {
+export function packSnap(bb: BBox, step: number, cols: number, rows: number, names: string[], sea: number, cls: Uint16Array, hstep: number, hcols: number, hrows: number, hm: Float32Array, q = 0): TerrainSnap {
   const runs: number[] = [];
   for (let i = 0; i < cls.length;) { let j = i + 1; while (j < cls.length && cls[j] === cls[i]) j++; runs.push(cls[i], j - i); i = j; }
-  const b = new Uint8Array(hcols * hrows * 4), dv = new DataView(b.buffer);   // 不取整：平地上一米一级的台阶会被等高线描出来
+  if (q) return { bb: { ...bb }, step, cols, rows, names: names.slice(), sea, runs, hstep, hcols, hrows, q, h: bytesToB64(packH(hm, hcols, q)) };
+  const b = new Uint8Array(hcols * hrows * 4), dv = new DataView(b.buffer);
   for (let i = 0; i < hcols * hrows; i++) dv.setFloat32(i * 4, hm[i], true);
   return { bb: { ...bb }, step, cols, rows, names: names.slice(), sea, runs, hstep, hcols, hrows, h: bytesToB64(b) };
 }
@@ -245,7 +290,8 @@ export function carveChannel(m: Float32Array, cols: number, rows: number, cellM:
 }
 
 /** 解出基底高程样点（米）：坏样点（非数、离谱的值）按 0；第四版先留成 NaN，水样点的 NaN＝没有床面 */
-function heights(s: TerrainSnap): Float32Array {
+export function snapHeights(s: TerrainSnap): Float32Array {
+  if (s.q) { const R = unpackH(b64ToBytes(s.h), s.hcols * s.hrows, s.hcols, s.q); if (s.v !== 4) for (let i = 0; i < R.length; i++) if (R[i] !== R[i]) R[i] = 0; return R; }
   const b = b64ToBytes(s.h), dv = new DataView(b.buffer, b.byteOffset, b.byteLength), R = new Float32Array(s.hcols * s.hrows);
   for (let i = 0; i < R.length; i++) { const v = dv.getFloat32(i * 4, true); R[i] = v === v && v > -1e5 && v < 1e5 ? v : s.v === 4 ? NaN : 0; }
   return R;
@@ -276,7 +322,7 @@ function gridRiv(s: TerrainSnap, g: { bb: BBox; step: number; cols: number; rows
   return V;
 }
 /** 快照里的河道在这张网格上刻不刻得动（没有河道＝刻得动）；刻不动的展开时按没有河道处理 */
-export const snapRivOk = (s: TerrainSnap, g: { bb: BBox; step: number; cols: number; rows: number }): boolean => !s.riv || gridRiv(s, g, heights(s)) !== null;
+export const snapRivOk = (s: TerrainSnap, g: { bb: BBox; step: number; cols: number; rows: number }): boolean => !s.riv || gridRiv(s, g, snapHeights(s)) !== null;
 
 const cr = (p0: number, p1: number, p2: number, p3: number, t: number): number =>
   0.5 * (2 * p1 + (p2 - p0) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t + (3 * p1 - p0 - 3 * p2 + p3) * t * t * t);
@@ -363,7 +409,7 @@ export function snapField(s: TerrainSnap | undefined | null, g: { bb: BBox; step
   const names = s.names.map(canonComposite), wat = names.map(t => terrainProps(t).lf === "water");
   const cls = new Uint16Array(s.cols * s.rows);
   for (let i = 0, k = 0; i < s.runs.length; i += 2) { cls.fill(s.runs[i], k, k + s.runs[i + 1]); k += s.runs[i + 1]; }
-  const R = heights(s), { cols, rows } = g, n = cols * rows, has = new Uint8Array(n), m = new Float32Array(n), sea = new Uint8Array(n), isW = new Uint8Array(n), lvl = new Float32Array(n).fill(NaN), cells: string[][] = [];
+  const R = snapHeights(s), { cols, rows } = g, n = cols * rows, has = new Uint8Array(n), m = new Float32Array(n), sea = new Uint8Array(n), isW = new Uint8Array(n), lvl = new Float32Array(n).fill(NaN), cells: string[][] = [];
   /* 样点所在的类别格（出界＝−1） */
   const sampleId = (c: number, r: number): number => {
     if (c < 0 || r < 0 || c >= s.hcols || r >= s.hrows) return -1;

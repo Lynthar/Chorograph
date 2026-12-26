@@ -25,7 +25,7 @@ export interface GeoCaps {
 }
 export const GEO_CAPS: GeoCaps = {
   features: 60000, coords: 2000000, linePts: 50000,
-  cells: 4000000, runs: 1000000, crossings: 40000000, totalCells: 2e9, totalCrossings: 4e8, layers: 60, fields: 12
+  cells: 7000000, runs: 1000000, crossings: 40000000, totalCells: 2e9, totalCrossings: 4e8, layers: 60, fields: 12
 };
 
 export type GeoKind = "point" | "line" | "poly";

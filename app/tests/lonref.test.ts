@@ -11,7 +11,7 @@ import { addUnit, moveNode, placeLL, setLonRef, setUnitWaypointAt, shownLon } fr
 import type { Meta, TerrainSnap, World, WorldNode } from "../src/core/types.ts";
 
 const EXT = { lonMin: 4.2, lonMax: 4.62, latMin: 50.55, latMax: 50.81 };
-const imported = (): World => demBlankWorld(EXT, "tactical", "试", "2026-12-01", 6371);
+const imported = (): World => demBlankWorld(EXT, "tactical", "试", "2026-12-01", 6371, 0.001);
 
 describe("经度压缩 lonRef", () => {
   it("换算互逆；坏值一律当没压过", () => {
@@ -34,7 +34,7 @@ describe("经度压缩 lonRef", () => {
     assert.strictEqual(d.cos, r.k);
     assert.ok(Math.abs(d.real.lonMin - geoLon(w.meta, b.lonMin)) < 1e-12 && Math.abs(d.real.lonMax - geoLon(w.meta, b.lonMax)) < 1e-12);
     assert.ok(d.real.lonMin >= EXT.lonMin - 1e-9 && d.real.lonMax <= EXT.lonMax + 1e-9, "方图落在数据范围里");
-    assert.strictEqual(demBlankWorld(EXT, "strategic", "试", "2026-12-01", 6371).meta.lonRef, undefined);
+    assert.strictEqual(demBlankWorld(EXT, "strategic", "试", "2026-12-01", 6371, 0.001).meta.lonRef, undefined);
     assert.deepStrictEqual(validateWorld(w).warnings.filter(i => i.path === "meta.lonRef"), []);
   });
 

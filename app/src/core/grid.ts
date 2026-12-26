@@ -7,7 +7,7 @@ import { allComposites, canonComposite } from "./constants.ts";
 import { activeAt } from "./time.ts";
 import { segClipRect } from "./geometry.ts";
 import { kmPerDeg, shortLon } from "./geo.ts";
-import { SCALE_PROFILES, scaleProfile } from "./scale.ts";
+import { AUTO_COLS_MIN, gridCaps, SCALE_PROFILES, scaleProfile, type GridCaps } from "./scale.ts";
 import type { FieldGeom } from "./elev.ts";
 import type { Gen2MesoField } from "./gen2.ts";
 import type { SnapField } from "./snap.ts";
@@ -35,18 +35,18 @@ export const turnLon = (g: Pick<Grid, "bb" | "wrap">, lon: number): number =>
 export function gridStepDeg(meta: Meta | undefined): number {
   const m = meta || {};
   const bb = m.bbox || DEFAULT_BBOX;
-  const P = scaleProfile(m);
+  const P = scaleProfile(m), caps = gridCaps(m);
   const raw = Math.round(+(m.gridN as number)) || 0;
-  const gn = raw > 0 ? Math.min(P.gridNMax, Math.max(P.gridNMin, raw)) : autoGridN(m);
+  const gn = raw > 0 ? Math.min(caps.gridNMax, Math.max(P.gridNMin, raw)) : autoGridN(m);
   /* 步长地板 0.0002°（≈22m@地球）：只防退化 bbox 把 step 压成 0，不再兼任成本闸——成本由列数
      上限管。⚠ 旧值 0.001°≈111m 会把「最小笔刷 100m」这条约定顶掉（更别提缺省 10000km 半径的
      世界，一格 175m），而列数上限已经把格数封住了，地板不必再管第二件事。
-     ⚠ 纬跨/2048 这一项是**覆盖保证**（2026-08 审查修正）：autoGridN 的行闸会被 60 列下限顶穿
+     ⚠ 纬跨/行数上限（2048；带底稿的战略图 4096）这一项是**覆盖保证**（2026-08 审查修正）：autoGridN 的行闸会被 60 列下限顶穿
      （0.01°×10° 的瘦高档 byRows=2 仍被抬到 60 列 → 5 万行），buildGridCells 的 2048 轴封顶随即
      把网格**静默截断**成只盖 4% 图幅——其余 96% 经 lonlatToCell 钳制复用边缘行＝地形/寻路全错
      还不报错。步长在源头抬粗到「2048 行装得下整个纬跨」，格粗而图幅完整；域内图 rows≤2000
-     恒不触发＝逐位不变（经跨侧无此虞：gn≤1800<2048）。 */
-  return Math.max(0.0002, (bb.lonMax - bb.lonMin) / gn, (bb.latMax - bb.latMin) / 2048);
+     恒不触发＝逐位不变（经跨侧无此虞：gn 的上限恒小于行数上限）。 */
+  return Math.max(0.0002, (bb.lonMax - bb.lonMin) / gn, (bb.latMax - bb.latMin) / caps.rowsMax);
 }
 
 /* 网格密度自动档(2026-08-12 立,2026-08-13 尺度定形批改战略锚定):
@@ -70,15 +70,17 @@ export function gridStepDeg(meta: Meta | undefined): number {
    ⚠ 缺键语义 2026-08-12 起有意改变(旧战术 140→自动、旧战略 1°→自动),作者裁定旧档皆测试
    产物;黄金基准不受影响——parity 把密度写进了夹具输入,冻的是数学不是默认策略。 */
 export const STRAT_GRID_MAX = SCALE_PROFILES.strategic.gridNMax;
-export function autoGridN(meta: Meta | undefined): number {
+export function autoGridN(meta: Meta | undefined): number { return fitGridN(meta, scaleProfile(meta)); }
+/** 目标格边在三道上限 caps 之内能开多少列 */
+export function fitGridN(meta: Meta | undefined, caps: GridCaps): number {
   const m = meta || {};
   const bb = m.bbox || DEFAULT_BBOX;
   const lon = Math.max(1e-9, bb.lonMax - bb.lonMin), lat = Math.max(1e-9, bb.latMax - bb.latMin);
   const P = scaleProfile(m);
   const want = Math.round(lon * kmPerDeg(m) / P.cellKm);   // 照目标格边要多少列
-  const byCells = Math.floor(Math.sqrt(P.cellCap * lon / lat));
-  const byRows = Math.floor(2000 * lon / lat);   // 行闸:rows=gn·lat/lon ≤2000（极端瘦高档 60 列下限仍可能顶穿,由 2048 轴护栏兜底截断）
-  return Math.max(60, Math.min(P.gridNMax, want, byCells, byRows));
+  const byCells = Math.floor(Math.sqrt(caps.cellCap * lon / lat));
+  const byRows = Math.floor((caps.rowsMax - 48) * lon / lat);   // 行闸:rows=gn·lat/lon ≤2000（极端瘦高档 60 列下限仍可能顶穿,由 2048 轴护栏兜底截断）
+  return Math.max(AUTO_COLS_MIN, Math.min(caps.gridNMax, want, byCells, byRows));
 }
 
 /* 程序化底稿 memo(2026-08-13 规模引擎批):seedTerrain 确定性纯函数,同几何同参数＝同底稿。
@@ -93,13 +95,13 @@ let seedMemo: { key: string; base: string[][] } | null = null;
 export function gridGeom(meta: Meta | undefined): FieldGeom {
   const m = meta || {};
   const bb = m.bbox || DEFAULT_BBOX;
-  const step = gridStepDeg(m);
-  /* cols/rows 封顶 2048（合法图幅经三道闸均不及——逐位不变）：防超大/损坏 bbox 的 O(cols×rows) 分配 OOM。
+  const step = gridStepDeg(m), MAX = gridCaps(m).rowsMax;
+  /* cols/rows 封顶 2048，带底稿的战略图 4096（合法图幅经三道闸均不及——逐位不变）：防超大/损坏 bbox 的 O(cols×rows) 分配 OOM。
      ⚠ ceil 前减 1e-9：方图的经跨与纬跨是两次不同的浮点减法（bbox 四位小数），140km 战场实测
      经跨 1.2591999999999928 / 纬跨 1.259200000000007 —— 后者 ÷step 得 1400.000000000016，
      ceil 出**整整一行**贴边细条（读数报 1400×1400 而实得 1400×1401，2026-08-13 CDP 揪出）。
      容差 1e-9 远大于千级格数的浮点误差（~5e-13）、又远小于任何真实的分数行。 */
-  const cols = Math.min(2048, Math.max(1, Math.ceil((bb.lonMax - bb.lonMin) / step - 1e-9))), rows = Math.min(2048, Math.max(1, Math.ceil((bb.latMax - bb.latMin) / step - 1e-9)));
+  const cols = Math.min(MAX, Math.max(1, Math.ceil((bb.lonMax - bb.lonMin) / step - 1e-9))), rows = Math.min(MAX, Math.max(1, Math.ceil((bb.latMax - bb.latMin) / step - 1e-9)));
   return { bb, step, cols, rows };
 }
 

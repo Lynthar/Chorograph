@@ -5,7 +5,7 @@ import path from "node:path";
 import { yearSpanT } from "../src/core/calendar.ts";
 import { TPL_ORDER, templateTerrain } from "../src/core/battlefield.ts";
 import { ARM_NAME, isValidTerrain, LANDFORM_ORDER, ECO_ORDER, SPEEDS, terrainProps } from "../src/core/constants.ts";
-import { demBlankWorld, extKm } from "../src/core/demimport.ts";
+import { demBlankWorld, demGridN, extKm } from "../src/core/demimport.ts";
 import { waterSurface } from "../src/core/elev.ts";
 import { mapFrame, inFrame } from "../src/core/frame.ts";
 import { distKm, geoLon, kmPerDeg, lonCos, mapLon } from "../src/core/geo.ts";
@@ -161,7 +161,7 @@ const CMDS: Record<string, Cmd> = {
         const year = num(o, "year"), kpd = num(o, "km-per-deg");
         if (year == null) throw new Oops("战术图要 --year（公元前 216 年写 -215）");
         if (asc) {
-          w = demBlankWorld(ascBox(asc), "tactical", 名称, today(), 6371);
+          w = demBlankWorld(ascBox(asc), "tactical", 名称, today(), 6371, asc.cell);
           const side = Math.round(Math.max(...Object.values(extKm(ascBox(asc), 6371))));
           if (side > TAC_DIA_KM[1]) console.error(`注意：高程文件最宽 ${side} km，战术图最多 ${TAC_DIA_KM[1]} km，只用了正中间那一块。要整块就建战略图`);
           const b = blankTacticalWorld({ 名称, lon: 0, lat: 0, diaKm: side, battleYear: year, calendar, period: has(o, "modern") ? "modern" : undefined }, today());
@@ -186,6 +186,7 @@ const CMDS: Record<string, Cmd> = {
           bbox: asc ? ascBox(asc) : { lonMin: bb![0], latMin: bb![1], lonMax: bb![2], latMax: bb![3] }, genSeed: seed ?? (terrain === "auto" ? 1 : undefined), genVer: terrain === "auto" ? 2 : undefined,
           genStyle: terrain === "auto" ? pick(o, "style", ["mono", "multi", "isles"] as const) as GenStyle ?? "mono" : undefined, genLand: num(o, "land"), genMtn: num(o, "mountains"), relief: relief ?? (asc ? undefined : 0.6), calendar }, today());
         w.meta.说明 = "";
+        if (asc) w.meta.gridN = demGridN(w.meta, asc.cell);
       }
       const cl = one(o, "climate");
       if (cl) Object.assign(w.meta, { climate: cl });

@@ -524,7 +524,7 @@ function eraseTerrain(w: World, grid: Grid, yearNow: number, keys: Iterable<numb
 const sameCell = (o: { lon: number; lat: number; step?: number }, clon: number, clat: number, step: number): boolean =>
   Math.abs(o.lon - clon) < step * 0.4 && Math.abs(o.lat - clat) < step * 0.4 && (+(o.step as number) || step) <= step * 1.001 + 5.1e-5;
 
-/** 一串盘心（半径 size-1 格）盖住的图内各格（格号 r·4096 + c：c < cols ≤ 2048，唯一），按扫过的次序。skip＝这一笔已经擦过的格，盖到的顺手记进去 */
+/** 一串盘心（半径 size-1 格）盖住的图内各格（格号 r·4096 + c：c < cols ≤ 4096，唯一），按扫过的次序。skip＝这一笔已经擦过的格，盖到的顺手记进去 */
 function brushCells(grid: Grid, path: readonly (readonly [number, number])[], size: number, skip?: Set<number>): Set<number> {
   const { bb, step, cols, rows } = grid, R = size - 1, out = new Set<number>();
   for (const [lon, lat] of path) {

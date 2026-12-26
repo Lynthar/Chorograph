@@ -43,7 +43,7 @@ export function readPlan(src: DemSource, d: DemGrid, minPx: number): ReadPlan {
 }
 /** 按图种建出空白图与聚合网格，给界面报估算（还没读块） */
 export function planImport(dem: DemSource, kind: DemKind, name: string, today: string, radiusKm: number): { world: World; grid: DemGrid } {
-  const world = demBlankWorld(dem.ext, kind, name, today, radiusKm);
+  const world = demBlankWorld(dem.ext, kind, name, today, radiusKm, dem.tiff.dx);
   return { world, grid: demGrid(world, dem.tiff.dy) };
 }
 

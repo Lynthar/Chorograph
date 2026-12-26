@@ -11,6 +11,7 @@ import { packSnap, snapField, snapOk } from "../src/core/snap.ts";
 import { terrainProps } from "../src/core/constants.ts";
 import { eachPaintCenter } from "../src/core/territory.ts";
 import { validateWorld } from "../src/core/validate.ts";
+import { blankWorld } from "../src/core/world.ts";
 import type { BBox, World, WorldNode } from "../src/core/types.ts";
 
 /** 栅格与图幅同范围、每格 PX×PX 个像素；z(lon, lat) 给高程 */
@@ -35,7 +36,7 @@ const EXT: BBox = { lonMin: 10, lonMax: 12, latMin: 40, latMax: 42 };
 const zOf = (lake: (lon: number, lat: number) => number) => (lon: number, lat: number): number =>
   lon < 10.4 ? -300 : Math.hypot(lon - 10.9, lat - 40.6) < 0.15 ? -30 : Math.hypot(lon - 11.5, lat - 41.5) < 0.2 ? lake(lon, lat) : lon > 11.2 && lat > 41.2 ? 400 : 120 + (lon - 10.4) * 50;
 function build(lake: (lon: number, lat: number) => number, withLake = true): { w: World; st: ReturnType<typeof demFinish> } {
-  const w = demBlankWorld(EXT, "strategic", "测试", "2026-11-29", 6371), d = demGrid(w, 0.001), { lg, vals } = raster(d, EXT, zOf(lake));
+  const w = demBlankWorld(EXT, "strategic", "测试", "2026-11-29", 6371, 0.001), d = demGrid(w, 0.001), { lg, vals } = raster(d, EXT, zOf(lake));
   const a = demAcc(d, withLake ? lakeMask(d, square(11.5, 41.5, 0.12), GEO_CAPS)!.mask : null);
   demAdd(a, vals, lg.W, lg.H, 0, 0, lg, null);
   return { w, st: demFinish(w, a, null) };
@@ -46,22 +47,25 @@ describe("core/demimport：导入高程栅格", () => {
     assert.strictEqual(demAutoKind({ lonMin: 8, lonMax: 9, latMin: 47, latMax: 48 }, 6371), "tactical");
     assert.strictEqual(demAutoKind(EXT, 6371), "tactical", "两度见方（约 170 × 220 km）在上限以内");
     assert.strictEqual(demAutoKind({ lonMin: 0, lonMax: 12, latMin: 40, latMax: 50 }, 6371), "strategic", "较长边过了上限");
-    const t = demBlankWorld({ lonMin: 8, lonMax: 9, latMin: 47, latMax: 48 }, "tactical", "t", "2026-11-29", 6371).meta;
+    const t = demBlankWorld({ lonMin: 8, lonMax: 9, latMin: 47, latMax: 48 }, "tactical", "t", "2026-11-29", 6371, 0.001).meta;
     assert.ok(t.mapKind === "tactical" && t.terrain === "snapshot" && t.erode === "none" && t.relief === undefined);
     const side = (t.bbox!.latMax - t.bbox!.latMin) * t.kmPerDeg!;
     assert.ok(Math.abs(side - 111.195 * Math.cos(47.5 * Math.PI / 180)) < 1, `边长 ${side.toFixed(1)} km，该是东西那条较短边`);
-    const s = demBlankWorld(EXT, "strategic", "s", "2026-11-29", 6371).meta;
+    const s = demBlankWorld(EXT, "strategic", "s", "2026-11-29", 6371, 0.001).meta;
     assert.ok(s.worldModel === "sphere" && s.terrain === "snapshot" && s.erode === "none" && s.bbox!.lonMin === 10 && s.bbox!.latMax === 42);
   });
   it("星球半径自己填：球面图记半径，战术图按它折每度里程与边长；图种缺省也按真实大小判", () => {
     const deg: BBox = { lonMin: 8, lonMax: 9, latMin: 47, latMax: 48 }, R = 17188.734;   // 一度恰 300 公里
-    const s = demBlankWorld(deg, "strategic", "s", "2026-12-24", R).meta;
+    const s = demBlankWorld(deg, "strategic", "s", "2026-12-24", R, 0.001).meta;
+    const globe: BBox = { lonMin: -180, lonMax: 180, latMin: -90, latMax: 90 }, cols = (px: number, e = globe): number => demBlankWorld(e, "strategic", "g", "2026-12-25", 17189, px).meta.gridN!;
+    assert.deepStrictEqual([cols(0.05), cols(0.15), cols(1)], [3600, 2400, 1732], "整球图开到 3600 列；栅格粗就只密到像素；再粗也不比别的图疏");
+    assert.strictEqual(demBlankWorld(EXT, "strategic", "g", "2026-12-25", 6371, 1e-6).meta.gridN, blankWorld({ 名称: "g", worldModel: "sphere", planetRadiusKm: 6371, terrain: "snapshot", bbox: { ...EXT } }, "").meta.gridN, "没撞上限的图照旧一格约 6.7 km");
     assert.ok(s.planetRadiusKm === R && Math.abs(distKm(s, 8, 47, 8, 48) - 300) < 0.01);
-    const t = demBlankWorld(deg, "tactical", "t", "2026-12-24", R).meta;
+    const t = demBlankWorld(deg, "tactical", "t", "2026-12-24", R, 0.001).meta;
     assert.ok(t.kmPerDeg === 300 && Math.abs((t.bbox!.latMax - t.bbox!.latMin) * 300 - 300 * Math.cos(47.5 * Math.PI / 180)) < 0.1);
     const ten: BBox = { lonMin: 0, lonMax: 5, latMin: 0, latMax: 5 };
     assert.deepStrictEqual([demAutoKind(ten, 6371), demAutoKind(ten, R)], ["tactical", "strategic"]);
-    assert.strictEqual(demBlankWorld(deg, "tactical", "t", "2026-12-24", 6371).meta.kmPerDeg, TAC_KM_PER_DEG, "地球照旧");
+    assert.strictEqual(demBlankWorld(deg, "tactical", "t", "2026-12-24", 6371, 0.001).meta.kmPerDeg, TAC_KM_PER_DEG, "地球照旧");
   });
   it("战略图不收跨 180° 经线的栅格（会被切掉一半）；两头各多半个像素的全球栅格照收；战术图不受限", () => {
     const at = (lonMin: number, lonMax: number): BBox => ({ lonMin, lonMax, latMin: -20, latMax: 20 });
@@ -74,7 +78,7 @@ describe("core/demimport：导入高程栅格", () => {
   it("战术图的边长：较短边不到下限时图幅放大到下限并报出来；够长就是较短边本身；与建出来的图同一个数", () => {
     const tiny: BBox = { lonMin: 8, lonMax: 8.1, latMin: 47, latMax: 47.2 }, a = demTacSide(tiny, 6371);   // 约 7.6 × 22 km
     assert.ok(a.grown && a.side === TAC_DIA_KM[0] && Math.abs(a.short - 7.6) < 0.2, JSON.stringify(a));
-    const m = demBlankWorld(tiny, "tactical", "t", "2026-12-23", 6371).meta;
+    const m = demBlankWorld(tiny, "tactical", "t", "2026-12-23", 6371, 0.001).meta;
     assert.ok(Math.abs((m.bbox!.latMax - m.bbox!.latMin) * m.kmPerDeg! - a.side) < 0.05, "图幅范围存四位小数，差在十来米以内");
     const b = demTacSide({ lonMin: 8, lonMax: 9, latMin: 47, latMax: 48 }, 6371);
     assert.ok(!b.grown && b.side === b.short);
@@ -82,7 +86,7 @@ describe("core/demimport：导入高程栅格", () => {
   it("水体在最大的战术图与最密的战略图上都画得出", () => {
     const deg = (km: number): number => km / (6371 * Math.PI / 180), sq = (km: number): BBox => ({ lonMin: 10, lonMax: 10 + deg(km), latMin: 0, latMax: deg(km) });
     for (const [ext, kind] of [[sq(150), "tactical"], [sq(165), "tactical"], [sq(TAC_DIA_KM[1]), "tactical"], [sq(9000), "strategic"], [{ lonMin: -180, lonMax: 180, latMin: -90, latMax: 90 }, "strategic"]] as const) {
-      const d = demGrid(demBlankWorld(ext, kind, "图", "2026-01-01", 6371), 1e-6);
+      const d = demGrid(demBlankWorld(ext, kind, "图", "2026-01-01", 6371, 0.001), 1e-6);
       assert.ok(d.k === 1 && lakeMaskOk(d), `${d.cols}×${d.rows}`);
     }
   });
@@ -97,7 +101,7 @@ describe("core/demimport：导入高程栅格", () => {
   });
   it("海面写成 0 的栅格：连到图幅边、成片恰为 0 的是海（没有床面数据），不连边的 0 m 平地仍是陆", () => {
     const z0 = (lon: number, lat: number): number => lon < 10.4 ? 0 : Math.hypot(lon - 11.5, lat - 41.5) < 0.2 ? 0 : 120 + (lon - 10.4) * 50;
-    const w = demBlankWorld(EXT, "strategic", "零海", "2026-12-23", 6371), d = demGrid(w, 0.001), { lg, vals } = raster(d, EXT, z0), acc = demAcc(d, null);
+    const w = demBlankWorld(EXT, "strategic", "零海", "2026-12-23", 6371, 0.001), d = demGrid(w, 0.001), { lg, vals } = raster(d, EXT, z0), acc = demAcc(d, null);
     demAdd(acc, vals, lg.W, lg.H, 0, 0, lg, null);
     const st = demFinish(w, acc, null), s = screen(w);
     assert.ok(validateWorld(w).ok);
@@ -124,7 +128,7 @@ describe("core/demimport：导入高程栅格", () => {
   });
   it("地类按格里最多的组；水、海与无数据不算", () => {
     assert.deepStrictEqual([10, 115, 20, 30, 100, 60, 90, 95, 40, 50, 70, 80, 200, 0, 255].map(coverGroup), [0, 0, 1, 1, 1, 2, 3, 3, 4, 4, 4, -1, -1, -1, -1]);
-    const w = demBlankWorld(EXT, "strategic", "c", "2026-11-29", 6371), d = demGrid(w, 0.001), { lg, vals } = raster(d, EXT, () => 50);
+    const w = demBlankWorld(EXT, "strategic", "c", "2026-11-29", 6371, 0.001), d = demGrid(w, 0.001), { lg, vals } = raster(d, EXT, () => 50);
     const cv = raster(d, EXT, lon => lon < 11 ? 10 : 60, d.sstep / 8), acc = coverAcc(d);
     coverAdd(acc, d, cv.vals, cv.lg.W, cv.lg.H, 0, 0, cv.lg);
     const a = demAcc(d, null);
@@ -135,13 +139,13 @@ describe("core/demimport：导入高程栅格", () => {
     assert.strictEqual(s.at(11.5, 41).t, "plain/desert");
   });
   it("栅格只盖住一部分：其余的格从最近的有数据格补；栅格比格粗：几格一个样点，照样每格都有高程", () => {
-    const w = demBlankWorld(EXT, "strategic", "p", "2026-11-29", 6371), d = demGrid(w, 0.001), half: BBox = { ...EXT, lonMax: 11 };
+    const w = demBlankWorld(EXT, "strategic", "p", "2026-11-29", 6371, 0.001), d = demGrid(w, 0.001), half: BBox = { ...EXT, lonMax: 11 };
     const { lg, vals } = raster(d, half, (lon, lat) => 100 + lat);
     const a = demAcc(d, null);
     demAdd(a, vals, lg.W, lg.H, 0, 0, lg, null);
     const st = demFinish(w, a, null);
     assert.ok(st.filled > 0 && Math.abs(screen(w).at(11.8, 41).e - 141) < 1.5, `${st.filled} · ${screen(w).at(11.8, 41).e}`);
-    const w2 = demBlankWorld(EXT, "strategic", "k", "2026-11-29", 6371), g2 = gridGeom(w2.meta), d2 = demGrid(w2, g2.step * 2.5);
+    const w2 = demBlankWorld(EXT, "strategic", "k", "2026-11-29", 6371, 0.001), g2 = gridGeom(w2.meta), d2 = demGrid(w2, g2.step * 2.5);
     assert.strictEqual(d2.k, 3);
     const r2 = raster(d2, EXT, (lon, lat) => 100 + 100 * (lon - 10) + lat, g2.step * 2.5), a2 = demAcc(d2, null);
     demAdd(a2, r2.vals, r2.lg.W, r2.lg.H, 0, 0, r2.lg, null);
@@ -150,7 +154,7 @@ describe("core/demimport：导入高程栅格", () => {
     assert.ok(Math.abs(p.e - (100 + 103 + 41.01)) < 8, JSON.stringify(p));
   });
   it("只靠一条比格还窄的海峡连到大洋的海也是海；不连大洋又深过 −500 m 的盆地当水体，湖面取岸格的低分位", () => {
-    const w = demBlankWorld(EXT, "strategic", "s", "2026-11-29", 6371), d = demGrid(w, 0.001), st = d.sstep;
+    const w = demBlankWorld(EXT, "strategic", "s", "2026-11-29", 6371, 0.001), d = demGrid(w, 0.001), st = d.sstep;
     const z = (lon: number, lat: number): number => lon < 10.4 ? -300
       : Math.hypot(lon - 11, lat - 41.5) < 0.25 || (lon < 10.8 && Math.abs(lat - (41.5 + st / 2)) < st / 4) ? -300
       : Math.hypot(lon - 11.5, lat - 40.5) < 0.2 ? -800 : 150;
@@ -197,7 +201,7 @@ describe("导入高程的地貌：按当地起伏分，不看绝对高度", () =
     assert.strictEqual(form(0.1, x => (x < 2 ? -300 : 20), { wet: x => x < 2 })(20 * N + 21), "plain", "海边的平地不因为海底深就成了山");
   });
   it("整条导入：海拔一千米的台地出平原，台地边的陡坎出山；旧图不受影响（底稿存在档里）", () => {
-    const ext: BBox = { lonMin: 10, lonMax: 10.4, latMin: 40, latMax: 40.3 }, w = demBlankWorld(ext, "tactical", "t", "2026-12-25", 6371), d = demGrid(w, 0.0002);
+    const ext: BBox = { lonMin: 10, lonMax: 10.4, latMin: 40, latMax: 40.3 }, w = demBlankWorld(ext, "tactical", "t", "2026-12-25", 6371, 0.001), d = demGrid(w, 0.0002);
     const { lg, vals } = raster(d, ext, lon => lon < 10.2 ? 1000 : lon < 10.23 ? 1000 - (lon - 10.2) / 0.03 * 800 : 200, 0.0003), a = demAcc(d, null);
     demAdd(a, vals, lg.W, lg.H, 0, 0, lg, null); demFinish(w, a, null);
     const s = screen(w), at = (lon: number): string => terrainProps(s.at(d.clon + (lon - d.clon) * d.cos, 40.15).t).lf;
@@ -209,7 +213,7 @@ describe("从导入高程的战略图里的事件生成战术图：底稿与带�
   /** 一道山脊压在东经 11.1°，其余照上面那张（西边是海、东北台地上有带湖底的湖） */
   const bedOf = (lon: number, lat: number): number => 200 + 900 * Math.hypot(lon - 11.5, lat - 41.5);
   const mother = ((): World => {
-    const w = demBlankWorld(EXT, "strategic", "母", "2026-12-23", 6371), d = demGrid(w, 0.001);
+    const w = demBlankWorld(EXT, "strategic", "母", "2026-12-23", 6371, 0.001), d = demGrid(w, 0.001);
     const { lg, vals } = raster(d, EXT, (lon, lat) => zOf(bedOf)(lon, lat) + (lat < 41.45 ? 2000 * Math.exp(-(((lon - 11.1) / 0.1) ** 2)) : 0));
     const a = demAcc(d, lakeMask(d, square(11.5, 41.5, 0.12), GEO_CAPS)!.mask);
     demAdd(a, vals, lg.W, lg.H, 0, 0, lg, null);
