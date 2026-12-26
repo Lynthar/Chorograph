@@ -73,8 +73,8 @@ export function demTacSide(b: BBox, radiusKm: number): { side: number; short: nu
 export const demLonIssue = (b: BBox, kind: DemKind): string | null => kind === "strategic" && (b.lonMin < -180.5 || b.lonMax > 180.5)
   ? "栅格的范围跨过了 180° 经线，战略图不支持。先用 GDAL 把经度换成 -180 ~ 180，或裁成 180° 经线一侧的一块再导入；范围不大的可以选战术图" : null;
 
-/** 照高程建的战略图至少开这么多格：整幅放在屏上约一格一个像素。照 6.7 km 一格，几百公里的图只有几十列，山脉成了几团 */
-const DEM_CELLS = 600_000;
+/** 有真山河的战略图至少开这么多格：整幅放在屏上约一格一个像素。照 6.7 km 一格，几百公里的图只有几十列，山脉成了几团 */
+export const DEM_CELLS = 600_000;
 /** 照高程建的战略图要多少列：开得比别的图密，但只密到栅格的像素（pxDeg，经度宽，度）那么细——再密没有新东西，存档与内存白占 */
 export function demGridN(m: Meta, pxDeg: number): number {
   const b = m.bbox!;

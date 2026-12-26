@@ -15,10 +15,13 @@ describe("开图计划：年份", () => {
     assert.equal(planOpen(raw(), { year: 3050 }, dl0).year, 3050);
     assert.equal(planOpen(raw(), { year: 3050 }, { urlYear: true, urlView: false }).year, null);
   });
-  it("无快照/坏年份＝null（保持当前，落地方按世界范围钳制兜底）", () => {
-    assert.equal(planOpen(raw(), null, dl0).year, null);
-    assert.equal(planOpen(raw(), {}, dl0).year, null);
-    assert.equal(planOpen(raw(), { year: NaN }, dl0).year, null);
+  it("没看过的图（无快照、坏年份）停在自己的缺省时刻，不接着用上一张图的：设了起止、没有内容的停在末尾，有内容的停在最后一处开始的时刻", () => {
+    const span = raw({ span: [1, 3460] }), dated = { ...(raw({ span: [1, 3460] }) as object), nodes: [{ id: "a", type: "city", lon: 0, lat: 0, since: 900 }, { id: "b", type: "city", lon: 0, lat: 0, since: 1200, until: 1300 }] };
+    for (const snap of [null, {}, { year: NaN }]) {
+      assert.equal(planOpen(span, snap, dl0).year, 3460);
+      assert.equal(planOpen(dated, snap, dl0).year, 1200);
+      assert.equal(planOpen(raw(), snap, dl0).year, 3100, "一处时刻都没有的空图");
+    }
   });
   it("没看过的战术图落在首相位（按时刻、不按表里的次序）；看过的回到上次，深链照旧抢先；战略图不认相位", () => {
     const m = { mapKind: "tactical", phases: [{ t: 12 }, { t: 10 }] };
@@ -26,8 +29,8 @@ describe("开图计划：年份", () => {
     assert.equal(planOpen(raw(m), {}, dl0).year, 10);
     assert.equal(planOpen(raw(m), { year: 11 }, dl0).year, 11);
     assert.equal(planOpen(raw(m), null, { urlYear: true, urlView: false }).year, null);
-    assert.equal(planOpen(raw({ mapKind: "tactical" }), null, dl0).year, null);
-    assert.equal(planOpen(raw({ phases: [{ t: 10 }] }), null, dl0).year, null);
+    assert.equal(planOpen(raw({ mapKind: "tactical", tacSpan: [40, 60] }), null, dl0).year, 40, "没有相位＝时间轴的头上");
+    assert.equal(planOpen(raw({ span: [5, 30], phases: [{ t: 10 }] }), null, dl0).year, 30);
   });
   it("0 是合法时刻（公元前 1 年/日戳 0），不得当假值丢掉", () => {
     assert.equal(planOpen(raw(), { year: 0 }, dl0).year, 0);

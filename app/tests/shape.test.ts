@@ -10,6 +10,7 @@ import { shapeWorld, type Pt, type ShapeMade, type ShapeSpec } from "../cli/shap
 import { checkShape, gapReport } from "../cli/shapefile.ts";
 import { lintScene } from "../cli/lint.ts";
 import { cellOf, heightM, isWater, openWorld, sceneAt, spotOf, type Scene } from "../cli/scene.ts";
+import { bedDepth } from "../src/core/elev.ts";
 import { effortRoute } from "../src/core/route.ts";
 import { blankWorld } from "../src/core/world.ts";
 import { blankTacticalWorld } from "../src/core/tactical.ts";
@@ -110,6 +111,25 @@ describe("尺度与坐标", () => {
   });
 });
 
+describe("海有多深", () => {
+  const strait: ShapeSpec = { land: [{ poly: [[0, 0], [16, 0], [16, 4], [0, 4]] }, { poly: [[0, 7], [16, 7], [16, 11], [0, 11]] }], rough: 0.5, seabed: [{ poly: [[4, 3], [12, 3], [12, 8], [4, 8]], depth: 12 }, { line: [[3, 5.2], [8, 6], [13, 5.2]], width: 30, depth: 100 }] };
+  const depth = (s: Scene, p: Pt): number => { const [r, c] = cellOf(s.g, p[0], p[1])!; return bedDepth(s.w.meta, [], s.g, 0)![r * s.g.cols + c]; };
+  it("写多深就是多深，后写的盖先写的；水道从写的每一点底下过；岸线一格不动", () => {
+    const { s, made } = build(flat(), strait), bare = build(flat(), { ...strait, seabed: undefined }).s;
+    for (const p of [[5, 5.52], [8, 6], [11, 5.52]] as Pt[]) assert.ok(Math.abs(depth(s, p) - 100) < 0.1, `水道 ${p}：${depth(s, p)}`);
+    for (const p of [[8, 5], [6, 6.4], [10, 6.4]] as Pt[]) assert.ok(Math.abs(depth(s, p) - 12) < 0.1, `礁滩 ${p}：${depth(s, p)}`);
+    assert.strictEqual(depth(s, [1, 5.5]), depth(bare, [1, 5.5]), "圈外照旧");
+    assert.deepStrictEqual(s.g.cells.map(r => r.map(isWater)), bare.g.cells.map(r => r.map(isWater)));
+    assert.deepStrictEqual(made.notes, []);
+  });
+  it("圈在陆地上的不挖海，说一声；缺水深、水深写成负的都当场说", () => {
+    const { s, made } = build(flat(), { ...strait, seabed: [{ at: [8, 2], km: 60, depth: 50 }] });
+    assert.ok(!water(s, [8, 2]));
+    assert.match(made.notes.join(), /seabed\[0\] 没圈到海/);
+    assert.throws(() => checkShape({ seabed: [{ line: [[1, 1], [2, 2]] }, { at: [1, 1], km: 5, depth: -3 }, { depth: 5 }] }), (e: Error) => ["seabed[0]：缺 depth", "seabed[1].depth：要大于 0", "seabed[2]：缺 line"].every(x => e.message.includes(x)) || assert.fail(e.message));
+  });
+});
+
 describe("写错的描述", () => {
   it("一次把毛病说全：不认得的键、坐标写成数、缺峰高、地面写错", () => {
     const bad = { ranges: [], mountains: [{ line: [[1, 2], [3]], peak: 3000 }, { height: 100 }], areas: [{ at: [1, 1], km: 50, cover: "sand" }, { at: [1, 1], km: -5, height: 3 }], rivers: [{ line: [[1, 1], [2, 2]] }], rough: 4 };
@@ -129,7 +149,7 @@ describe("写错的描述", () => {
   it("键表与 cli/shape.ts 的声明逐键一致", () => {
     const src = ts.createSourceFile("s.ts", readFileSync(path.join(import.meta.dirname, "../cli/shape.ts"), "utf8"), ts.ScriptTarget.ES2022, true), decl = new Map<string, string[]>();
     src.forEachChild(n => { if (ts.isInterfaceDeclaration(n)) decl.set(n.name.text, [...(n.heritageClauses || []).flatMap(h => h.types.flatMap(t => decl.get(t.expression.getText())!)), ...n.members.map(m => (m.name as ts.Identifier).text)]); });
-    const same = { shape: "ShapeSpec", shapeMountain: "MountainSpec", shapeGap: "GapSpec", shapeArea: "AreaSpec", shapeRiver: "RiverSpec", shapeLake: "LakeSpec", shapeSea: "Place" } as const;
+    const same = { shape: "ShapeSpec", shapeMountain: "MountainSpec", shapeGap: "GapSpec", shapeArea: "AreaSpec", shapeRiver: "RiverSpec", shapeLake: "LakeSpec", shapeSea: "Place", shapeSeabed: "SeabedSpec" } as const;
     for (const [k, t] of Object.entries(same)) assert.deepStrictEqual(Object.keys(SHAPE_KEYS[k as keyof typeof same]).sort(), decl.get(t)!.slice().sort(), k);
   });
 });

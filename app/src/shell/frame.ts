@@ -19,7 +19,7 @@ import { OP_W0, opPts, dataLon } from "../app/editops.ts";
 import { worldSig, yearSig, selSig, hoverSig, layersSig, selNode, selEdge, selUnit,
   modeSig, editSubSig, linkTypeSig, linkFromSig, opDrawSig, opSelSig,
   paintFactionSig, paintLayerSig, brushSizeSig, brushEraseSig, brushSmoothSig, decorEraseSig, decorEraseRadiusPx, terrainAxisSig, terrainAxisOf, isTacSig, upliftModeSig, upliftModeOf, heightWipeSig, heightWiping,
-  playingSig, playClockSig, routePtsSig, routeResSig, unitLegsSig, visMaskSig, detectSig, ruleFieldSig, landedRuleField, spotTableSig, peaksShownSig, editVerSig, gridVerSig, saveConflictSig, erodePhaseSig, erodeProgSig, erodeDownSig, tilesDownSig, readOnlySig, uiPrefsSig, terrainStyleSig }
+  playingSig, playClockSig, routePtsSig, routeResSig, unitLegsSig, visMaskSig, detectSig, ruleFieldSig, landedRuleField, spotTableSig, visPendSig, spotPendSig, peaksShownSig, editVerSig, gridVerSig, saveConflictSig, erodePhaseSig, erodeProgSig, erodeDownSig, tilesDownSig, readOnlySig, uiPrefsSig, terrainStyleSig }
   from "../app/state.ts";
 import { $ } from "./dom.ts";
 import type { ShellCtx } from "./ctx.ts";
@@ -40,7 +40,7 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
      否则边界极繁的图每帧重画已算的层就要几百 ms、每帧只进一层，画全要拖成一次算完的数倍。
      有层没算完就 terrPass+1，它进指纹＝下一帧接着画；常规地图一帧算得完，与不限时逐位同 */
   const TERR_FRAME_MS = 40;
-  let terrPass = 0, terrMs = TERR_FRAME_MS;
+  let terrPass = 0, terrMs = TERR_FRAME_MS, terrLeft = false;   // terrLeft＝最近这一帧还有疆域没画上
   /** 视口里每份世界拷贝一台相机（同叠加层的拷贝循环）：锚在图上的示意与预览逐份画，只画本初那一份＝视野移过 ±180° 就落到屏外 */
   const copies = (): Camera[] => { const c = cam(); return visibleWorldCopies(c, ctx.meta).map(lonShift => ({ ...c, lonShift })); };
   /* 画一帧（地形+叠加层+工具预览）：rAF 循环逐帧调用；host.resize 设完画布尺寸后同步补画共用——
@@ -74,7 +74,8 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
       const strike = clock != null && !full ? strikeTick(strikeRun, world.nodes, yearNow, clock) : undefined;
       const seen = drawOverlay(octx, cam(), ctx.meta, world, yearNow, ctx.DPR, { layers, selId: selIdForOps, opSel: opSelSig.value, grid: ctx.grid || undefined, shown, multiIds, multiUnitIds, unitSelId, unitLegs: unitLegsSig.value, visMasks: visMaskSig.value, detect: detectSig.value, spotTable, contourStep: cstep, fire, strike, smooth: brushSmoothSig.value, edgeSelIdx, facSelId, rivers: to ? to.rivers : undefined, editing: modeSig.value === "edit", decorSelId, decorMultiIds, loopBudget, chrome });
       if (!full) peaksShownSig.value = seen.peaks;   // 出图的临时取景不算
-      if (loopBudget.skipped) terrPass++;
+      terrLeft = loopBudget.skipped > 0;
+      if (terrLeft) terrPass++;
       terrMs = Math.max(TERR_FRAME_MS, performance.now() - tp - loopBudget.spent);
       const m = modeSig.value;
       if (m === "measure" || m === "route") for (const c of copies()) drawAnalysis(octx, c, ctx.meta, m, routePtsSig.value, routeResSig.value, ctx.DPR);
@@ -186,12 +187,21 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
       // 顶栏保存态文案与 #hud 文本的来源（同样不是 signal，漏了就会「已保存」迟迟不上屏）
       autosave.pending, ctx.savedAt, ctx.saveErr, ctx.bootNote, ctx.mapId, ctx.source, ctx.lib, ctx.folderDir, ctx.routeClient.usingWorker,
       saveConflictSig.value, erodePhaseSig.value, erodeProgSig.value, erodeDownSig.value, tilesDownSig.value, readOnlySig.value,
+      visPendSig.value, spotPendSig.value,   // 「还没画齐什么」（见 markPend）
       uiPrefsSig.value.relief,   // 山影深浅（本机偏好）进晕渲增益：改了必须重画
       terrainStyleSig.value,     // 底图样式（观感/推演）
       terrPass                   // 涂域环分帧首算未完（见 TERR_FRAME_MS）
     ];
   };
   const changed = (a: unknown[], b: unknown[]): boolean => a.length !== b.length || a.some((x, i) => x !== b[i]);
+
+  /** 屏上这一帧还缺什么，写进 #hud 的 data-pend，空串＝画齐了；命令行出图（cli/shot）等它变空才截，
+      所以新加一样晚几帧才上屏的东西要并进来，漏了＝截图里悄悄少一样 */
+  let pend: string | null = null;
+  const markPend = (): void => {
+    const s = [terrLeft && "疆域", visPendSig.peek() && ruleFieldSig.peek() && "视域", spotPendSig.peek() && "高点"].filter(x => x).join("、");
+    if (s !== pend) $("hud").dataset.pend = pend = s;
+  };
 
   let frameErr = false;   // 上一帧是否由本循环写了红条（只有自己写的才由自己撤，见 catch 旁注）
   (function frame() {
@@ -203,6 +213,7 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
     if (same && (playingSig.peek() || t0 - lastChange > IDLE_MS) && t0 - lastPaint < IDLE_PAINT_MS) return;   // 空闲且未到保底节拍：整帧跳过
     lastPaint = t0;
     paint();
+    markPend();
     const world = worldSig.value, yearNow = yearSig.value;
     times.push(performance.now() - t0);
     if (times.length > 30) times.shift();

@@ -185,13 +185,16 @@ export function territoryLoops(src: PaintSrc, bbox: BBox | undefined, smooth: nu
   /* 位图直址（规模引擎批）：查询窗 i∈[-1..cols]、j∈[-1..rows]偏移 +1 存进 (cols+2)×(rows+2)；
      窗外格（旧数据的越界坐标）本就查不到＝行为同旧字符串 Set。 */
   const W = cols + 2, mask = new Uint8Array(W * (rows + 2));
+  let i0 = cols, i1 = -2, j0 = rows, j1 = -2;   // 涂到的格的外框：只扫这一块，整球图上一国只占一角
   eachPaintCenter(src, bb, (lon, lat) => {
     const i = Math.round((lon - bb.lonMin) / pd - 0.5), j = Math.round((lat - bb.latMin) / pd - 0.5);
-    if (i >= -1 && i <= cols && j >= -1 && j <= rows) mask[(j + 1) * W + (i + 1)] = 1;
+    if (!(i >= -1 && i <= cols && j >= -1 && j <= rows)) return;
+    mask[(j + 1) * W + (i + 1)] = 1;
+    if (i < i0) i0 = i; if (i > i1) i1 = i; if (j < j0) j0 = j; if (j > j1) j1 = j;
   });
   const val = (i: number, j: number) => mask[(j + 1) * W + (i + 1)];
   const segs: [Pt, Pt][] = [];
-  for (let j = -1; j < rows; j++) for (let i = -1; i < cols; i++) {
+  for (let j = Math.max(-1, j0 - 1); j < Math.min(rows, j1 + 1); j++) for (let i = Math.max(-1, i0 - 1); i < Math.min(cols, i1 + 1); i++) {
     const A = val(i, j + 1), B = val(i + 1, j + 1), C = val(i + 1, j), D = val(i, j);
     const idx = (A ? 8 : 0) | (B ? 4 : 0) | (C ? 2 : 0) | (D ? 1 : 0);
     if (idx === 0 || idx === 15) continue;

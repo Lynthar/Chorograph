@@ -31,8 +31,12 @@ export const ascBox = (a: Asc): BBox => ({ lonMin: a.lon0, lonMax: a.lon0 + a.W 
 export const COVER_CODE = "0 无 · 1 森林 · 2 草原 · 3 荒漠 · 4 沼泽；加 10 平原、20 丘陵、30 山地、40 高山（不加＝按高程定）；90 湖";
 const FORCE: (Landform | "")[] = ["", "plain", "hill", "mountain", "alpine"], ECO_AT = [4, 0, 1, 2, 3];   // COVER_ECO 的次序是 林 草 漠 沼 无
 
-/** 把高程（与地面码）填进一张空白图；地面码的格数与范围要和高程一样 @throws {Oops} */
+/** 把图的地形底稿换成这份高程（与地面码），别的对象不动；地面码的格数与范围要和高程一样。
+    底稿本来就是高程做的，侵蚀与起伏的设置照用户改过的留着；别的来历换过来就关掉 @throws {Oops} */
 export function fillHeights(w: World, a: Asc, cover: Asc | null): DemStats {
+  const m = w.meta;
+  m.terrain = "snapshot"; delete m.tpl; delete m.tplSeed;
+  if (w.terrainSnap?.src !== "import") { m.erode = "none"; delete m.relief; }
   if (cover && (cover.W !== a.W || cover.H !== a.H)) throw new Oops(`地面码是 ${cover.W}×${cover.H}，高程是 ${a.W}×${a.H}，要一样大`);
   const d = demGrid(w, a.cell), dx = a.cellX ?? a.cell, lg: LevelGeo = { lon0: a.lon0, lat0: a.lat0, dx, dy: a.cell, W: a.W, H: a.H };
   if (!lakeMaskOk(d)) throw new Oops("网格太密，画不了湖");
@@ -54,6 +58,12 @@ export function fillHeights(w: World, a: Asc, cover: Asc | null): DemStats {
   const st = demFinish(w, acc, cover ? eco : null, "none");
   if (force.some(v => v)) relabel(w, d.k, d.sc, force);
   return st;
+}
+/** 这份高程盖不盖得满图幅：缺一格以上就说缺在哪边。盖得满＝null */
+export function ascShort(w: World, a: Asc): string | null {
+  const f = demGrid(w, a.cell).real, b = ascBox(a), no = ([["西", b.lonMin - f.lonMin], ["南", b.latMin - f.latMin], ["东", f.lonMax - b.lonMax], ["北", f.latMax - b.latMax]] as const).filter(([, v]) => v > a.cell * 1.001);
+  const say = (q: BBox): string => [q.lonMin, q.latMin, q.lonMax, q.latMax].map(v => +v.toFixed(4)).join(",");
+  return no.length ? `图幅是 ${say(f)}（西,南,东,北），高程只有 ${say(b)}：${no.map(([k, v]) => `${k}边缺 ${+v.toFixed(4)}°`).join("、")}` : null;
 }
 /** 类别表里把点名的格换成指定的地貌（生态不动，水不动） */
 function relabel(w: World, k: number, sc: number, force: Uint8Array): void {

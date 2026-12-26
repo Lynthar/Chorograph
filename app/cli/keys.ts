@@ -91,12 +91,13 @@ const PLACE: KeyTable = {
 /** 地形描述文件（shape 命令）每一项认得的键；docs/format.md 的表也由它生成 */
 export const SHAPE_KEYS = {
   shape: {
-    land: ["shapeLand[]", "陆地，别处都是海；不写＝整张图都是陆地"], sea: ["shapeSea[]", "从陆地里再挖掉的海"], plain: ["数", "平地多高（米）；不写＝战略图 120、战术图 40"],
+    land: ["shapeLand[]", "陆地，别处都是海；不写＝整张图都是陆地"], sea: ["shapeSea[]", "从陆地里再挖掉的海"], seabed: ["shapeSeabed[]", "哪一片海多深：礁滩、深水道"], plain: ["数", "平地多高（米）；不写＝战略图 120、战术图 40"],
     mountains: ["shapeMountain[]", "山脉与山"], areas: ["shapeArea[]", "一片地面：高原、盆地、沙漠、森林"], rivers: ["shapeRiver[]", "河"], lakes: ["shapeLake[]", "湖"],
     seed: ["整数", "换一个数，细部换一个样子，大局不变"], rough: ["0–1", "海岸与山脚揉得多碎；不写＝0.5"]
   },
   shapeLand: { ...PLACE, height: ["数", "岛中间的山多高（米）；不写＝平的"] },
   shapeSea: { ...PLACE },
+  shapeSeabed: { ...PLACE, line: ["[经, 纬][]", "或者写一条水道的走向"], width: ["数", "水道宽（公里）；不写＝三格"], depth: ["数", "水深（米），必填"] },
   shapeMountain: {
     名称: ["文本", "写了就在图上添一个同名标注"], line: ["[经, 纬][]", "山脊的走向；某一点想要别的高度就写成 [经, 纬, 米]"], width: ["数", "从这边山脚到那边山脚（公里）；不写＝战略图 200、战术图 5"],
     height: ["数", "最高峰的海拔（米），必填"], ...PLACE, gaps: ["shapeGap[]", "山里的关口"], cover: ["文本", "山上长什么：forest grassland desert marsh"]
@@ -130,7 +131,7 @@ export const ALIAS: Partial<Record<Kind, Record<string, string>>> = {
 
 /** 地形描述里常写错的键 */
 export const SHAPE_ALIAS: Record<string, string> = {
-  name: "名称", ranges: "mountains", mountain: "mountains", islands: "land", continent: "land", coast: "land", passes: "gaps", pass: "gaps", deserts: "areas", forests: "areas", plateaus: "areas", basins: "areas",
+  name: "名称", ranges: "mountains", mountain: "mountains", islands: "land", continent: "land", coast: "land", shoals: "seabed", reefs: "seabed", channels: "seabed", passes: "gaps", pass: "gaps", deserts: "areas", forests: "areas", plateaus: "areas", basins: "areas",
   path: "line", pts: "line", points: "line", ridge: "line", polygon: "poly", center: "at", lonlat: "at", radius: "km", size: "km", diameter: "km", peak: "height", elevation: "height", 高度: "height", wide: "width", t: "cover", terrain: "cover", surface: "level"
 };
 

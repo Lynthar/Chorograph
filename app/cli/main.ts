@@ -5,13 +5,14 @@ import path from "node:path";
 import { yearSpanT } from "../src/core/calendar.ts";
 import { TPL_ORDER, templateTerrain } from "../src/core/battlefield.ts";
 import { ARM_NAME, isValidTerrain, LANDFORM_ORDER, ECO_ORDER, SPEEDS, terrainProps } from "../src/core/constants.ts";
-import { demBlankWorld, demGridN, extKm } from "../src/core/demimport.ts";
-import { waterSurface } from "../src/core/elev.ts";
+import { DEM_CELLS, demBlankWorld, demGridN, extKm } from "../src/core/demimport.ts";
+import { bedDepth, waterSurface } from "../src/core/elev.ts";
 import { mapFrame, inFrame } from "../src/core/frame.ts";
 import { distKm, geoLon, kmPerDeg, lonCos, mapLon } from "../src/core/geo.ts";
-import { gridGeom } from "../src/core/grid.ts";
+import { fitGridN, gridGeom } from "../src/core/grid.ts";
 import { fmtDur, RIVER_FREE } from "../src/core/march.ts";
-import { computeMarch, computeRoute, type MarchRoute } from "../src/core/route.ts";
+import { computeMarch, computeRoute, shoalCells, withShoals, type MarchRoute } from "../src/core/route.ts";
+import { scaleProfile } from "../src/core/scale.ts";
 import { eachPaintCenter } from "../src/core/territory.ts";
 import { blankTacticalWorld, TAC_DIA_KM } from "../src/core/tactical.ts";
 import { activeAt, ownerAt, paintLayersAt } from "../src/core/time.ts";
@@ -21,7 +22,7 @@ import { blankWorld } from "../src/core/world.ts";
 import type { Arm, CalendarCfg, GenStyle, World } from "../src/core/types.ts";
 import { asset } from "./assets.ts";
 import { parsePoly, polyRuns, runsToStamps, sameSide } from "./fill.ts";
-import { ascBox, COVER_CODE, fillHeights, readAsc } from "./heights.ts";
+import { ascBox, ascShort, COVER_CODE, fillHeights, readAsc } from "./heights.ts";
 import { fromValidate, lintScene, lintShape, merge, type Finding } from "./lint.ts";
 import { cellOf, heightM, isWater, Oops, openWorld, parseWhen, readJson, sayWhen, sceneAt, spotOf, whenIn, type MapFile, type Scene } from "./scene.ts";
 import { shapeWorld } from "./shape.ts";
@@ -110,6 +111,26 @@ const NEW_OPTS = {
 };
 const calendarOf = (o: Opts): CalendarCfg | undefined => has(o, "calendar-earth") ? { kind: "earth" } : one(o, "era") != null ? { era: one(o, "era") } : undefined;
 
+/** 换过地形之后要提醒的：图上原有的涂改还盖在上面 */
+const saidOver = (w: World): void => { if ((w.terrainOverrides || []).length || (w.heightOverrides || []).length) print("说明　图上原有的地貌与高程涂改还在，盖在新地形上面"); };
+/** shape 图.json --heights：只把地形底稿换成另一份高程，图幅与网格照旧 @throws {Oops} */
+function swapHeights(file: string | undefined, spec: string | undefined, o: Opts): void {
+  if (!file) throw new Oops("少了参数。用法：chorograph shape 图.json --heights 新高程.asc");
+  if (spec) throw new Oops("地形.json 和 --heights 写一样就行");
+  if (!has(o, "heights")) throw new Oops("--cover 要和 --heights 一起用");
+  if (has(o, "seed")) throw new Oops("--seed 是照描述摆地形用的，高程文件没有种子");
+  const raw = readJson(file) as World, m = openWorld(structuredClone(raw)), asc = readAsc(one(o, "heights")!), cover = one(o, "cover") ? readAsc(one(o, "cover")!) : null;
+  if (m.w.meta.terrain === "auto") throw new Oops("这张图的地形是自动生成的，河跟着它长。用 new --heights 另建一张");
+  const short = ascShort(m.w, asc);
+  if (short) throw new Oops(`高程文件盖不满这张图，没有动。${short}`);
+  const st = fillHeights(m.w, asc, cover), g = gridGeom(m.w.meta), out = one(o, "o") || file, rivers = (raw.edges || []).filter(e => e.type === "river").length;
+  Object.assign(raw, { terrainSnap: m.w.terrainSnap, meta: m.w.meta });
+  writeFileSync(out, pretty(raw));
+  print(`已写 ${out}：海 ${Math.round(st.sea / st.cells * 100)}%，湖 ${Math.round(st.lake / st.cells * 1000) / 10}%，网格照旧 ${g.cols}×${g.rows}`);
+  saidOver(m.w);
+  if (rivers) print(`说明　图上的 ${rivers} 条河没有动，新地形的河谷要是挪了地方，得跟着改`);
+}
+
 const CMDS: Record<string, Cmd> = {
   format: {
     use: "format [哪一节]", what: "存档格式说明：每种对象有哪些键、能写哪些值。只想看一节就写上标题里的几个字，如 format 部队", opts: {},
@@ -142,7 +163,7 @@ const CMDS: Record<string, Cmd> = {
   },
   new: {
     use: "new strategic|tactical -o 文件 [选项]", what: "建一张空图，尺寸、网格与各种版本号都盖好；之后往里加东西",
-    opts: { ...NEW_OPTS, bbox: "战略图的图幅：西,南,东,北（度）", flat: "战略图用平面世界（缺省是球面）", "km-per-deg": "平面图一度合多少公里（缺省 111.19）", radius: "球面的半径（公里，缺省 6371）",
+    opts: { ...NEW_OPTS, bbox: "战略图的图幅：西,南,东,北（度）", flat: "战略图用平面世界（缺省是球面）", "km-per-deg": "平面图（--flat）与战术图：一度合多少公里（缺省 111.19）", radius: "球面图与战术图：星球半径（公里，缺省 6371）。和 --km-per-deg 写一个就行",
       terrain: "地形初稿：plain 空白平原（缺省）、auto 自动生成", style: "自动生成的样子：mono 单块大陆、multi 多块大陆、isles 群岛", land: "陆地占比 0–1", mountains: "山地多少 0–1", span: "时间轴的起止：战略图「1000,1200」，战术图「383-12-9,383-12-21」",
       center: "战术图的中心：经,纬", size: "战术图的边长（公里，20–1000）", year: "战术图的年份", template: `战术图照模板生成地形：${TPL_ORDER.join(" / ")}`, "real-lon": "战术图按真实经纬度算东西距离（有 --heights 时总是这样）", modern: "现代战场" },
     more: "例：new strategic -o w.json --name 沧海 --flat --km-per-deg 100 --bbox 0,0,30,20 --span 1000,1200\n    new tactical -o b.json --name 河口之战 --center 116.8,32.6 --size 80 --calendar-earth --year 383 --span 383-12-9,383-12-21 --real-lon",
@@ -151,18 +172,22 @@ const CMDS: Record<string, Cmd> = {
       if (!tac && kind !== "strategic") throw new Oops("写 new strategic（战略图：国家、年代）或 new tactical（战术图：一场仗）");
       const out = one(o, "o");
       if (!out) throw new Oops("加 -o 文件名");
-      const wrong = Object.keys(o).filter(k => (tac ? ["bbox", "flat", "radius", "style", "land", "mountains"] : ["center", "size", "year", "template", "real-lon", "modern"]).includes(k));
+      const wrong = Object.keys(o).filter(k => (tac ? ["bbox", "flat", "style", "land", "mountains"] : ["center", "size", "year", "template", "real-lon", "modern"]).includes(k));
       if (wrong.length) throw new Oops(`${wrong.map(k => "--" + k).join("、")} 是${tac ? "战略图" : "战术图"}的选项`);
       const asc = one(o, "heights") ? readAsc(one(o, "heights")!) : null, cover = one(o, "cover") ? readAsc(one(o, "cover")!) : null;
       if (cover && !asc) throw new Oops("--cover 要和 --heights 一起用");
       const terrain = pick(o, "terrain", ["plain", "auto"] as const) || "plain", seed = num(o, "seed"), relief = num(o, "relief"), calendar = calendarOf(o), 名称 = one(o, "name") || "未命名";
+      const rad = num(o, "radius"), per = num(o, "km-per-deg"), flat = has(o, "flat");
+      if (rad != null && per != null) throw new Oops("--radius 和 --km-per-deg 说的是一件事，写一个");
+      if (!tac && (flat ? rad : per) != null) throw new Oops(flat ? "平面图没有半径，用 --km-per-deg 写一度合多少公里" : "--km-per-deg 是平面图的，要配 --flat；球面图用 --radius 写半径");
+      if ((rad ?? 1) <= 0 || (per ?? 1) <= 0) throw new Oops("--radius 与 --km-per-deg 要大于 0");
       let w: World;
       if (tac) {
-        const year = num(o, "year"), kpd = num(o, "km-per-deg");
+        const year = num(o, "year"), R = rad ?? (per == null ? 6371 : per * 180 / Math.PI), kpd = per ?? (rad == null ? undefined : +(rad * Math.PI / 180).toFixed(4));
         if (year == null) throw new Oops("战术图要 --year（公元前 216 年写 -215）");
         if (asc) {
-          w = demBlankWorld(ascBox(asc), "tactical", 名称, today(), 6371, asc.cell);
-          const side = Math.round(Math.max(...Object.values(extKm(ascBox(asc), 6371))));
+          w = demBlankWorld(ascBox(asc), "tactical", 名称, today(), R, asc.cell);
+          const side = Math.round(Math.max(...Object.values(extKm(ascBox(asc), R))));
           if (side > TAC_DIA_KM[1]) console.error(`注意：高程文件最宽 ${side} km，战术图最多 ${TAC_DIA_KM[1]} km，只用了正中间那一块。要整块就建战略图`);
           const b = blankTacticalWorld({ 名称, lon: 0, lat: 0, diaKm: side, battleYear: year, calendar, period: has(o, "modern") ? "modern" : undefined }, today());
           for (const k of ["battleYear", "tacSpan", "calendar", "period", "说明"] as const) if (b.meta[k] !== undefined) Object.assign(w.meta, { [k]: b.meta[k] });
@@ -180,18 +205,18 @@ const CMDS: Record<string, Cmd> = {
           } else if (has(o, "template")) throw new Oops("战场模板只到 140 公里");
         }
       } else {
-        const bb = one(o, "bbox")?.split(/[,，]/).map(Number), flat = has(o, "flat");
+        const bb = one(o, "bbox")?.split(/[,，]/).map(Number);
         if (!asc && !(bb && bb.length === 4 && bb.every(isFinite) && bb[0] < bb[2] && bb[1] < bb[3])) throw new Oops("战略图要 --bbox 西,南,东,北（或用 --heights 给高程文件）");
-        w = blankWorld({ 名称, worldModel: flat ? "flat" : "sphere", planetRadiusKm: num(o, "radius") ?? 6371, kmPerDeg: flat ? num(o, "km-per-deg") ?? 111.19 : undefined, terrain: asc ? "snapshot" : terrain,
+        w = blankWorld({ 名称, worldModel: flat ? "flat" : "sphere", planetRadiusKm: rad ?? 6371, kmPerDeg: flat ? per ?? 111.19 : undefined, terrain: asc ? "snapshot" : terrain,
           bbox: asc ? ascBox(asc) : { lonMin: bb![0], latMin: bb![1], lonMax: bb![2], latMax: bb![3] }, genSeed: seed ?? (terrain === "auto" ? 1 : undefined), genVer: terrain === "auto" ? 2 : undefined,
           genStyle: terrain === "auto" ? pick(o, "style", ["mono", "multi", "isles"] as const) as GenStyle ?? "mono" : undefined, genLand: num(o, "land"), genMtn: num(o, "mountains"), relief: relief ?? (asc ? undefined : 0.6), calendar }, today());
         w.meta.说明 = "";
-        if (asc) w.meta.gridN = demGridN(w.meta, asc.cell);
+        /* 空白图多半接着跑 shape：和照高程建的图一样密，几百公里的图上才摆得出海岸与山 */
+        if (asc) w.meta.gridN = demGridN(w.meta, asc.cell); else if (terrain === "plain") w.meta.gridN = fitGridN(w.meta, scaleProfile(w.meta), DEM_CELLS);
       }
       const cl = one(o, "climate");
       if (cl) Object.assign(w.meta, { climate: cl });
       if (asc) {
-        w.meta.erode = "none"; delete w.meta.relief;
         const st = fillHeights(w, asc, cover);
         console.error(`高程读进来了：${asc.W}×${asc.H} 个点，海 ${Math.round(st.sea / st.cells * 100)}%，湖 ${Math.round(st.lake / st.cells * 100)}%`);
       } else if (terrain === "plain" && !w.meta.tpl) w.meta.erode = "none";   // 从平原画起：侵蚀会在平地上刻斜沟
@@ -211,10 +236,11 @@ const CMDS: Record<string, Cmd> = {
     }
   },
   shape: {
-    use: "shape 图.json 地形.json", what: "照一份描述摆地形：陆地、山脉走向与峰高、关口、河、湖、沙漠。只换地形和同名的河，城、疆域、部队都不动；改了描述再跑一遍就行",
-    opts: { o: "写到另一个文件，不改原图", seed: "换一个种子，细部换个样子", quick: "不查关口是不是必经" },
-    more: "描述怎么写：format 地形描述；一份能直接用的：example shape\n例：new strategic -o w.json --flat --km-per-deg 100 --bbox 0,0,30,20 --span 1000,1200\n    shape w.json 地形.json",
+    use: "shape 图.json 地形.json", what: "照一份描述摆地形：陆地、山脉走向与峰高、关口、河、湖、沙漠、水深。只换地形和同名的河，城、疆域、部队都不动；改了描述再跑一遍就行",
+    opts: { o: "写到另一个文件，不改原图", seed: "换一个种子，细部换个样子", quick: "不查关口是不是必经", heights: "不写地形.json，改用高程文件（.asc）换地形，河也不动", cover: `和 --heights 一起：地面码文件。${COVER_CODE}` },
+    more: "描述怎么写：format 地形描述；一份能直接用的：example shape\n例：new strategic -o w.json --flat --km-per-deg 100 --bbox 0,0,30,20 --span 1000,1200\n    shape w.json 地形.json\n    shape w.json --heights 新高程.asc",
     run([file, spec], o) {
+      if (has(o, "heights") || has(o, "cover")) { swapHeights(file, spec, o); return; }
       need([file, spec].filter(Boolean), 2, this.use);
       const raw = readJson(file) as World, m = openWorld(structuredClone(raw)), s = checkShape(readJson(spec)), seed = num(o, "seed");
       if (m.w.meta.terrain === "auto") throw new Oops("这张图的地形是自动生成的。先用 new --terrain plain 建一张空图");
@@ -226,7 +252,7 @@ const CMDS: Record<string, Cmd> = {
       for (const r of made.mountains) print(`  ${r.name}　最高 ${Math.round(r.top)} m，在 ${at(r.at)}`);
       for (const r of made.rivers) print(`  ${r.name}　长 ${km(r.km)}，从海拔 ${Math.round(r.from)} m 流到${r.end}，末端 ${at(r.at)}`);
       for (const n of made.notes) print(`提醒　${n}`);
-      if ((m.w.terrainOverrides || []).length || (m.w.heightOverrides || []).length) print("说明　图上原有的地貌与高程涂改还在，盖在新地形上面");
+      saidOver(m.w);
       if (old.length) print(`说明　图里还有 ${old.length} 条描述里没有的河：${old.map(e => e.名称 || "（没写名称）").join("、")}`);
       if (made.gaps.length && !has(o, "quick")) for (const l of gapReport(sceneAt(m, m.range.year, true), made.gaps)) print(l);
     }
@@ -277,34 +303,37 @@ const CMDS: Record<string, Cmd> = {
     use: "at 图.json 地点或经,纬 …", what: "查一处或几处：地形、高程、归谁、附近有什么", opts: { when: WHEN, json: "输出 JSON" },
     run([file, ...where], o) {
       need([file, ...where].filter(Boolean), 2, this.use);
-      const m = load(file), s = sceneAt(m, whenIn(m, one(o, "when"))), F = mapFrame(m.w.meta), ws = s.s.wsurf || waterSurface(m.w.meta, s.g);
+      const m = load(file), s = sceneAt(m, whenIn(m, one(o, "when"))), F = mapFrame(m.w.meta), ws = s.s.wsurf || waterSurface(m.w.meta, s.g), bed = bedDepth(m.w.meta, m.w.heightOverrides, s.g, s.T);
       const rows = where.map(q => {
         const p = spotOf(m.w, q), c = cellOf(s.g, p.lon, p.lat);
         if (!c || !inFrame(F, p.lon, p.lat)) return { 地方: p.name, 错: "在图幅外" };
-        const t = s.g.cells[c[0]][c[1]], wat = isWater(t);
+        const t = s.g.cells[c[0]][c[1]], wat = isWater(t), deep = bed ? bed[c[0] * s.g.cols + c[1]] : NaN;
         const near = m.w.nodes.filter(n => n !== p.node && n.type !== "label" && activeAt(n, s.T)).map(n => ({ n, d: distKm(m.w.meta, p.lon, p.lat, n.lon, n.lat) })).sort((a, b) => a.d - b.d).slice(0, 3);
-        return { 地方: p.name, 经纬: [lonOut(m.w, p.lon), p.lat], 地形: terrainProps(t).名, t, ...(wat ? { 水面: Math.round(ws[c[0] * s.g.cols + c[1]] * s.U) } : { 高程: Math.round(heightM(s, p.lon, p.lat)) }), 疆域: ownerNames(s, p.lon, p.lat), 附近: near.map(x => `${x.n.名称 || x.n.id} ${km(x.d)}`) };
+        return { 地方: p.name, 经纬: [lonOut(m.w, p.lon), p.lat], 地形: terrainProps(t).名, t, ...(wat ? { 水面: Math.round(ws[c[0] * s.g.cols + c[1]] * s.U), ...(deep >= 0 ? { 水深: +deep.toFixed(1) } : {}) } : { 高程: Math.round(heightM(s, p.lon, p.lat)) }), 疆域: ownerNames(s, p.lon, p.lat), 附近: near.map(x => `${x.n.名称 || x.n.id} ${km(x.d)}`) };
       });
       const soft = m.w.meta.erode !== "none" ? "高程是侵蚀之前的，网页上的读数会有出入（差几十到几百米）" : "";
       if (json(o, soft ? { 说明: soft, 结果: rows } : { 结果: rows })) return;
-      for (const r of rows) print("错" in r ? `${r.地方}　${r.错}` : `${r.地方}　${r.经纬!.join(", ")} · ${r.地形} · ${"水面" in r ? `水面 ${r.水面}` : r.高程} m${r.疆域!.length ? ` · ${r.疆域!.join("、")}疆域内` : ""}${r.附近!.length ? ` · 附近 ${r.附近!.join("、")}` : ""}`);
+      for (const r of rows) print("错" in r ? `${r.地方}　${r.错}` : `${r.地方}　${r.经纬!.join(", ")} · ${r.地形} · ${"水面" in r ? `水面 ${r.水面}` : r.高程} m${"水深" in r ? `，水深 ${r.水深} m` : ""}${r.疆域!.length ? ` · ${r.疆域!.join("、")}疆域内` : ""}${r.附近!.length ? ` · 附近 ${r.附近!.join("、")}` : ""}`);
       if (soft) print(`（${soft}）`);
     }
   },
   route: {
-    use: "route 图.json 起点 终点", what: "寻路：里程、要走几天、沿途什么地形、经过哪些地方", opts: { when: WHEN, arm: "移动方式 land（缺省）/ water / air", speed: "每天走多少公里；不写＝列出几档", path: "JSON 里带上路线的坐标", json: "输出 JSON" },
+    use: "route 图.json 起点 终点", what: "寻路：里程、要走几天、沿途什么地形、经过哪些地方", opts: { when: WHEN, arm: "移动方式 land（缺省）/ water / air", draft: "船的吃水（米），配 --arm water：绕开比它浅的水", speed: "每天走多少公里；不写＝列出几档", path: "JSON 里带上路线的坐标", json: "输出 JSON" },
     run([file, a, b], o) {
       need([file, a, b].filter(Boolean), 3, this.use);
-      const m = load(file), s = sceneAt(m, whenIn(m, one(o, "when"))), A = spotOf(m.w, a), B = spotOf(m.w, b), arm = armOf(o), v = num(o, "speed");
-      const r = (m.w.meta.marchVer ? computeMarch : computeRoute)(m.w.meta, s.g, s.roads, m.w, s.T, A, B, arm);
-      if (r.fail || r.dist == null) { process.exitCode = 1; if (!json(o, { ok: false })) print(`${ARM_NAME[arm]}走不通：${A.name} → ${B.name}`); return; }
+      const m = load(file), s = sceneAt(m, whenIn(m, one(o, "when"))), A = spotOf(m.w, a), B = spotOf(m.w, b), arm = armOf(o), v = num(o, "speed"), draft = num(o, "draft") ?? 0;
+      if (has(o, "draft") && (arm !== "water" || !(draft > 0))) throw new Oops("--draft 写船的吃水（米，大于 0），要配 --arm water");
+      const bed = draft ? bedDepth(m.w.meta, m.w.heightOverrides, s.g, s.T) : null, shoal = shoalCells(s.g, bed, draft);
+      if (draft && !bed) console.error("注意：这张图没有水深（照高程文件或地形描述建的图才有），吃水没有起作用");
+      const r = (m.w.meta.marchVer ? computeMarch : computeRoute)(m.w.meta, shoal ? withShoals(s.g, shoal) : s.g, s.roads, m.w, s.T, A, B, arm);
+      if (r.fail || r.dist == null) { process.exitCode = 1; if (!json(o, { ok: false })) print(`${ARM_NAME[arm]}走不通：${A.name} → ${B.name}${shoal ? `。吃水 ${draft} 米，两头太浅，或者路上没有够深的水` : ""}`); return; }
       const bare = arm === "land" && m.w.meta.marchVer && s.roads.size ? computeMarch(m.w.meta, s.g, undefined, m.w, s.T, A, B, arm).eff : null;
       const eff = (r as MarchRoute).eff ?? r.dist, slow = bare != null && isFinite(bare) && bare > eff * 1.001 ? bare : null, days = (x: number, per: number): number => +(x / per).toFixed(1), tiers = v ? [{ 名: "", v }] : SPEEDS[arm] || SPEEDS.land;
       const over = arm === "land" && r.path ? riversCrossed(m.w, r.path, s.T) : [];
-      const res = { ok: true, 起: A.name, 终: B.name, 里程km: Math.round(r.dist), 直线km: Math.round(r.straight), 折合里程km: Math.round(eff), 天数: Object.fromEntries(tiers.map(t => [`${t.名.replace(/[（(].*/, "")}${t.名 ? " " : ""}${t.v} km/日`, days(eff, t.v)])), ...(slow ? { 没有道路时: { 折合里程km: Math.round(slow), 天数: Object.fromEntries(tiers.map(t => [`${t.v} km/日`, days(slow, t.v)])) } } : {}),
+      const res = { ok: true, 起: A.name, 终: B.name, ...(shoal ? { 吃水: draft } : {}), 里程km: Math.round(r.dist), 直线km: Math.round(r.straight), 折合里程km: Math.round(eff), 天数: Object.fromEntries(tiers.map(t => [`${t.名.replace(/[（(].*/, "")}${t.名 ? " " : ""}${t.v} km/日`, days(eff, t.v)])), ...(slow ? { 没有道路时: { 折合里程km: Math.round(slow), 天数: Object.fromEntries(tiers.map(t => [`${t.v} km/日`, days(slow, t.v)])) } } : {}),
         沿途地形km: Object.fromEntries(Object.entries(r.report?.terr || {}).sort((x, y) => y[1] - x[1]).map(([t, d]) => [terrainProps(t).名, Math.round(d)])), 途经: (r.report?.via || []).map(n => n.名称 || n.id), ...(has(o, "path") && r.path ? { 路线: r.path.map(q => [lonOut(m.w, q[0]), +q[1].toFixed(4)]) } : {}), ...(over.length ? { 过河: over } : {}) };
       if (json(o, res)) return;
-      print(`${res.起} → ${res.终}（${ARM_NAME[arm]}）　里程 ${res.里程km} km，直线 ${res.直线km} km${Math.round(eff) !== res.里程km ? `，折合 ${res.折合里程km} km（${eff < r.dist ? "走道路省下来的" : "难走的地方按倍数算"}），天数按折合的算` : ""}`);
+      print(`${res.起} → ${res.终}（${ARM_NAME[arm]}${shoal ? `，吃水 ${draft} 米` : ""}）　里程 ${res.里程km} km，直线 ${res.直线km} km${Math.round(eff) !== res.里程km ? `，折合 ${res.折合里程km} km（${eff < r.dist ? "走道路省下来的" : "难走的地方按倍数算"}），天数按折合的算` : ""}`);
       Object.entries(res.天数).forEach(([k, d], i) => print(`  ${k}　${fmtDur(d, m.cal.hpd)}${slow ? `（没有道路时 ${fmtDur(days(slow, tiers[i].v), m.cal.hpd)}）` : ""}`));
       if (Object.keys(res.沿途地形km).length) print(`沿途　${Object.entries(res.沿途地形km).map(([k, d]) => `${k} ${d} km`).join(" · ")}`);
       if (res.途经.length) print(`途经　${res.途经.join(" → ")}`);

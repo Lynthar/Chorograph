@@ -74,14 +74,22 @@ export async function shoot(o: ShotOpts): Promise<string[]> {
     const size = (w: number, h: number): Promise<any> => send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: false });
     const box = `(()=>{const r=document.getElementById("canvasWrap").getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height}})()`;
     let W = o.w + (o.ui ? 0 : 320), H = o.h + (o.ui ? 0 : 130);
+    /** 反复问网页，直到回 true；回一句话的是还缺什么，过了时限返回最后那句 */
+    const until = async (expr: string, t0: number): Promise<string | null> => {
+      for (;;) {
+        const r = await ev(expr).catch(() => false);
+        if (r === true) return null;
+        if (typeof r === "string" && r.startsWith("err:")) throw new Oops(`网页打不开这张图：${r.slice(4, 400)}`);
+        if (Date.now() - t0 > o.waitS * 1000) return String(r || "");
+        await sleep(100);
+      }
+    };
     for (const f of o.frames) {
       await size(W, H);
       await send("Page.navigate", { url: `http://127.0.0.1:${(srv.address() as AddressInfo).port}/?f=${f.T}#sample=map.json&year=${f.T}${f.hash}` });
       const t0 = Date.now(), ready = `(()=>{const h=document.getElementById("hud"),e=document.getElementById("err");if(e&&getComputedStyle(e).display!=="none"&&e.textContent)return "err:"+e.textContent;return !!h&&/°\\/px/.test(h.textContent)&&!document.querySelector(".loading,.lib-loading")})()`;
-      let ok: unknown = false;
       await sleep(400);
-      while (ok !== true && Date.now() - t0 < o.waitS * 1000) { ok = await ev(ready).catch(() => false); if (typeof ok === "string") throw new Oops(`网页打不开这张图：${ok.slice(4, 400)}`); if (ok !== true) await sleep(200); }
-      if (ok !== true) {
+      if (await until(ready, t0) != null) {
         const saw = String(await ev(`document.body.innerText.replace(/\\s+/g," ").trim().slice(0,120)`).catch(() => ""));
         throw new Oops(`等了 ${o.waitS} 秒，图还没画出来。用的网页版是 ${o.app}，页面上写着「${saw}」${errs.length ? `，报错：${errs[0].slice(0, 200)}` : ""}。还在算地形就用 --wait 加长（自动生成的大图头一次要一两分钟）`);
       }
@@ -89,7 +97,12 @@ export async function shoot(o: ShotOpts): Promise<string[]> {
         const b = await ev(box);
         if (Math.abs(b.width - o.w) > 0.5 || Math.abs(b.height - o.h) > 0.5) { W += Math.round(o.w - b.width); H += Math.round(o.h - b.height); await size(W, H); }
       }
-      await sleep(900);   // 标高点、视域这些另一条线上算的东西
+      await sleep(300);   // 面板的过渡；图片载进来要等网页的下一拍重画（250 毫秒一拍）
+      /* 疆域分几帧画，视域与高点在另一条线上算：网页说齐了才截 */
+      const pend = `document.getElementById("hud").dataset.pend`;
+      if (await ev(`${pend}==null`)) throw new Oops(`网页版（${o.app}）比命令行旧，说不出画没画齐。两样换成同一版的`);
+      const lack = await until(`${pend}===""||${pend}`, t0);
+      if (lack != null) throw new Oops(`等了 ${o.waitS} 秒，${lack}还没画出来，没有出图。用 --wait 加长`);
       const clip = o.ui ? { x: 0, y: 0, width: W, height: H } : await ev(box);
       const r = await send("Page.captureScreenshot", { format: "png", clip: { ...clip, scale: 1 } });
       writeFileSync(f.out, Buffer.from(r.data, "base64"));

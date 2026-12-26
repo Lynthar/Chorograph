@@ -23,11 +23,11 @@ description: 用舆图（Chorograph）按描述造地图、改地图、查错和
 
 1. `chorograph example strategic` 或 `example tactical` 看一张完整的小样例；`chorograph format 部队` 这样查某一节的写法。别去读源码。
 2. 把用户说的地方先定成坐标：谁在谁的哪个方向、隔多远。真实地点用真实经纬度，架空世界自己定一套（平面、一度 100 公里最好算）。拿不准的位置记下来，最后告诉用户。
-3. `chorograph new …` 建一张空图，再写一份地形描述（`example shape`、`format 地形描述`），用 `chorograph shape 图.json 地形.json` 做出海岸、山脉、关口、河、湖、沙漠。先出一张图看地形对不对，不对就改描述重跑，别的东西不会动。地形定了再放城：港口照它报的河口放。
+3. `chorograph new …` 建一张空图，再写一份地形描述（`example shape`、`format 地形描述`），用 `chorograph shape 图.json 地形.json` 做出海岸、山脉、关口、河、湖、沙漠、海有多深。先出一张图看地形对不对，不对就改描述重跑，别的东西不会动。地形定了再放城：港口照它报的河口放。
 4. 往 JSON 里加派系、地点、连线、部队。存盘是一行一个对象，写脚本改或直接改都行。疆域用 `fill territory`，每个时段各涂一整份；以河为界就加 `--by 河名 --side 同岸的地点`。
 5. `chorograph check 图.json`，错误全改掉，提醒逐条看是不是本意。
 6. `chorograph shot 图.json -o 图.png --when … --when …`，**打开图片自己看**：山在不在该在的一边，河有没有接上海，城在不在说的那一岸，字有没有压住。不对就回到第 4 步。
-7. 用户问多远、几天：`chorograph route 图.json 起点 终点`。战术图用 `chorograph march 图.json` 看部队赶不赶得到。
+7. 用户问多远、几天：`chorograph route 图.json 起点 终点`，船加 `--arm water --draft 吃水`。战术图用 `chorograph march 图.json` 看部队赶不赶得到。
 
 ## 交给用户
 
@@ -35,7 +35,7 @@ description: 用舆图（Chorograph）按描述造地图、改地图、查错和
 说清三样：哪些位置、日期、兵力是你推定的，哪些要求这个工具做不到、你怎么绕过去的，`check` 还剩什么没改。
 推定的地点和路线写 `"certainty": "inferred"`，图上会画成虚的；河不要写，写了只剩一条虚线。
 
-用户自己在网页里改过的图，让他导出 JSON 给你，在那份上改；别拿旧文件重新生成，会把他改的冲掉。只换地形就在那份上跑 `shape`。
+用户自己在网页里改过的图，让他导出 JSON 给你，在那份上改；别拿旧文件重新生成，会把他改的冲掉。只换地形就在那份上跑 `shape`；底稿是高程文件的，用 `shape 图.json --heights 新高程.asc`。
 
 ## 容易错的
 

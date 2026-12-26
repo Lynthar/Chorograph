@@ -31,14 +31,16 @@ export function checkShape(raw: unknown): ShapeSpec {
       } else if (type === "[经, 纬]") { if (!isPt(v)) bad.push(`${p(k)}：要写成 [经, 纬]`); }
       else if (type === "文本") { if (typeof v !== "string") bad.push(`${p(k)}：要写文字`); else if (k === "cover" && !COVERS.includes(v)) bad.push(`${p(k)}："${v}" 不认得。可以写：${COVERS.slice(1).join(" ")}`); }
       else if (!isNum(v)) bad.push(`${p(k)}：要写数`);
-      else if ((k === "km" || k === "width" || k === "widthM") && v <= 0) bad.push(`${p(k)}：要大于 0`);
+      else if ((k === "km" || k === "width" || k === "widthM" || k === "depth") && v <= 0) bad.push(`${p(k)}：要大于 0`);
       else if (k === "rough" && (v < 0 || v > 1)) bad.push(`${p(k)}：在 0 到 1 之间`);
     }
     const lack = (what: string): void => { bad.push(`${at}：缺 ${what}`); };
     if (kind === "shapeGap") { if (!o.at && !o.line) lack("at（关口在山脊上的位置）"); }
     else if (kind === "shapeRiver") { if (!o.line) lack("line"); if (!o.名称) lack("名称"); }
     else if (kind !== "shape") {
-      if (!o.poly && !(o.at && o.km != null) && !(kind === "shapeMountain" && o.line)) lack(kind === "shapeMountain" ? "line（山脊走向），或者 poly，或者 at 和 km" : "poly，或者 at 和 km");
+      const byLine = kind === "shapeMountain" ? "line（山脊走向），或者 " : kind === "shapeSeabed" ? "line（水道走向），或者 " : "";
+      if (!o.poly && !(o.at && o.km != null) && !(byLine && o.line)) lack(`${byLine}poly，或者 at 和 km`);
+      if (kind === "shapeSeabed" && o.depth == null) lack("depth（水深）");
       if (kind === "shapeMountain" && o.height == null) lack("height（最高峰的海拔）");
       if (kind === "shapeArea" && o.height == null && !o.cover) lack("height 或 cover，至少一样");
     }

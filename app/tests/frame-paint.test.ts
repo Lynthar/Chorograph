@@ -111,6 +111,54 @@ describe("整球图把视野移过 ±180°：锚在图上的编辑示意跟着�
   it("量距", () => { S.modeSig.value = "measure"; S.routePtsSig.value = [{ lon: 174, lat: 0 }, { lon: -174, lat: 2 }]; bothSides(seen(G0, "#b0202a")); });
 });
 
+describe("画没画齐写在 #hud 上：命令行出图等它变空才截", () => {
+  const pend = (): string => (els.hud as { dataset: { pend: string } }).dataset.pend;
+  /* 钟拨快：一层首算记 30 毫秒，一帧的额度只够两层 */
+  const frame = (): void => { const rAF = G.requestAnimationFrame, now = performance.now; let t = now.call(performance); performance.now = () => (t += 30); G.requestAnimationFrame = () => 1; try { startFrameLoop(ctx, host, createLibraryIO(ctx, parseHash(""), host), ptr as unknown as PointerView); } finally { performance.now = now; G.requestAnimationFrame = rAF; } };
+  afterEach(() => { S.visPendSig.value = S.spotPendSig.value = false; S.ruleFieldSig.value = null; });
+  it("疆域一帧画不完就说缺疆域，几帧之后画齐了是空串", () => {
+    S.layersSig.value = { ...S.layersSig.peek(), politics: true };
+    S.worldSig.value = { ...W, meta: ctx.meta, factions: ["a", "b", "c", "d", "e"].map((id, i) => ({ id, 名称: id, color: "#cc3333", paint: [{ cells: [[0.1 + i / 10, 0.05]] }] })) } as unknown as World;
+    const said: string[] = [];
+    for (let k = 0; k < 4; k++) { frame(); said.push(pend()); }
+    assert.deepEqual(said, ["疆域", "疆域", "", ""]);
+  });
+  it("视域、高点还在算也说；没有规则场时视域不会来，不等它", () => {
+    S.visPendSig.value = S.spotPendSig.value = true;
+    frame(); assert.equal(pend(), "高点");
+    S.ruleFieldSig.value = ramp(0.05);
+    frame(); assert.equal(pend(), "视域、高点");
+    S.visPendSig.value = S.spotPendSig.value = false;
+    frame(); assert.equal(pend(), "");
+  });
+});
+
+describe("比例尺量的是画面中心那条纬线", () => {
+  const G1: World = normalizeWorld({ meta: { 名称: "球", worldModel: "sphere", planetRadiusKm: 6371, terrain: "plain", gridN: 72, relief: 0, bbox: { lonMin: -180, latMin: -90, lonMax: 180, latMax: 90 } } });
+  /** 比例尺上写的公里数、注的纬度，与照画出来的长短折出的每像素公里数 */
+  const bar = (w: World, lat0: number, degPerPx: number): { km: number; note: string; perPx: number } => {
+    const g = buildGridCells(w.meta, [], 0);
+    ctx.meta = w.meta; ctx.grid = g; ctx.wsurf = waterSurface(w.meta, g); S.ruleFieldSig.value = ctx.ruleField = null;
+    S.layersSig.value = { ...S.layersSig.peek(), graticule: false };
+    Object.assign(ctx.view, { lon0: (w.meta.bbox!.lonMin + w.meta.bbox!.lonMax) / 2, lat0, degPerPx }); S.worldSig.value = { ...w };
+    marks = []; texts = []; paint();
+    const km = texts.find(q => / km$/.test(q.t))!, half = marks.filter(m => m.fill === "#2c241b" && m.y > 500).map(m => m.x);
+    return { km: +km.t.replace(" km", ""), note: texts.find(q => /处$/.test(q.t))?.t ?? "", perPx: +km.t.replace(" km", "") / (2 * (Math.max(...half) - Math.min(...half))) };
+  };
+  const kpd = 6371 * Math.PI / 180;
+  it("看整球：量的是赤道，不是底边的极点；并注明是哪条纬线", () => {
+    const b = bar(G1, 0, 0.3);
+    assert.ok(Math.abs(b.perPx / (0.3 * kpd) - 1) < 1e-9, `${b.perPx}`);
+    assert.equal(b.note, "赤道处");
+    assert.equal(bar(G1, 52, 0.08).note, "北纬 52° 处"); assert.equal(bar(G1, -52, 0.08).note, "南纬 52° 处");
+  });
+  it("画面跨的纬度不大、平面图：不加注，读数同每度公里数", () => {
+    const near = bar(G1, 36, 0.05), flat = bar(W, 0.08, 0.0005);
+    assert.deepEqual([near.note, flat.note], ["", ""]);
+    assert.ok(Math.abs(near.perPx / (0.05 * kpd) - 1) < 1e-9 && Math.abs(flat.perPx / 0.05 - 1) < 1e-9, `${near.perPx} ${flat.perPx}`);
+  });
+});
+
 describe("图上的高程数字与画着的等高线是同一份场", () => {
   /** 0.6 起的平地上一座高斯小山：x、y＝山顶在第几格，h＝高（抽象单位，1＝1000 m） */
   const hill = (x: number, y: number, h: number): RuleField => coarseField(grid, Float32Array.from({ length: grid.cols * grid.rows }, (_, i) => 0.6 + h * Math.exp(-((i % grid.cols - x) ** 2 + (Math.floor(i / grid.cols) - y) ** 2) / 30)));

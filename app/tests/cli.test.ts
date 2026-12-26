@@ -2,7 +2,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import ts from "typescript";
@@ -16,6 +16,7 @@ import { findApp } from "../cli/shot.ts";
 import { pretty } from "../cli/main.ts";
 // @ts-expect-error 构建脚本是 .mjs，没有类型声明
 import { FORMAT, render } from "../scripts/gen-format.mjs";
+import { gridGeom } from "../src/core/grid.ts";
 import { computeRoute } from "../src/core/route.ts";
 import { blankWorld } from "../src/core/world.ts";
 import { blankTacticalWorld } from "../src/core/tactical.ts";
@@ -208,6 +209,55 @@ describe("涂与建图", () => {
       for (const [x, y] of [[6, 3], [1, 3], [6, 8.5]]) assert.ok(Math.abs(heightM(s, x, y) - 100 - 20 * y) < 3, `${x},${y}：${heightM(s, x, y)}`);
       writeFileSync(path.join(dir, "bad.asc"), "ncols 3\nnrows 3\nxllcorner 0\nyllcorner 0\ncellsize 1\n1 2 3 4");
       assert.throws(() => readAsc(path.join(dir, "bad.asc")), /应有 3×3＝9 个数，实有 4 个/);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  it("只换底稿：高程换成新的，图幅、网格、城、疆域、河与侵蚀设置都不动；盖不满图幅就不动手", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "cli-")), at = (s: string): string => path.join(dir, s), run = (...a: string[]): string => execFileSync(process.execPath, ["cli/main.ts", ...a], { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    const asc = (name: string, x0: number, n: number, z: (x: number, y: number) => number): void => writeFileSync(at(name), `ncols ${n}\nnrows 40\nxllcorner ${x0}\nyllcorner 20\ncellsize 0.1\nNODATA_value -9999\n` + Array.from({ length: 40 }, (_, r) => Array.from({ length: n }, (_, c) => z(x0 + (c + 0.5) / 10, 24 - (r + 0.5) / 10)).join(" ")).join("\n"));
+    try {
+      asc("a.asc", 100, 60, () => 300); asc("b.asc", 99, 80, x => (x > 104 ? -40 : 900)); asc("c.asc", 100, 30, () => 5);
+      run("new", "strategic", "-o", at("w.json"), "--heights", at("a.asc"), "--radius", "17189");
+      const w = JSON.parse(readFileSync(at("w.json"), "utf8"));
+      w.meta.erode = "base"; w.factions = [{ id: "f", 名称: "甲", paint: [{ runs: { pd: 0.1, d: [1, 1, 5] } }] }]; w.nodes = [{ id: "c", 名称: "城", type: "city", lon: 102, lat: 22 }]; w.edges = [{ type: "river", 名称: "河", pts: [[101, 21], [103, 21]] }];
+      writeFileSync(at("w.json"), JSON.stringify(w));
+      assert.throws(() => run("shape", at("w.json"), "--heights", at("c.asc")), (e: { stderr: string }) => /盖不满.*东边缺 3°/.test(e.stderr) || assert.fail(e.stderr));
+      assert.deepStrictEqual(JSON.parse(readFileSync(at("w.json"), "utf8")), w, "拒绝的那次没有动文件");
+      assert.match(run("shape", at("w.json"), "--heights", at("b.asc"), "-o", at("v.json")), /1 条河没有动/);
+      const v = JSON.parse(readFileSync(at("v.json"), "utf8")), s = sceneAt(openWorld(structuredClone(v)), 0, true);
+      assert.deepStrictEqual({ ...v, terrainSnap: 0, meta: { ...v.meta, view: 0 } }, { ...w, terrainSnap: 0, meta: { ...w.meta, view: 0 } });
+      assert.ok(Math.abs(heightM(s, 102, 22) - 900) < 2 && s.g.cells[10][s.g.cols - 5] === "water");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  it("星球半径：照高程文件建的战术图也按它算里程，写一度多少公里也行；写重了、写错地方当场说", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "cli-")), out = path.join(dir, "t.json"), h = path.join(dir, "h.asc");
+    const make = (...a: string[]): { m: World["meta"]; err: string } => { const r = spawnSync(process.execPath, ["cli/main.ts", "new", ...a, "-o", out, "--force"], { cwd: ROOT, encoding: "utf8" }); return { m: r.status ? {} : JSON.parse(readFileSync(out, "utf8")).meta, err: r.stderr }; };
+    try {
+      writeFileSync(h, "ncols 40\nnrows 40\nxllcorner 10\nyllcorner 30\ncellsize 0.005\n" + Array.from({ length: 1600 }, () => 50).join(" "));   // 0.2° 见方
+      const tac = ["tactical", "--heights", h, "--year", "1"], side = (m: World["meta"]): number => (m.bbox!.latMax - m.bbox!.latMin) * m.kmPerDeg!;
+      const big = make(...tac, "--radius", "17189").m, per = make(...tac, "--km-per-deg", "300").m, earth = make(...tac).m;
+      assert.deepStrictEqual([big.kmPerDeg, per.kmPerDeg, earth.kmPerDeg], [300.0046, 300, 111.19]);
+      assert.ok(Math.abs(side(big) - 0.2 * 300 * Math.cos(30.1 * Math.PI / 180)) < 0.5, `边长 ${side(big)}`);   // 取较短边：东西向
+      assert.strictEqual(make("tactical", "--center", "10,30", "--size", "40", "--year", "1", "--radius", "17189").m.kmPerDeg, 300.0046);
+      assert.match(make(...tac, "--radius", "17189", "--km-per-deg", "300").err, /一件事，写一个/);
+      assert.match(make("strategic", "--bbox", "0,0,4,4", "--km-per-deg", "300").err, /要配 --flat/);
+      assert.match(make("strategic", "--bbox", "0,0,4,4", "--flat", "--radius", "17189").err, /平面图没有半径/);
+      const g = gridGeom(make("strategic", "--bbox=-20.7,-40.3,-19,-38.9", "--radius", "17189").m);
+      assert.ok(g.cols * g.rows > 590_000 && g.cols * g.rows < 620_000, `空白图 ${g.cols}×${g.rows}`);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  it("吃水：浅滩横在当中就从深水道绕，太深的船走不通；没有水深的图说吃水不起作用", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "cli-")), f = path.join(dir, "w.json"), d = path.join(dir, "s.json"), p = path.join(dir, "p.json"), run = (...a: string[]): { code: number | null; out: string; err: string } => { const r = spawnSync(process.execPath, ["cli/main.ts", ...a], { cwd: ROOT, encoding: "utf8" }); return { code: r.status, out: r.stdout, err: r.stderr }; };
+    try {
+      writeFileSync(f, JSON.stringify(blankWorld({ 名称: "t", worldModel: "flat", kmPerDeg: 100, terrain: "plain", bbox: { lonMin: 0, lonMax: 16, latMin: 0, latMax: 11 } }, "2026-01-01")));
+      writeFileSync(d, JSON.stringify({ rough: 0, land: [{ poly: [[0, 0], [16, 0], [16, 1], [0, 1]] }], seabed: [{ poly: [[7, 0], [9, 0], [9, 11], [7, 11]], depth: 12 }, { line: [[6, 9], [10, 9]], width: 40, depth: 60 }] }));
+      assert.strictEqual(run("shape", f, d).code, 0);
+      const go = (...a: string[]) => run("route", f, "3,4", "13,4", "--arm", "water", ...a), free = JSON.parse(go("--json").out), deep = JSON.parse(go("--json", "--path", "--draft", "15").out);
+      assert.ok(free.里程km < 1010 && deep.里程km > 1300 && deep.吃水 === 15, `${free.里程km} ${deep.里程km}`);
+      assert.ok(deep.路线.filter((q: number[]) => q[0] > 7.3 && q[0] < 8.7).every((q: number[], _: number, on: number[][]) => on.length > 5 && Math.abs(q[1] - 9) < 0.4), "只从水道过浅滩");
+      const no = go("--draft", "80"); assert.strictEqual(no.code, 1); assert.match(no.out, /走不通.*吃水 80 米/);
+      assert.match(run("route", f, "3,4", "13,4", "--draft", "15").err, /要配 --arm water/);
+      assert.match(run("at", f, "8,4", "8,9").out, /水深 12 m[\s\S]*水深 60 m/);
+      writeFileSync(p, JSON.stringify(strat())); assert.match(run("route", p, "17,5", "19,7", "--arm", "water", "--draft", "5").err, /吃水没有起作用/);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
   it("new 建出来的图查不出毛病；选项写错、文件已在都不动手", () => {

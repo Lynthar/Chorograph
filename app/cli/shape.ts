@@ -17,7 +17,8 @@ export interface MountainSpec extends Place { 名称?: string; line?: number[][]
 export interface AreaSpec extends Place { 名称?: string; height?: number; cover?: string }
 export interface RiverSpec { 名称: string; line: Pt[]; widthM?: number; source?: number }
 export interface LakeSpec extends Place { 名称?: string; level?: number }
-export interface ShapeSpec { land?: (Place & { height?: number })[]; sea?: Place[]; plain?: number; mountains?: MountainSpec[]; areas?: AreaSpec[]; rivers?: RiverSpec[]; lakes?: LakeSpec[]; seed?: number; rough?: number }
+export interface SeabedSpec extends Place { line?: Pt[]; width?: number; depth: number }
+export interface ShapeSpec { land?: (Place & { height?: number })[]; sea?: Place[]; seabed?: SeabedSpec[]; plain?: number; mountains?: MountainSpec[]; areas?: AreaSpec[]; rivers?: RiverSpec[]; lakes?: LakeSpec[]; seed?: number; rough?: number }
 
 /** 做出来的关口：山脊上的那一点、宽（公里），连同它所在的山脊线与半宽，给「是不是必经」那一查用。坐标是图上的 */
 export interface GapMade { name: string; range: string; at: Pt; width: number; ridge: Pt[]; half: number[] }
@@ -43,6 +44,8 @@ const SWELL = 0.28, SWELL_TAC = 0.45;
 const SOFTEN_TAC = 10, SOFTEN_SWELL = 12;
 /** 山外的地面往山脚慢慢抬起来，山脚处抬这么大一份 */
 const APRON = 0.05;
+/** 写了水深的那一片，边上几格之内缓到四周的水深 */
+const SEABED_EDGE = 3;
 /** 造山的噪声按公里定、照两百公里宽的山调的：别的宽窄先折成这么宽再解 */
 const RAISE_KM = 200;
 
@@ -146,6 +149,15 @@ export function shapeWorld(w: World, s: ShapeSpec): ShapeMade {
   each((i, r, c, x, y) => {
     if (!land[i]) { z[i] = -Math.min(tac ? 60 : 3500, (tac ? 3 : 25) + dLand[i] * (tac ? 8 : 9) * (1 + 0.5 * fbm(x, y, 0.1 * span, 7))); return; }
     z[i] = Math.max(1.5, (plain + wave * fbm(x, y, 0.12 * span, 5)) * (0.06 + 0.94 * ease(dSea[i] / ramp + 0.12)));
+  });
+  /* 海底只改水深，不动岸线：圈大一点伸到陆地上也不要紧。写多深就是多深，后写的盖先写的。水道不揉走向、只揉两边：它得从写的每一点底下过 */
+  (s.seabed || []).forEach((q, k) => {
+    const half = Math.max((q.width ?? 3 * kmy) / 2, 0.71 * kmy), run = q.line ? nearLine(q.line.map(M), 1.5 * half).d : null, m = run ? new Uint8Array(N) : maskOf(q, 1100 + 2 * k);
+    if (run) each((i, r, c, x, y) => { if (run[i] + 0.5 * rough * half * fbm(x, y, 5 * half, 1100 + 2 * k) < half) m[i] = 1; });
+    const away = distTo(m, 1);
+    let hit = 0;
+    for (let i = 0; i < N; i++) if (!land[i]) { z[i] += (-q.depth - z[i]) * ease(1 - away[i] / (SEABED_EDGE * kmy)); hit += m[i]; }
+    if (!hit) notes.push(`seabed[${k}] 没圈到海：它只改海有多深，要挖海另写 sea`);
   });
   (s.areas || []).forEach((q, k) => {
     const m = maskOf(q, 500 + 2 * k), h = q.height, code = q.cover ? COVER[q.cover] : -1;
@@ -347,8 +359,6 @@ export function shapeWorld(w: World, s: ShapeSpec): ShapeMade {
   /* —— 写进图 —— */
   const lon0 = geoLon(w.meta, bb.lonMin), flip = (v: Float64Array): Float64Array => { const o = new Float64Array(N); for (let r = 0; r < rows; r++) o.set(v.subarray((rows - 1 - r) * cols, (rows - r) * cols), r * cols); return o; };
   const asc = (v: Float64Array): Asc => ({ W: cols, H: rows, lon0, lat0: bb.latMin + rows * step, cell: step, cellX: step / (w.meta.lonRef?.k ?? 1), nodata: NaN, v: flip(v) });
-  Object.assign(w.meta, { terrain: "snapshot", erode: "none" });
-  delete w.meta.relief; delete w.meta.tpl; delete w.meta.tplSeed;
   const stats = fillHeights(w, asc(z), asc(code)), dec = tac ? 5 : 4;
   for (const r of rivers) {
     const n = r.pts.length - 1, W1 = r.q.widthM ?? (tac ? 120 : 500), w0 = inFrame(r.pts[0]) ? 0.25 : 1, pts = r.pts.map(([x, y]): Pt => [+x.toFixed(dec), +y.toFixed(dec)]), ws = pts.map((_, j) => Math.round(W1 * (w0 + (1 - w0) * Math.sqrt(j / n))));

@@ -3,10 +3,10 @@
    （经纬网/图廓外的纸与图廓线/比例尺/图名）；拆出的域文件与拾取（pick.ts）经此门面再导出——外部 import 面不变。
    数百要素直绘足够；万级批量与空间索引在 后段定案。 */
 import { LAYERS } from "../core/constants.ts";
-import { project, SCALE_BAR_PX, unproject, visibleWorldCopies, type Camera } from "../core/projection.ts";
+import { project, SCALE_BAR_PX, unproject, viewCosK, visibleWorldCopies, type Camera } from "../core/projection.ts";
 import { frameRectPx, frameRectsPx, type FrameRect } from "../core/frame.ts";
 import { PAPER } from "./material.ts";
-import { distKm, kmPerDeg, lonCos, wrapLon } from "../core/geo.ts";
+import { kmPerDeg, lonCos, wrapLon } from "../core/geo.ts";
 import { calOf, fmtT, fmtYear } from "../core/calendar.ts";
 import { fmtKm } from "../core/util.ts";
 import { isModern } from "../core/units.ts";
@@ -266,23 +266,34 @@ function drawNeatline(ctx: CanvasRenderingContext2D, cam: Camera, rects: FrameRe
   ctx.restore();
 }
 
-/* 图形比例尺（对齐旧 drawScaleBar：制图规范 1-2-5 档，细分到 m；宣纸底衬） */
+/** 屏上最高或最低那条纬线的东西向公里数，与比例尺差到这么多倍就注明比例尺说的是哪条纬线 */
+const SCALE_LAT_OFF = 1.5;
+/** 比例尺后面要不要注明纬度：只有画面跨的纬度大、上下两头的东西距离和它差得远时才写。空串＝不用写 */
+export function scaleLatNote(cam: Camera, meta: Meta | undefined): string {
+  const bb = (meta || {}).bbox, half = cam.h / 2 * cam.degPerPx, here = viewCosK(cam);
+  const ends = [Math.max(cam.lat0 - half, bb ? bb.latMin : -90), Math.min(cam.lat0 + half, bb ? bb.latMax : 90)];
+  if (cam.flat || !ends.some(v => { const q = lonCos(meta, v) / here; return q > SCALE_LAT_OFF || q < 1 / SCALE_LAT_OFF; })) return "";
+  const at = Math.round(Math.abs(cam.lat0));
+  return at ? `${cam.lat0 > 0 ? "北纬" : "南纬"} ${at}° 处` : "赤道处";
+}
+/* 图形比例尺：1-2-5 档，细分到 m，宣纸底衬。量的是画面中心那条纬线——投影在那里东西与南北同一个比例，别处只有南北向准 */
 function drawScaleBar(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta | undefined, box: FrameRect) {
-  const H = box.y1, X = box.x0;
-  const a = unproject(cam, X + 12, H - 16), b = unproject(cam, X + 112, H - 16);
-  const kmPerPx = distKm(meta, a[0], a[1], b[0], b[1]) / 100;
+  const H = box.y1, X = box.x0, kmPerPx = cam.degPerPx * kmPerDeg(meta);
   if (!isFinite(kmPerPx) || kmPerPx <= 0) return;
   let nice = 0.001;
   const target = kmPerPx * SCALE_BAR_PX;
   for (const m of [1, 2, 5]) for (let p = 0.001; p <= 100000; p *= 10) { if (m * p <= target) nice = Math.max(nice, m * p); }
-  const px = nice / kmPerPx, x0 = X + 12, y0 = H - 16;
+  const px = nice / kmPerPx, x0 = X + 12, y0 = H - 16, note = scaleLatNote(cam, meta);
   ctx.save();
-  ctx.fillStyle = "rgba(246,239,220,.82)"; ctx.fillRect(x0 - 6, y0 - 16, px + 12, 26);
-  ctx.strokeStyle = "rgba(90,74,38,.5)"; ctx.lineWidth = 1; ctx.strokeRect(x0 - 6, y0 - 16, px + 12, 26);
+  ctx.font = "11px sans-serif";
+  const w = px + 12 + (note ? ctx.measureText(note).width + 10 : 0);
+  ctx.fillStyle = "rgba(246,239,220,.82)"; ctx.fillRect(x0 - 6, y0 - 16, w, 26);
+  ctx.strokeStyle = "rgba(90,74,38,.5)"; ctx.lineWidth = 1; ctx.strokeRect(x0 - 6, y0 - 16, w, 26);
   ctx.fillStyle = "#2c241b"; ctx.fillRect(x0, y0, px / 2, 4);
   ctx.strokeStyle = "#2c241b"; ctx.strokeRect(x0, y0, px, 4);
-  ctx.font = "11px sans-serif"; ctx.fillStyle = "#3a2f1d";
+  ctx.fillStyle = "#3a2f1d";
   ctx.fillText("0", x0 - 2, y0 - 4);
+  if (note) ctx.fillText(note, x0 + px + 10, y0 + 2);
   const t = fmtKm(nice);
   ctx.fillText(t, x0 + px - ctx.measureText(t).width + 4, y0 - 4);
   ctx.restore();
