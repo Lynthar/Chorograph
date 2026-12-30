@@ -7,6 +7,7 @@ import { facingHandlePx, pickFacingHandle, spotArrow } from "../src/render/units
 import { buildGridCells } from "../src/core/grid.ts";
 import { brushRadiusCells } from "../src/core/brush.ts";
 import { unitPos } from "../src/core/units.ts";
+import { calOf } from "../src/core/calendar.ts";
 import { createHost } from "../src/shell/host.ts";
 import { enroll, liveForm } from "../src/ui/liveform.ts";
 import { asked, bootPointer, city, tacWorld, unit, wrap, type PointerRig } from "./fixtures/pointer-rig.ts";
@@ -900,6 +901,17 @@ describe("检查器里正敲着的格与落点、擦除", () => {
     try { r.click(...r.xy(100.2, 30.1)); } finally { delete (doc as Partial<typeof doc>).activeElement; }
     assert.deepEqual(got, [{ kind: "node", id: "a" }]);
     assert.deepEqual(sel(), { kind: "node", id: "b" }); assert.equal(r.world().nodes[0].名称, "敲完的");
+  });
+  it("⏳ 的起刚敲了读不出的字就去画：这一下不画、报一声；读得出的照画，带着时段", async () => {
+    const r = bootPointer(tacWorld({})), doc = document as unknown as { activeElement: unknown }, [x, y] = r.xy(100.1, 30.1);
+    S.setRailTool("draw"); S.pickEditSub("terrain"); S.terrainAxisSig.value = "lf"; S.paintTerrainSig.value = "water"; S.eraNewSig.value = { on: true, since: null, until: 9 };
+    const typed = (s: string): void => { doc.activeElement = { id: "era_since", tagName: "INPUT", blur() { S.eraNewSig.value = { on: true, since: S.parseWhenInput(calOf(undefined), true, s), until: 9 }; doc.activeElement = null; } }; r.click(x, y); };
+    try {
+      S.toastSig.value = null; typed("不是日期"); await new Promise(q => setTimeout(q, 5));
+      assert.equal(r.world().terrainOverrides.length, 0); assert.equal(S.toastSig.value!.text, "日期无法识别：不是日期　该项已清空　这一下没有画");
+      typed("0-1-3");
+      assert.ok(r.world().terrainOverrides.length > 0); assert.deepEqual([...new Set(r.world().terrainOverrides.map(o => `${o.since}–${o.until}`))], ["2–9"]);
+    } finally { delete (doc as Partial<typeof doc>).activeElement; S.eraNewSig.value = { on: false, since: null, until: null }; }
   });
   it("落点类型选了事件点：点空白落一个战役事件点，年份取当前，不带 ⏳ 时段；事件层顺带亮出来", () => {
     const r = bootPointer(tacWorld()); S.setRailTool("draw");

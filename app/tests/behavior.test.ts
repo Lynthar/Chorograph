@@ -154,7 +154,9 @@ describe("历法·真实地球（earth：日戳=JDN，儒略≤1582-10-04/格里
     assert.strictEqual(fmtYear(C, 3107), "SE3107");
     assert.strictEqual(fmtYear(C, 3107, true), "SE 3107");
     assert.strictEqual(fmtYear(calOf({ era: "天启" }), 88), "天启88");
-    assert.strictEqual(parseYearForm(C, "3107.5"), 3107.5);   // custom 保 parseFloat 旧语义
+    assert.strictEqual(parseYearForm(C, "3107.5"), 3107.5);   // custom 收小数年
+    for (const s of ["3107-6-18", "3107年6月18日", "3107 abc"]) assert.strictEqual(parseYearForm(C, s), null, `${s}：不许只读开头那截数`);
+    assert.deepStrictEqual([parseYearForm(C, "3107年"), parseYearForm(E, "1863年"), parseYearForm(C, "前204"), parseYearForm(C, "-203")], [3107, 1863, -203, -203]);
     assert.strictEqual(parseYearForm(C, ""), null);
   });
   /* 战略图月粒度（2026-07-31）：年份取小数＝年 + (月-1)/月数。锁三件事——往返一致、

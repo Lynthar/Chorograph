@@ -843,9 +843,11 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
     /* 设置弹层「📂 导入 JSON」：替换当前图内容（可撤销；对齐旧 importMode="current"） */
     replaceCurrent(json, srcName) {
       if (!worldSig.peek()) { alert("当前没有打开的地图。"); return; }
-      if (admit(json, `「${srcName}」无法导入`, n => `导入「${srcName}」有 ${n} 条提示`) == null) return;
-      if (!replaceWorld(normalizeWorld(json))) return;   // 只读：闸里已经说过
-      showToast(`已导入「${srcName}」替换当前图`, { undo: true });
+      const odd = admit(json, `「${srcName}」无法导入`, n => `导入「${srcName}」有 ${n} 条提示`), w = odd && normalizeWorld(json);
+      if (!odd || !w || !replaceWorld(w)) return;   // 只读：闸里已经说过
+      showToast(`已导入「${srcName}」替换当前图${odd.length ? `，有 ${odd.length} 条数据提示` : ""}`, { undo: true, ...viewList([{ name: srcName, lines: formatIssues(odd) }]) });
+      outside = w.meta;
+      noteOutside();
     },
     /* 设置弹层「📷 出图 PNG」：等画面跟上再合成一张全分辨率 PNG 下载（合成细节见 composeFrame）；取景与时刻照合成那一刻的 */
     exportPng: exclusive(async (): Promise<void> => {

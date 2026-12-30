@@ -2,9 +2,10 @@
    控件的值就是这里的字符串；组件怎么渲染不在这里测。 */
 import { beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { appForm, applyForm, carriedMeta, createForm, newTerrain, newWorld, sizeMeta, sizeReadout, snapBox, snapRiverFate, switchMarch, type CreateCtx, type Form, yearIssue } from "../src/app/settingsform.ts";
+import { appForm, applyForm, carriedMeta, createForm, newTerrain, newWorld, sizeMeta, sizeReadout, snapBox, snapRiverFate, switchMarch, type CreateCtx, type Form, yearIssue, yearReadout } from "../src/app/settingsform.ts";
 import { blankWorld, normalizeWorld } from "../src/core/world.ts";
 import { blankTacticalWorld } from "../src/core/tactical.ts";
+import { calOf, fmtYear } from "../src/core/calendar.ts";
 import { templateTerrain } from "../src/core/battlefield.ts";
 import { gridGeom } from "../src/core/grid.ts";
 import { canRedoSig, canUndoSig, editVerSig, gridVerSig, readOnlySig, selSig, setWorldState, toastSig, toastUndoable, redoWorld, undoWorld, worldSig } from "../src/app/state.ts";
@@ -238,9 +239,18 @@ describe("按面板建新图", () => {
     assert.strictEqual(issue("earth", "1815-6-18"), "日期无法识别：1815-6-18　这一格写年或年-月，如 1815 / 前204-8");
     assert.strictEqual(issue("earth", "abc"), "日期无法识别：abc　这一格写年或年-月，如 1815 / 前204-8");
     assert.strictEqual(issue("default", "3107-6-18"), "日期无法识别：3107-6-18　这一格写年或年-月，如 3107 / 3107-3", "不只读开头那截数");
-    assert.strictEqual(issue("default", "1e300"), "时刻太大，记不下：1e300　这一格写年或年-月，如 3107 / 3107-3");
+    assert.strictEqual(issue("default", "1e300"), "时刻太大，记不下：1e300");
     for (const s of ["1815-13", "1815/0"]) assert.match(issue("earth", s), /^日期无法识别/, s);
     assert.strictEqual(issue("earth", "abc", false), "", "战略图没有这一格");
+  });
+  it("战役年份旁边写着读成了哪一年：负数与「前」各是哪一年、没填按哪一年，读不出就不写；与建出来的图是同一年", () => {
+    const say = (cal: string, byear: string): string => { const c = ctx(null, true); return yearReadout({ ...c.shown, cal, byear }, c); };
+    for (const [cal, y, want] of [["earth", "-204-8", "公元前205年8月"], ["earth", "前204-8", "公元前204年8月"], ["earth", "1815年", "公元1815"], ["default", "前204", "SE-203"], ["default", "前204-8", "SE-203·8月"], ["default", "3107", "SE3107"]] as const) {
+      assert.strictEqual(say(cal, y), `时间轴从 ${want} 起`, y);
+      const m = create(null, true, { cal, byear: y }).meta;
+      assert.strictEqual(fmtYear(calOf(m.calendar), m.battleYear!), want, y);
+    }
+    assert.deepStrictEqual([say("earth", " "), say("default", ""), say("earth", "abc")], ["没填，时间轴从 公元前1 起", "没填，时间轴从 SE0 起", ""]);
   });
   it("战役年份跟着重开的面板带回来：公历的公元前后、内置历法的年与年月；没填的还是空的", () => {
     for (const [cal, byear, shown] of [["earth", "1815", "1815"], ["earth", "-260", "前261"], ["earth", "前204-3", "前204-3"], ["default", "3107", "3107"], ["default", "3107-3", "3107-3"], ["default", "", ""]] as const) {

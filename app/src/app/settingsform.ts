@@ -4,7 +4,7 @@ import { blankWorld, clampWorldBBox, genRiverKey, genTerrKey, WORLD_KM_PER_DEG, 
 import { blankTacticalWorld, TAC_DIA_KM, type BlankTacSpec } from "../core/tactical.ts";
 import { templateRivers, TPL_NAME, tplOf } from "../core/battlefield.ts";
 import type { Gen2Style } from "../core/gen2.ts";
-import { calOf, fmtYearForm, yearFormWhole } from "../core/calendar.ts";
+import { calOf, fmtYear, fmtYearForm } from "../core/calendar.ts";
 import { CLIMATE, MARK_PX, MARK_SHAPES } from "../core/constants.ts";
 import { erodeMode } from "../core/erode.ts";
 import { kmPerDeg, kmPerDegXY, lonRefOf } from "../core/geo.ts";
@@ -222,13 +222,15 @@ function strategicSpec(v: Form, c: CreateCtx): BlankWorldSpec {
     climate: tget(CLIMATE, v.climate) ? v.climate as Climate : undefined, calendar: calendarPicked(v, c) };
 }
 
-/** 「战役年份」那一格能写的样子：存得下的只到月。当占位用，那一格只有九十来像素宽，别再加字 */
-export const yearEg = (earth: boolean): string => earth ? "1815 / 前204-8" : "3107 / 3107-3";
 /** 「战役年份」读不出来的原因（没填、读得出＝空串）：有它就不建图 */
 export function yearIssue(v: Form, c: CreateCtx): string {
   if (!c.tac) return "";
-  const cal = calOf(calendarPicked(v, c)), s = (v.byear ?? "").trim(), bad = readWhen(cal, false, s).bad || (yearFormWhole(cal, s) ? "" : `日期无法识别：${s}`);
-  return bad && `${bad}　这一格写年或年-月，如 ${yearEg(cal.kind === "earth")}`;
+  return readWhen(calOf(calendarPicked(v, c)), false, (v.byear ?? "").trim()).bad;
+}
+/** 「战役年份」现在读成哪一年（没填也有一个），写在那一格旁边；读不出＝空串 */
+export function yearReadout(v: Form, c: CreateCtx): string {
+  const cal = calOf(calendarPicked(v, c)), s = (v.byear ?? "").trim(), t = s ? readWhen(cal, false, s).t : 0;
+  return t == null ? "" : `${s ? "" : "没填，"}时间轴从 ${fmtYear(cal, t)} 起`;
 }
 
 /** 战场恒平面：每度里程不在面板上，照带来的那张图，没有就用 blankTacticalWorld 自己的缺省 */

@@ -82,6 +82,9 @@ function OwnersEditor({ n }: { n: WorldNode }) {
 /** 雷达站只在现代图的下拉里出；当前就是它时照列（否则改别的格时会被换成清单第一项） */
 const offEraType = (t: string, modern: boolean, cur: string) => t === "radarsite" && !modern && cur !== t;
 
+type RangeRow = NodeRangeDraft & { key: string };
+let draftNo = 0;
+
 export function NodeForm({ n }: { n: WorldNode }) {
   const world = worldSig.value!;
   const tac = isTacSig.value;
@@ -90,9 +93,10 @@ export function NodeForm({ n }: { n: WorldNode }) {
   const isEv = n.type === "event";
   const isLabel = n.type === "label";
   const sight = tac && !isEv && !isLabel;   // 视域栏：战术图的普通地点
-  /* 火力圈的行＝存着的圈 + 还没填半径的新行（只在本机，填上正数半径才存） */
-  const saved = (n.ranges || []).map(draftOfRange);
-  const [drafts, setDrafts] = useState<NodeRangeDraft[]>([]);
+  /* 火力圈的行＝存着的圈 + 还没填半径的新行（只在本机，填上正数半径才存）。行按 key 认：后面的新行先填好就排到前面去，
+     没填的那行换了行号，正按着的 ✕ 得跟着它走 */
+  const saved: RangeRow[] = (n.ranges || []).map((r, i) => ({ ...draftOfRange(r), key: "s" + i }));
+  const [drafts, setDrafts] = useState<RangeRow[]>([]);
   const rows = [...saved, ...drafts];
   const kvTyped = useRef<string | null>(null);
   const cat = nodeCatOf(n.type);   // 类型两级选择的当前类别；null=事件/标注/未知型
@@ -110,9 +114,9 @@ export function NodeForm({ n }: { n: WorldNode }) {
     if (ll && !move) noteFormWarn("经纬度需成对填有效数字　坐标未改");
     if (move && !inFrame(mapFrame(world.meta), lon, lat)) noteFormWarn("坐标在图幅外　已移到图廓边上");   // moveNode 会钳进图幅，键入的数不能静默变
     /* 火力圈：半径不是正数的行不存——存着的圈留着原半径（要去掉它点 ✕），新行留在本机接着填 */
-    let ranges: NodeRangeDraft[] | undefined;
+    let ranges: RangeRow[] | undefined;
     if (r.ids.some(id => id.startsWith("ef_rg"))) {
-      const read = rows.map((d, i): NodeRangeDraft => ({ 名称: r.raw("ef_rgn" + i), km: r.raw("ef_rgk" + i),
+      const read = rows.map((d, i): RangeRow => ({ key: d.key, 名称: r.raw("ef_rgn" + i), km: r.raw("ef_rgk" + i),
         fire: r.raw("ef_rgf" + i) === "direct" ? "direct" : "arc", arcDeg: r.val("ef_rga" + i) ?? d.arcDeg }));
       read.forEach((d, i) => {
         if (parseFloat(d.km) > 0) return;
@@ -275,7 +279,7 @@ export function NodeForm({ n }: { n: WorldNode }) {
           <div class="fin">
             <div class="sub">火力圈可多个，各自选直射（按视线裁）或曲射（按射角弹道裁）；圈线是名义半径，图上只填打得到的格</div>
             {rows.map((r, i) => (
-              <div key={i} class="frow"><label>火力圈 {i + 1} · 名称 / 半径 km · 直射 / 曲射{r.fire === "arc" ? " · 射角°" : ""}</label>
+              <div key={r.key} class="frow"><label>火力圈 {i + 1} · 名称 / 半径 km · 直射 / 曲射{r.fire === "arc" ? " · 射角°" : ""}</label>
                 <div class="fx2">
                   <input class="fld" id={"ef_rgn" + i} defaultValue={r.名称} placeholder="如 岸炮 / 床弩" aria-label={`火力圈 ${i + 1} · 名称`} />
                   <button type="button" class="link" style={{ color: "var(--q-zhu)", alignSelf: "center" }} title="删除此圈" aria-label={`删除火力圈 ${i + 1}`}
@@ -291,7 +295,7 @@ export function NodeForm({ n }: { n: WorldNode }) {
                     placeholder={`自动 ${ARC_DEG}°`} title={`曲射射角（度）：${ARC_DEG}° 是最大射程射角；迫击炮 45～85、投石机约 45。留空＝${ARC_DEG}°`} />}
                 </div></div>
             ))}
-            <div class="seg"><button type="button" class="tbtn" onClick={() => setDrafts([...drafts, { 名称: "", km: "", fire: "arc", arcDeg: "" }])}>＋ 加一个火力圈</button></div>
+            <div class="seg"><button type="button" class="tbtn" onClick={() => setDrafts([...drafts, { key: "d" + ++draftNo, 名称: "", km: "", fire: "arc", arcDeg: "" }])}>＋ 加一个火力圈</button></div>
             <div class="frow"><label>视野半径 km（留空＝不画）· 观察高度 m</label>
               <div class="fx2">
                 <input class="fld" id="ef_vision" type="number" min={0} step={0.1} defaultValue={typeof n.vision === "number" && n.vision > 0 ? String(n.vision) : ""}

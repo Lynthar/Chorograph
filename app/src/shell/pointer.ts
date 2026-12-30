@@ -25,7 +25,7 @@ import { bearingDeg, isCmd, unitForce, unitMoraleAt, unitOrg, unitPos, unitsForc
 import { pickDecor, decorIdsInRadius, decorsInBox, ecoForeignIdsInDisc } from "../render/decor.ts";
 import { worldSig, yearSig, selSig, hoverSig, layersSig, selNode, selUnit, selMembers,
   modeSig, editSubSig, linkTypeSig, linkFromSig, linkFreeNow, noteMarkSig, isTacSig, setRailTool, pickEditSub, showToast,
-  inspEditSig, settingsSig, closeSettings, loadStageSig, helpOpenSig, calOverlaySig, geoImportSig, prefsOpenSig, importOpenSig, demImportSig, closeDemImport, saveConflictSig, togglePlay, stopPlay,
+  formWarned, noteFormWarn, inspEditSig, settingsSig, closeSettings, loadStageSig, helpOpenSig, calOverlaySig, geoImportSig, prefsOpenSig, importOpenSig, demImportSig, closeDemImport, saveConflictSig, togglePlay, stopPlay,
   opDrawSig, opSelSig, selectOp, clearOpSel, cancelOpDraw, reshapeLine, routePtsSig,
   addTypeSig, paintFactionSig, paintLayerSig, paintTerrainSig, terrainAxisSig, terrainAxisOf, climPaintSig, decorKindSig, decorSizeSig,
   brushSizeSig, brushEraseSig, decorEraseSig, decorEraseRadiusPx, eraNewSig, heightStepMSig, heightWiping, upliftPeakMSig, upliftModeSig, upliftModeOf, basinFloorMSig,
@@ -570,6 +570,11 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     /* 按在图廓外：浏览态照常拖动平移（松手不算点击），其余工具一概不理。起笔在图内的线可以画出图廓，被遮罩裁掉 */
     if (!onMap(e.offsetX, e.offsetY)) {
       if (modeSig.value === "browse") startPan(e);
+      return;
+    }
+    /* ⏳ 刚敲的起止读不出、或倒着：这一按别照没有时段的样子画下去 */
+    if (typing?.id?.startsWith("era_") && editSubSig.peek() !== "select" && formWarned()) {
+      noteFormWarn("这一下没有画");
       return;
     }
     // 作战线绘制态（模态，覆盖任何编辑子工具）：按住拖一笔成线

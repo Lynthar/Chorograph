@@ -7,7 +7,7 @@
    通知订阅者，editVer++ 驱动外壳自动保存与寻路上下文重发；grid 标记驱动网格重建）。 */
 import { batch, computed, effect, signal } from "@preact/signals";
 import { EDGE_STYLE, LAYERS, OP_KIND, PRESETS } from "../core/constants.ts";
-import { calOf, fmtT, fmtWhenForm, fmtWhenRange, parseWhenForm, ymdOverflow, type CalendarSpec } from "../core/calendar.ts";
+import { calOf, fmtT, fmtWhenForm, fmtWhenRange, parseWhenForm, yearEg, ymdOverflow, type CalendarSpec } from "../core/calendar.ts";
 import { activeAt, dragTo, fineTimesOf, phasesOf, playLand, playPlan, playTick, startsFine, stepTo, whenOver, yearRangeOf, type PlayPlan, type TimeSlots } from "../core/time.ts";
 import { normalizeWorld, type SampleKind } from "../core/world.ts";
 import { objectIssues, type ObjKind } from "../core/validate.ts";
@@ -850,6 +850,8 @@ export function pickFaction(w: World, v: string): string {
   return id;
 }
 
+/** 这一拍的提交里有没有警告还没说出来：落笔之前先把敲着的那一格提交掉，拿它看提交得顺不顺 */
+export const formWarned = (): boolean => whenNotes.some(n => n.err);
 function noteWhen(text: string, err: boolean): void {
   whenNotes.push({ text, err });
   if (whenTimer) clearTimeout(whenTimer);
@@ -859,7 +861,7 @@ function noteWhen(text: string, err: boolean): void {
 /** 读一格时刻：t＝读出来的（空着、读不出、记不下＝null），bad＝读不出或记不下的原因（没有＝空串） */
 export function readWhen(cal: CalendarSpec, tac: boolean, str: string): { t: number | null; bad: string } {
   const t = parseWhenForm(cal, tac, str);
-  if (t == null) return { t, bad: str && `日期无法识别：${str}` };   // 主动清空＝合法操作，不打扰
+  if (t == null) return { t, bad: str && `日期无法识别：${str}${tac ? "" : `　这一格写年或年-月，如 ${yearEg(cal.kind === "earth")}`}` };   // 主动清空＝合法操作，不打扰
   return whenOver(cal, tac, t) ? { t: null, bad: `时刻太大，记不下：${str}` } : { t, bad: "" };
 }
 /* —— 表单时刻输入：解析 + 把两类**静默变形**说出来（各表单的提交点用它替 parseWhenForm）——

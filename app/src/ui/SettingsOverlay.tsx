@@ -8,13 +8,13 @@
      物理在创建那一刻可见、可谈、然后定死，与「地势定形」同一个可读性哲学）。
    卡片以 token 为 key 整体重挂=每次打开重灌表单。 */
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { appForm, applyForm, carriedMeta, createForm, gen2Offered, newTerrain, newWorld, sizeMeta, sizeReadout, snapBox, snapRiverFate, switchMarch, v2Style, yearEg, yearIssue, type CreateCtx, type Form, type FormKey } from "../app/settingsform.ts";
+import { appForm, applyForm, carriedMeta, createForm, gen2Offered, newTerrain, newWorld, sizeMeta, sizeReadout, snapBox, snapRiverFate, switchMarch, v2Style, yearIssue, yearReadout, type CreateCtx, type Form, type FormKey } from "../app/settingsform.ts";
 import { WORLD_KM_PER_DEG, WORLD_RADIUS_KM } from "../core/world.ts";
 import { lonRefLock, TAC_DIA_KM, tacDiaClamp, TPL_DIA_MAX_KM } from "../core/tactical.ts";
 import { TPL_NAME, TPL_ORDER, tplOf } from "../core/battlefield.ts";
 import { GEN_SEED_MAX } from "../core/terrain.ts";
 import { GEN2_SEED_MAX, isGen2, LAND_RANGE, landFrac, type Gen2Style } from "../core/gen2.ts";
-import { calOf } from "../core/calendar.ts";
+import { calOf, yearEg } from "../core/calendar.ts";
 import { DEFAULT_BBOX } from "../core/types.ts";
 import type { MarkShape, Meta } from "../core/types.ts";
 import { CLIMATE, CLIMATE_ORDER, MARK_PX, MARK_SHAPES, PERIOD_NAME } from "../core/constants.ts";
@@ -205,7 +205,7 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
   /** 面板现在的值（首帧还没挂上时就是预填）；受控的两项取状态，控件要等这一帧画完才跟上 */
   const now: Form = { ...shown, ...readForm(box.current), terrain: terr, model };
   const ctx: CreateCtx = { tac: tacNew, from: base, shown, templates: calTemplatesSig.value };
-  const size = create ? sizeMeta(now, ctx) : m;
+  const size = create ? sizeMeta(now, ctx) : m, yearSaid = create && tacNew ? yearReadout(now, ctx) : "";
   const tplNow = create ? null : tplOf(m), impNow = !create && !tplNow && world?.terrainSnap?.src === "import";   // 既有图的底稿是哪一种
   const leftSnap = !create && shown.terrain === "snapshot" && terr !== "snapshot", fate = leftSnap && world ? snapRiverFate(world) : "";
   const lonLock = !create && world ? lonRefLock(world) : false;   // 经度换算：锁在关的图（战略图、从平面母图生成的）不出这一行
@@ -500,7 +500,7 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
         <div class="setrow"><label for="sw_byear">战役年份</label>
           <input type="text" id="sw_byear" defaultValue={shown.byear} placeholder={yearEg(calKind === "earth")} aria-invalid={!!yearWarn} onInput={() => setYearWarn("")} />
           {yearWarn ? <span class="sub" role="alert" style={{ color: "var(--q-zhu)" }}>⚠ {yearWarn}</span>
-            : <span class="sub">写年或年-月，时间轴从那时起排一年；具体日子落图后在时间轴上拨</span>}</div>
+            : <span class="sub">{yearSaid && <><b>{yearSaid}</b>，排一年；</>}写年或年-月，具体日子落图后在时间轴上拨</span>}</div>
       )}
       {(create ? tacNew : m.mapKind === "tactical") && <PeriodRow modern={shown.period === "modern"} />}
 

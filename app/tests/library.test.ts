@@ -251,7 +251,7 @@ describe("外来数据进图前的闸：五条入口各说什么", () => {
     assert.deepStrictEqual(said, ["控制台 导入「分享」有 1 条提示：\n" + ODD, "提示 已存入图库「分享」　现在可以编辑了　⚠ 1 条数据提示"]);
     assert.deepStrictEqual([toastSig.peek()!.action!.label, readOnlySig.peek(), !!ctx.mapId], ["查看", false, true]);
   });
-  it("替换当前图：有提示只进控制台、不另出轻提示；致命就弹框、一字不改；没开着图先说这一句", async () => {
+  it("替换当前图：数据提示的条数并在回执里、能点开看，在图幅外的随后说；致命就弹框、一字不改；没开着图先说这一句", async () => {
     mk();
     act().replaceCurrent(odd("替换"), "甲.json");
     assert.deepStrictEqual(said, ["弹框 当前没有打开的地图。"]);
@@ -261,9 +261,14 @@ describe("外来数据进图前的闸：五条入口各说什么", () => {
     assert.deepStrictEqual(said, ["弹框 「坏.json」无法导入：\n" + FATAL]);
     assert.strictEqual((worldSig.peek() as World).meta.名称, "原图");
     said.length = 0;
-    act().replaceCurrent(odd("替换"), "甲.json");
-    assert.deepStrictEqual(said, ["控制台 导入「甲.json」有 1 条提示：\n" + ODD, "提示 已导入「甲.json」替换当前图"]);
+    act().replaceCurrent(far("替换"), "甲.json");
+    const got = toastSig.peek()!;
+    assert.deepStrictEqual([said, got.undo, got.action!.label], [["控制台 导入「甲.json」有 1 条提示：\n" + ODD, "提示 已导入「甲.json」替换当前图，有 1 条数据提示"], true, "查看"]);
     assert.strictEqual((worldSig.peek() as World).meta.名称, "替换");
+    await soon(); toastDone(got);
+    assert.deepStrictEqual([said.at(-1), toastSig.peek()!.action!.label], [OUT, "移到图廓边上"]);
+    act().replaceCurrent({ meta: { 名称: "干净" }, nodes: [] }, "乙.json");
+    assert.deepStrictEqual([said.at(-1), toastSig.peek()!.action], ["提示 已导入「乙.json」替换当前图", undefined]);
   });
   it("旧档迁移：有问题的照收，底栏报几张、控制台逐条", async () => {
     const ls: Record<string, string> = { "yutu.maps.v1": JSON.stringify([{ id: "x", updatedAt: 1 }, { id: "y", updatedAt: 2 }]),
