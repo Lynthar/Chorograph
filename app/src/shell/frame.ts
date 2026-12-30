@@ -17,7 +17,7 @@ import { zoneField, zoneStep } from "../core/climzone.ts";
 import { brushRadiusCells } from "../core/brush.ts";
 import { OP_W0, opPts, dataLon } from "../app/editops.ts";
 import { worldSig, yearSig, selSig, hoverSig, layersSig, selNode, selEdge, selUnit,
-  modeSig, editSubSig, linkTypeSig, linkFromSig, opDrawSig, opSelSig,
+  modeSig, editSubSig, linkTypeSig, linkFromSig, opDrawSig, opSelSig, reshapeLine,
   paintFactionSig, paintLayerSig, brushSizeSig, brushEraseSig, brushSmoothSig, decorEraseSig, decorEraseRadiusPx, terrainAxisSig, terrainAxisOf, isTacSig, upliftModeSig, upliftModeOf, heightWipeSig, heightWiping,
   playingSig, playClockSig, routePtsSig, routeResSig, unitLegsSig, visMaskSig, detectSig, ruleFieldSig, landedRuleField, spotTableSig, visPendSig, spotPendSig, peaksShownSig, editVerSig, gridVerSig, saveConflictSig, erodePhaseSig, erodeProgSig, erodeDownSig, tilesDownSig, readOnlySig, uiPrefsSig, terrainStyleSig, selWaterSig, watersSig }
   from "../app/state.ts";
@@ -73,7 +73,7 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
       if (clock == null) { fireRun.clear(); strikeRun.clear(); }
       const fire = clock != null && !full ? fireTick(fireRun, world.ops || [], yearNow, clock) : undefined;   // 出图恒画停着的样子
       const strike = clock != null && !full ? strikeTick(strikeRun, world.nodes, yearNow, clock) : undefined;
-      const seen = drawOverlay(octx, cam(), ctx.meta, world, yearNow, ctx.DPR, { layers, waters: watersSig.value, waterSel, selId: selIdForOps, opSelId: opSelSig.value, grid: ctx.grid || undefined, shown, multiIds, multiUnitIds, unitSelId, unitLegs: unitLegsSig.value, visMasks: visMaskSig.value, detect: detectSig.value, spotTable, contourStep: cstep, fire, strike, smooth: brushSmoothSig.value, edgeSelId, facSelId, rivers: to ? to.rivers : undefined, editing: modeSig.value === "edit", decorSelId, decorMultiIds, loopBudget, chrome });
+      const seen = drawOverlay(octx, cam(), ctx.meta, world, yearNow, ctx.DPR, { layers, waters: watersSig.value, waterSel, selId: selIdForOps, opSelId: opSelSig.value, grid: ctx.grid || undefined, shown, multiIds, multiUnitIds, unitSelId, unitLegs: unitLegsSig.value, visMasks: visMaskSig.value, detect: detectSig.value, spotTable, contourStep: cstep, fire, strike, smooth: brushSmoothSig.value, edgeSelId, facSelId, rivers: to ? to.rivers : undefined, editing: modeSig.value === "edit", reshape: full ? null : reshapeLine(), decorSelId, decorMultiIds, loopBudget, chrome });
       if (!full) peaksShownSig.value = seen.peaks;   // 出图的临时取景不算
       terrLeft = loopBudget.skipped > 0;
       if (terrLeft) terrPass++;

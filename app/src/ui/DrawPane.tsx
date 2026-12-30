@@ -356,7 +356,7 @@ function AddCtx() {
   );
 }
 
-const RAIL_NOTE = "。轨道只是标注，不影响行军";
+const RAIL_NOTE = "。轨道只是标注，不影响行军", RESHAPE_NOTE = "要改形状，换回「选择」点中它";
 /** 连线（线）：类型选择 + 起点状态（对齐旧 link 面板）。战术图不供商路（战场图上是战略语汇噪音;
     残留选中态由 boot 的守卫 effect 回落 road,与军工具非战术回落同规） */
 function LinkCtx() {
@@ -378,11 +378,11 @@ function LinkCtx() {
         <button type="button" class={"tbtn" + (linkFreeSig.value ? " on" : "")} aria-pressed={linkFreeSig.value} onClick={() => setLinkFree(true)}>手画折线</button>
       </div>}
       <div class="hint">{linkTypeSig.value === "river"
-        ? <>按住拖一笔画出河道，名字与水面宽在检查器里改；改道＝删了重画</>
+        ? <>按住拖一笔画出河道，名字与水面宽在检查器里改；{RESHAPE_NOTE}</>
         : linkTypeSig.value === "wall"
-        ? <>按住拖一笔画出壁垒、长城、堑壕或岸线，齿朝哪边在检查器里翻；改线＝删了重画</>
+        ? <>按住拖一笔画出壁垒、长城、堑壕或岸线，齿朝哪边在检查器里翻；{RESHAPE_NOTE}</>
         : linkFreeSig.value
-        ? <>按住拖一笔，起讫落在地点上会接到它的位置（之后挪动地点，线不跟着走）；改线＝删了重画{linkTypeSig.value === "rail" && RAIL_NOTE}</>
+        ? <>按住拖一笔，起讫落在地点上会接到它的位置（之后挪动地点，线不跟着走）；{RESHAPE_NOTE}{linkTypeSig.value === "rail" && RAIL_NOTE}</>
         : fromNode
         ? <>起点：<b>{fromNode.名称 || fromNode.id}</b>。拖到或点击另一个地点成线，右键取消</>
         : <>按住一个地点拖到另一个，或依次点两个{linkTypeSig.value === "rail" && RAIL_NOTE}</>}</div>
@@ -438,7 +438,7 @@ export function DrawPane() {
         ))}
       </div>
       {(sub === "select" || sub === "label") && <div class="hint">{sub === "select"
-        ? "点选，拖着移动；空白处拖＝框选。选中了地点或框选时方向键微调；Delete 删除"
+        ? "点选，拖着移动；空白处拖＝框选。选中了地点或框选时方向键微调；Delete 删除。选中手画的线，拖线上的圆点改形状，右键删一个"
         : isTacSig.value ? "点空白处落一条文字，或选一种记号，记留在地上的事。两军之间的线在「军」里画，跟着部队走的状态在部队的「动向」里"
         : "点空白处落一条文字，内容与字号在检查器里改"}</div>}
       {sub === "add" && <AddCtx />}

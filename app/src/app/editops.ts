@@ -1,7 +1,7 @@
 /* 编辑操作内核（纯函数，node:test 可测）：对世界对象的具体改动。
    语义对齐旧实现：删地点连带清理其连线与派系 territory 引用；新对象 id 走 core/util.newId；
    数据经度一律折回本初域（平面世界不折）。撤销/广播由调用方经 state.mutateWorld 走管线。 */
-import { frameLonRef, geoLon, lonRefOf, wrapLon } from "../core/geo.ts";
+import { frameLonRef, geoLon, lonRefOf, shortLon, wrapLon } from "../core/geo.ts";
 import { lonRefLock } from "../core/tactical.ts";
 import { clampToFrame, inFrame, mapFrame } from "../core/frame.ts";
 import { DH_MAX_M, buildSurface, elevSmooth, elevUnitM, upliftCells, type RuleField } from "../core/elev.ts";
@@ -16,6 +16,7 @@ import { calOf, quantT } from "../core/calendar.ts";
 import { segClipRect } from "../core/geometry.ts";
 import { activeAt } from "../core/time.ts";
 import { genRiverEdges, riverCells } from "../core/world.ts";
+import { meanderSeed } from "../render/meander.ts";
 import { TRACK_OK, arrowMul, isModern, setUnitPoint, idxAt, type TrackKey, trackDeclAt, type TrackText } from "../core/units.ts";
 import { ALL_KINDS, ARR_L, ARR_W, armOptional, canonComposite, CERTAINTY, LANDFORM_ORDER, MZ_MAX, NOTE_MARKS, parseComposite } from "../core/constants.ts";
 import { baseCells, buildGridCells, gridGeom, stampRect, type Grid } from "../core/grid.ts";
@@ -191,11 +192,54 @@ export function syncGenRivers(w: World, add: Edge[]): boolean {
   return true;
 }
 
-/** 新增一条自由画线（pts 折线、无端点），返回新边（改线＝删了重画，同作战线） */
+/** 新增一条自由画线（pts 折线、无端点），返回新边 */
 export function addFreeEdge(w: World, pts: [number, number][], type: Edge["type"]): Edge {
   const e: Edge = { id: newId("e"), type, pts };
   w.edges.push(e);
   return e;
+}
+/* —— 折线的点（连线与作战线同一套）：挪、添、删只在这三个函数，一律换新数组；河的逐点宽 ws 与曲流强度 mz 跟着 pts 一起增删 —— */
+/** 折线上的一处：k＝第几个点，lo / hi＝它前后不跟着动的那两个点（到头了就是 k 自己），见 render/linehandles.LineHandle */
+export interface LineSpot { k: number; lo: number; hi: number }
+/** 动点之前：生成的河从此归用户（曲流一并去掉——它画出来就是直的）；要动首点的河先记下曲流的种子 */
+function claimLine(w: World, line: Edge | Op, head: boolean): void {
+  const e = line as Edge;
+  if (e.gen) { muteGenRiver(w, e); delete e.gen; delete e.mz; }
+  if (head && e.mz && e.mzs == null) e.mzs = meanderSeed(e.pts![0]);
+}
+const pt5 = (meta: Meta, lon: number, lat: number): [number, number] => [+dataLon(meta, lon).toFixed(5), +lat.toFixed(5)];
+/** 从 a 到 b 差几度经、几度纬（球面跨 180° 走短边） */
+const degGap = (meta: Meta, a: readonly [number, number], b: readonly [number, number]): [number, number] => [meta.worldModel === "flat" ? b[0] - a[0] : shortLon(b[0] - a[0]), b[1] - a[1]];
+/** 把第 k 个点挪到 (lon, lat)。was＝起手时的全部点；lo 与 hi 之间的别的点按离它沿线多远跟着挪，两头的不动 */
+export function dragLinePoint(w: World, line: Edge | Op, was: readonly [number, number][], { k, lo, hi }: LineSpot, lon: number, lat: number): void {
+  claimLine(w, line, k === 0);
+  const off = degGap(w.meta, was[k], [lon, lat]), pts = was.slice();
+  pts[k] = pt5(w.meta, lon, lat);
+  for (const end of [lo, hi]) {
+    const step = Math.sign(k - end), far = [0];   // 自不动的那一头往 k 走，逐点累计走了多远
+    for (let j = end; j !== k; j += step) far.push(far[far.length - 1] + Math.hypot(...degGap(w.meta, was[j], was[j + step])));
+    for (let i = 1; i < far.length - 1; i++) { const p = was[end + step * i], f = far[i] / far[far.length - 1]; pts[end + step * i] = pt5(w.meta, p[0] + off[0] * f, p[1] + off[1] * f); }
+  }
+  line.pts = pts;
+}
+/** 在第 k 个点前面、那一段的正中添一个点 */
+export function addLinePoint(w: World, line: Edge | Op, k: number): void {
+  claimLine(w, line, false);
+  const e = line as Edge, put = <T>(a: T[], v: T): T[] => [...a.slice(0, k), v, ...a.slice(k)], a = line.pts![k - 1], d = degGap(w.meta, a, line.pts![k]);
+  line.pts = put(line.pts!, pt5(w.meta, a[0] + d[0] / 2, a[1] + d[1] / 2));
+  if (e.ws) e.ws = put(e.ws, (e.ws[k - 1] + e.ws[k]) / 2);
+  if (e.mz) e.mz = put(e.mz, Math.round((e.mz[k - 1] + e.mz[k]) / 2));
+}
+/** 删掉第 k 个点，连同 lo 与 hi 之间跟着它的那些。剩下不到两点＝不删，返回 false */
+export function dropLinePoint(w: World, line: Edge | Op, { k, lo, hi }: LineSpot): boolean {
+  const keep = <T>(a: T[]): T[] => a.filter((_, j) => j !== k && (j <= lo || j >= hi)), pts = keep(line.pts!);
+  if (pts.length < 2) return false;
+  claimLine(w, line, k === 0);
+  const e = line as Edge;
+  line.pts = pts;
+  if (e.ws) e.ws = keep(e.ws);
+  if (e.mz) e.mz = keep(e.mz);
+  return true;
 }
 /** 按当前生成参数用宏观河网重画生成器的河（中尺度落地后 host 再换成中尺度的）：只换带 gen 标记的，用户改过（标记已删）的不动；
     不是 v2 自动生成的图只撤不画。clear＝地形参数换了、删改记录作废（格号对不上新地形） */
@@ -358,6 +402,8 @@ export function findOp(w: World, id: string | null): { op: Op; ev: WorldNode | n
   }
   return null;
 }
+/** 战术图里挂在事件点上的旧攻势线：照旧显示、能删，不能改（攻势线归战略图） */
+export const opLocked = (meta: Meta | undefined, op: Op): boolean => (meta || {}).mapKind === "tactical" && op.kind === "attack";
 /** 新画的线多粗：轨迹与补给线细（同 render/edges 的 TRAIL_W、SUPPLY_W），其余 3（同旧 push 默认） */
 export const OP_W0: Record<Op["kind"], number> = { attack: 3, defense: 3, trail: 1.5, supply: 2, fire: 2.2 };
 /** 开火线只留射手与目标两头：手画的抖动会让弹药拐着弯飞（画线预览同走它） */

@@ -987,14 +987,14 @@ describe("检查器里正敲着的格与落点、擦除", () => {
   });
 });
 
-describe("十种手势：被打断就收住，Esc 作罢退回按下之前，按着的时候换不了工具", () => {
+describe("各种手势：被打断就收住，Esc 作罢退回按下之前，按着的时候换不了工具", () => {
   type XY = [number, number];
   /** 换好工具、选好对象之后，自 from 按着拖到 to；cursor＝from 处该是这个光标（手柄就在底下） */
   interface Gesture { world: object; prep: () => void; from: (r: PointerRig) => XY; to: (r: PointerRig) => XY; cursor?: string }
   const off = (dx: number, dy: number, of: (r: PointerRig) => XY) => (r: PointerRig): XY => { const [x, y] = of(r); return [x + dx, y + dy]; };
   const at = (lon: number, lat: number) => (r: PointerRig): XY => r.xy(lon, lat), px = (x: number, y: number) => (): XY => [x, y];
   const draw = (s?: S.EditSub, then = (): void => {}) => (): void => { S.setRailTool("draw"); if (s) S.pickEditSub(s); then(); };
-  const a = city("a", 100.1, 30.1), ringed = { units: [unit("u", 100.15, 30.15, { vision: 3, track: [{ t: 0, lon: 100.15, lat: 30.15, facing: 90 }] })] };
+  const a = city("a", 100.1, 30.1), bent = { id: "r", type: "wall", pts: [[100.1, 30.1], [100.15, 30.2], [100.2, 30.1]] }, ringed = { units: [unit("u", 100.15, 30.15, { vision: 3, track: [{ t: 0, lon: 100.15, lat: 30.15, facing: 90 }] })] };
   const pickU = draw(undefined, () => { S.layersSig.value = { ...S.layersSig.value, vision: true }; S.selSig.value = { kind: "unit", id: "u" }; });
   /** 视野圈左缘、朝向箭头尖外的手柄 */
   const ringAt = (r: PointerRig): XY => { const [x, y] = r.xy(100.15, 30.15); return [x - 3 / 111.19 / r.ctx.view.degPerPx, y]; };
@@ -1003,6 +1003,8 @@ describe("十种手势：被打断就收住，Esc 作罢退回按下之前，按
     拖对象: { world: { nodes: [a] }, prep: draw(), from: at(100.1, 30.1), to: off(120, 30, at(100.1, 30.1)) },
     拖圈的半径: { world: ringed, prep: pickU, from: ringAt, to: off(-90, 0, ringAt), cursor: "ew-resize" },
     拖朝向箭头: { world: ringed, prep: pickU, from: faceAt, to: off(-60, 120, at(100.15, 30.15)), cursor: "grab" },
+    拖折点: { world: { edges: [bent] }, prep: draw(undefined, () => { S.selSig.value = { kind: "edge", id: "r" }; }), from: at(100.15, 30.2), to: off(60, 80, at(100.15, 30.2)), cursor: "move" },
+    拖出新折点: { world: { edges: [bent] }, prep: draw(undefined, () => { S.selSig.value = { kind: "edge", id: "r" }; }), from: at(100.125, 30.15), to: off(-60, 80, at(100.125, 30.15)), cursor: "move" },
     框选: { world: { nodes: [a] }, prep: draw(), from: off(-40, -40, at(100.1, 30.1)), to: off(40, 40, at(100.1, 30.1)) },
     拉连线: { world: { nodes: [a, city("b", 100.2, 30.1)] }, prep: draw("link"), from: at(100.1, 30.1), to: at(100.2, 30.1) },
     点一下量距: { world: {}, prep: () => S.setRailTool("measure"), from: px(300, 300), to: px(300, 300) },
@@ -1044,6 +1046,57 @@ describe("十种手势：被打断就收住，Esc 作罢退回按下之前，按
       finish(); r.key("1"); assert.equal(S.modeSig.value, "browse");
     });
   }
+});
+
+describe("改线的形状：选中之后拖折点", () => {
+  const road = { id: "r", type: "road", pts: [[100.1, 30.1], [100.15, 30.2], [100.2, 30.1]] }, line = (r: PointerRig) => r.world().edges[0].pts!;
+  const boot = (over: object = {}, then = (): void => { S.selSig.value = { kind: "edge", id: "r" }; }): PointerRig => { const r = bootPointer(tacWorld({ edges: [road], ...over })); S.setRailTool("draw"); then(); return r; };
+  const to = (r: PointerRig, from: [number, number], lon: number, lat: number): void => { const [x, y] = r.xy(...from), [u, v] = r.xy(lon, lat); r.drag(x + 2, y - 1, u + 2, v - 1); };
+  it("拖一个折点：跟着光标走多少挪多少，别的点不动，一步撤销，撤了还选着它", () => {
+    const r = boot(); to(r, [100.15, 30.2], 100.17, 30.22);
+    assert.deepEqual(line(r), [[100.1, 30.1], [100.17, 30.22], [100.2, 30.1]]); assert.equal(S.canUndoSig.value, true);
+    S.undoWorld(); assert.deepEqual(line(r), road.pts); assert.equal(S.canUndoSig.value, false); assert.deepEqual(sel(), { kind: "edge", id: "r" });
+  });
+  it("拖段中间的小点添一个折点；右键删一个，只剩两头就不删、说一声、不占撤销", () => {
+    const r = boot(); to(r, [100.125, 30.15], 100.11, 30.17);
+    assert.deepEqual(line(r), [[100.1, 30.1], [100.11, 30.17], [100.15, 30.2], [100.2, 30.1]]);
+    for (const p of [[100.11, 30.17], [100.15, 30.2]] as [number, number][]) { r.fire("contextmenu", ...r.xy(...p), { button: 2 }); assert.equal(S.toastSig.value!.text, "已删除折点"); }
+    assert.deepEqual(line(r), [[100.1, 30.1], [100.2, 30.1]]);
+    const w = r.world(); r.fire("contextmenu", ...r.xy(100.1, 30.1), { button: 2 });
+    assert.match(S.toastSig.value!.text, /只剩两头/); assert.equal(r.world(), w); assert.equal(line(r).length, 2);
+    S.undoWorld(); assert.equal(line(r).length, 3);
+  });
+  it("没拖开就松手＝点了底下那个：线没变、不占撤销；压在线头上的地点点得中", () => {
+    const r = boot({ nodes: [city("a", 100.1, 30.1)] });
+    r.click(...r.xy(100.15, 30.2)); assert.deepEqual([line(r), sel(), S.canUndoSig.value], [road.pts, { kind: "edge", id: "r" }, false]);
+    r.click(...r.xy(100.1, 30.1)); assert.deepEqual(sel(), { kind: "node", id: "a" });
+  });
+  it("道路的一头拖到地点上就接到它的坐标；中间的折点与河不接", () => {
+    const at = city("a", 100.25, 30.15), near = [100.2505, 30.1505] as const;
+    let r = boot({ nodes: [at] }); to(r, [100.2, 30.1], near[0], near[1]); assert.deepEqual(line(r)[2], [100.25, 30.15]);
+    r = boot({ nodes: [at] }); to(r, [100.15, 30.2], near[0], near[1]); assert.deepEqual(line(r)[1], [...near]);
+    r = boot({ nodes: [at] }); to(r, [100.175, 30.15], near[0], near[1]); assert.deepEqual([line(r).length, line(r)[2]], [4, [...near]], "新添的也是中间的");
+    r = boot({ nodes: [at], edges: [{ ...road, type: "river" }] }); to(r, [100.2, 30.1], near[0], near[1]); assert.deepEqual(line(r)[2], [...near]);
+  });
+  it("作战线同一套；悬浮框里改字、拖折点、再改字，各是一步撤销", () => {
+    const op = { id: "o", kind: "defense", pts: road.pts, label: "" }, r = boot({ edges: [], ops: [op] }, () => S.selectOp("o")), now = () => r.world().ops![0];
+    S.opEdit(o => { o.label = "甲"; }); to(r, [100.15, 30.2], 100.15, 30.22); S.opEdit(o => { o.label = "乙"; });
+    assert.deepEqual([now().label, now().pts[1]], ["乙", [100.15, 30.22]]);
+    S.undoWorld(); assert.deepEqual([now().label, now().pts[1]], ["甲", [100.15, 30.22]]);
+    S.undoWorld(); assert.deepEqual([now().label, now().pts[1]], ["甲", [100.15, 30.2]]);
+    S.undoWorld(); assert.equal(now().label, "");
+  });
+  it("拖不得的时候按下去照旧是那件工具的事：连两地的连线、战术图里的旧攻势线、别的子工具、浏览、关了图层、不在时段里", () => {
+    const [x, y] = [100.15, 30.2], still = (r: PointerRig, pts: () => unknown): void => { assert.equal(S.reshapeLine(), null); r.move(...r.xy(x, y)); assert.notEqual(r.cursor(), "move"); to(r, [x, y], 100.17, 30.22); assert.deepEqual(pts(), road.pts); };
+    let r = boot(); S.setRailTool("units"); S.selSig.value = { kind: "edge", id: "r" }; assert.ok(S.reshapeLine()); S.opDrawSig.value = { evId: null, kind: "trail" }; assert.equal(S.reshapeLine(), null); S.opDrawSig.value = null;
+    r = boot(); S.pickEditSub("add"); still(r, () => line(r));
+    r = boot(); S.setRailTool("browse"); S.selSig.value = { kind: "edge", id: "r" }; still(r, () => line(r));
+    r = boot(); S.layersSig.value = { ...S.layersSig.value, road: false }; still(r, () => line(r));
+    r = boot({ edges: [{ ...road, since: 5 }] }); still(r, () => line(r));
+    const ev = { id: "e", 名称: "会战", type: "event", evtype: "battle", year: 0, lon: 100.1, lat: 30.05, ops: [{ id: "o", kind: "attack", pts: road.pts }] };
+    r = boot({ edges: [], nodes: [ev] }, () => S.selectOp("o")); still(r, () => r.world().nodes[0].ops![0].pts);
+    r = boot({ nodes: [city("a", 100.1, 30.1), city("b", 100.2, 30.1)], edges: [{ id: "r", type: "road", from: "a", to: "b" }] }); assert.equal(S.reshapeLine(), null);
+  });
 });
 
 describe("播放中改图：写进存档的是停下来的那一刻", () => {

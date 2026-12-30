@@ -15,6 +15,7 @@ import { drawRanges, drawUnitUnder, drawUnits } from "./units.ts";
 import { layoutUnits, unitSelSet } from "./unitlayout.ts";
 import { drawFactionLabels, drawFactions, type LoopBudget } from "./factions.ts";
 import { drawEdges, drawOps, drawShots } from "./edges.ts";
+import { drawLineHandles } from "./linehandles.ts";
 import { drawNodes, drawNodeRanges, drawPinnedNotes, drawRaids } from "./nodes.ts";
 import { claimOutside, createLabelField } from "./labels.ts";
 import { drawSpotHeights } from "./spots.ts";
@@ -28,7 +29,7 @@ import type { ShownTerrain } from "./renderer.ts";
 import type { Leg } from "../core/units.ts";
 import type { VisMasks } from "../core/viewshed.ts";
 import type { SightRes } from "../worker/routeProto.ts";
-import type { Meta, Op, World, WorldNode } from "../core/types.ts";
+import type { Edge, Meta, Op, World, WorldNode } from "../core/types.ts";
 
 /* 门面再导出（拆层不改调用点）：绘制单线 drawOp 供画线预览（frame），拾取全家（pointer） */
 export { drawOp } from "./edges.ts";
@@ -68,6 +69,7 @@ export interface OverlayOpts {
   smooth?: number;                    // 涂域边界平滑档（Chaikin 轮数 0–3；缺省 2，笔刷框调）
   facSelId?: string | null;           // 选中的派系：名字放不下也写
   edgeSelId?: string | null;          // 选中的连线（红晕高亮，对齐旧 isSelEdge）
+  reshape?: Edge | Op | null;         // 此刻能拖折点的那条线（state.reshapeLine）：画出它的把手
   rivers?: TerrainRivers;             // 地形渲染器本帧当水画的河（renderer.terrainOpts 的那一份）：这些段叠加层不再画线
   editing?: boolean;                  // 编辑模式：全部地点可见（对齐旧 nodeVisible）
   loopBudget?: LoopBudget;            // 涂域环首算的本帧额度（缺省＝一次算全）
@@ -137,6 +139,7 @@ export function drawOverlay(
       if (on("spots") && opts.shown && drawSpotHeights(ctx, c2, meta, opts.spotTable || null, opts.shown.grid, opts.shown.wsurf, field, opts.contourStep || 0, on("terrain") && on("contour"))) peaks = true;   // 标高点占位：让地名与部队
       if (on("terrain") && on("contour") && opts.shown)   // 等高线注记**最后**占位：让地名、部队与标高点（线由地形渲染器画，故并 terrain 门）
         drawContourLabels(ctx, c2, meta, opts.shown.rule, opts.shown.grid, opts.shown.wsurf, field, opts.contourStep || 0);
+      if (opts.reshape) drawLineHandles(ctx, c2, opts.reshape);
     }
     /* 图页：网线先画、图廓外那段随后被纸盖住；纸与图廓线之后才是刻度字与屏幕 chrome（字在图里，不在纸上） */
     const rects = frameRectsPx(cam, meta);

@@ -28,7 +28,7 @@ export interface RiverGeom {
   pts: [number, number][]; w: number[]; g: number[];
   m: { base: [number, number][]; bw: number[]; bg: number[]; M: Meander } | null;
 }
-interface GeomHit { pts: unknown; ws: unknown; mz: unknown; wm: unknown; mk: string; G: RiverGeom; snap: Float64Array | null }
+interface GeomHit { pts: unknown; ws: unknown; mz: unknown; mzs: unknown; wm: unknown; mk: string; G: RiverGeom; snap: Float64Array | null }
 const geomMemo = new WeakMap<Edge, GeomHit>(), baseMemo = new WeakMap<Edge, GeomHit>();   // 带曲流的 · 只有底线的（同一条河两种都会被要，各记各的）
 /* 底线那份连点列与逐点宽的值一起记（[经, 纬…, 宽…]）、逐个比：原地换掉一个点也认得出。带曲流的照旧只认数组 */
 const snapOf = (raw: [number, number][], ws: unknown): Float64Array => {
@@ -50,7 +50,7 @@ const sameSnap = (a: Float64Array, raw: [number, number][], ws: unknown): boolea
 export function riverGeom(meta: Meta | undefined, e: Edge, meander = true): RiverGeom {
   const raw = e.pts!, mz = meander && !e.gen && Array.isArray(e.mz) && e.mz.length === raw.length ? e.mz : null, mk = `${(meta || {}).worldModel}|${kmPerDeg(meta)}`;
   const memo = mz ? geomMemo : baseMemo, hit = memo.get(e);
-  if (hit && hit.pts === raw && hit.ws === e.ws && hit.mz === mz && hit.wm === e.widthM && hit.mk === mk && (!hit.snap || sameSnap(hit.snap, raw, e.ws))) return hit.G;
+  if (hit && hit.pts === raw && hit.ws === e.ws && hit.mz === mz && hit.mzs === e.mzs && hit.wm === e.widthM && hit.mk === mk && (!hit.snap || sameSnap(hit.snap, raw, e.ws))) return hit.G;
   const src: [number, number][] = [raw[0]];
   for (let k = 1; k < raw.length; k++) {
     const x = raw[k][0], d = (meta || {}).worldModel === "flat" ? 0 : x - src[k - 1][0];
@@ -61,9 +61,9 @@ export function riverGeom(meta: Meta | undefined, e: Edge, meander = true): Rive
   const gOf = (v: number): number => v > 0 ? Math.min(v, wm > 0 ? wm : v) * dpm : 0;
   const w: number[] = [], g: number[] = [];
   for (let k = 0; k < pts.length; k++) { const v = ws ? ws[k] : wm; w.push(v); g.push(gOf(v)); }
-  const M = mz ? meanderOf(meta, pts, w, mz, meanderSeed(raw[0])) : null;
+  const M = mz ? meanderOf(meta, pts, w, mz, e.mzs ?? meanderSeed(raw[0])) : null;
   const G: RiverGeom = M ? { pts: M.pts, w: M.w, g: M.w.map(gOf), m: { base: pts, bw: w, bg: g, M } } : { pts, w, g, m: null };
-  memo.set(e, { pts: raw, ws: e.ws, mz, wm: e.widthM, mk, G, snap: mz ? null : snapOf(raw, e.ws) });
+  memo.set(e, { pts: raw, ws: e.ws, mz, mzs: e.mzs, wm: e.widthM, mk, G, snap: mz ? null : snapOf(raw, e.ws) });
   return G;
 }
 

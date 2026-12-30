@@ -8,7 +8,7 @@ import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { OP_KIND, OP_W } from "../core/constants.ts";
 import { tget } from "../core/util.ts";
 import { clearOpSel, deleteSelOp, editObject, isTacSig, opEdit, opSelSig, pickFaction, readOnlySig, worldSig } from "../app/state.ts";
-import { findOp, putSpan } from "../app/editops.ts";
+import { findOp, opLocked, putSpan } from "../app/editops.ts";
 import { FactionOptions, SpanOwn } from "./FormParts.tsx";
 import { opFacts } from "./opread.ts";
 
@@ -29,7 +29,7 @@ export function OpBox() {
   if (!hit) return null;
   const { op, ev } = hit;
   const tac = isTacSig.value, fixed = op.kind === "trail" || op.kind === "supply" || op.kind === "fire";
-  const ro = readOnlySig.value, locked = !ro && tac && op.kind === "attack";   // 旧战术图里的攻势线：照旧显示、能删、不能改
+  const ro = readOnlySig.value, locked = !ro && opLocked(world!.meta, op);
 
   const onHeadDown = (e: PointerEvent) => {
     const box = (e.currentTarget as HTMLElement).parentElement!;

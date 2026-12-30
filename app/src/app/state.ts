@@ -8,11 +8,11 @@
 import { batch, computed, effect, signal } from "@preact/signals";
 import { EDGE_STYLE, LAYERS, OP_KIND, PRESETS } from "../core/constants.ts";
 import { calOf, fmtT, fmtWhenForm, fmtWhenRange, parseWhenForm, ymdOverflow, type CalendarSpec } from "../core/calendar.ts";
-import { dragTo, fineTimesOf, phasesOf, playLand, playPlan, playTick, startsFine, stepTo, whenOver, yearRangeOf, type PlayPlan, type TimeSlots } from "../core/time.ts";
+import { activeAt, dragTo, fineTimesOf, phasesOf, playLand, playPlan, playTick, startsFine, stepTo, whenOver, yearRangeOf, type PlayPlan, type TimeSlots } from "../core/time.ts";
 import { normalizeWorld, type SampleKind } from "../core/world.ts";
 import { objectIssues, type ObjKind } from "../core/validate.ts";
 import { createHistory, terrKey } from "./history.ts";
-import { NEW_FACTION, addPhaseAt, factionPick, findOp, removeAsset, removeDecor, removeEdge, removeFaction, removeNode, removeOp, removePhaseAt, removeUnit, renamePhase } from "./editops.ts";
+import { NEW_FACTION, addPhaseAt, factionPick, findOp, opLocked, removeAsset, removeDecor, removeEdge, removeFaction, removeNode, removeOp, removePhaseAt, removeUnit, renamePhase } from "./editops.ts";
 import { loadTemplates, type CalTemplate } from "../data/calstore.ts";
 import type { Climate } from "../core/types.ts";
 import type { GeoMapping, GeoNewMap, GeoScan } from "../core/geojson.ts";
@@ -995,6 +995,14 @@ export function selectOp(id: string): void {
     selSig.value = hit.ev ? { kind: "node", id: hit.ev.id } : null;
   });
   opDirty = false;
+}
+/** 此刻能拖折点的那条线：选中的作战线或自由折线，在「选择」与「部队」工具里、图上又画着。画把手与按下去同读 */
+export function reshapeLine(): Edge | Op | null {
+  const w = worldSig.value, op = w && findOp(w, opSelSig.value)?.op;
+  if (!w || readOnlySig.value || opDrawSig.value || modeSig.value !== "edit" || !["select", "unit"].includes(editSubSig.value)) return null;
+  if (op) return layersSig.value.arrows !== false && !opLocked(w.meta, op) ? op : null;
+  const e = selEdge(w, selSig.value);
+  return e && Array.isArray(e.pts) && layersSig.value[e.type] !== false && activeAt(e, yearSig.value) ? e : null;
 }
 export function clearOpSel(): void {
   if (opSelSig.peek()) opSelSig.value = null;

@@ -110,6 +110,13 @@ describe("整球图把视野移过 ±180°：锚在图上的编辑示意跟着�
     ["画作战线", "#b0202a", () => { S.opDrawSig.value = { evId: null, kind: "attack" }; ptr.opStroke = { pts: [[174, 0], [-174, 2]], lastX: 0, lastY: 0 }; }],
     ["画河", EDGE_STYLE.river.color, () => { ptr.opStroke = { pts: [[174, 0], [-174, 2]], lastX: 0, lastY: 0, free: "river" }; }],
   ] as const) it(`${name}的预览`, () => { edit("select"); set(); bothSides(seen(G0, col)); });
+  it("选中那条线的折点；出图时不画", async () => {
+    const INK = "#3a2f22", w = { ...G0, edges: [{ id: "r", type: "road", pts: [[174, 0], [-174, 2]] }] } as World;
+    edit("select"); S.selSig.value = { kind: "edge", id: "r" };
+    bothSides(seen(w, INK));
+    marks = []; await exportPng(false, 1); assert.ok(marks.length > 0 && marks.every(m => m.stroke !== INK));
+    S.selSig.value = null; assert.deepEqual(seen(w, INK), [Infinity, -Infinity], "没选中就没有");
+  });
   it("量距", () => { S.modeSig.value = "measure"; S.routePtsSig.value = [{ lon: 174, lat: 0 }, { lon: -174, lat: 2 }]; bothSides(seen(G0, "#b0202a")); });
 });
 

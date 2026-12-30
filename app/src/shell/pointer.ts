@@ -20,19 +20,20 @@ import { edgeLenKm, polylineKm, simplifyLine } from "../core/geometry.ts";
 import { pickEdge, pickNode, pickOp, nodesInBox, layerOn } from "../render/overlay.ts";
 import { FACE_HANDLE_PX, pickFacingHandle, pickRangeHandle, unitsInBox, type RingHit } from "../render/units.ts";
 import { pickUnit, unitSelSet, type UnitHit } from "../render/unitlayout.ts";
+import { pickLineHandle } from "../render/linehandles.ts";
 import { bearingDeg, isCmd, unitForce, unitMoraleAt, unitOrg, unitPos, unitsForce, unitStateAt, unitOrgAt, unitFactionAt } from "../core/units.ts";
 import { pickDecor, decorIdsInRadius, decorsInBox, ecoForeignIdsInDisc } from "../render/decor.ts";
-import { worldSig, yearSig, selSig, hoverSig, layersSig, selNode, selEdge, selUnit, selMembers,
+import { worldSig, yearSig, selSig, hoverSig, layersSig, selNode, selUnit, selMembers,
   modeSig, editSubSig, linkTypeSig, linkFromSig, linkFreeNow, noteMarkSig, isTacSig, setRailTool, pickEditSub, showToast,
   inspEditSig, settingsSig, closeSettings, loadStageSig, helpOpenSig, calOverlaySig, geoImportSig, prefsOpenSig, importOpenSig, demImportSig, closeDemImport, saveConflictSig, togglePlay, stopPlay,
-  opDrawSig, opSelSig, selectOp, clearOpSel, cancelOpDraw, routePtsSig,
+  opDrawSig, opSelSig, selectOp, clearOpSel, cancelOpDraw, reshapeLine, routePtsSig,
   addTypeSig, paintFactionSig, paintLayerSig, paintTerrainSig, terrainAxisSig, terrainAxisOf, climPaintSig, decorKindSig, decorSizeSig,
   brushSizeSig, brushEraseSig, decorEraseSig, decorEraseRadiusPx, eraNewSig, heightStepMSig, heightWiping, upliftPeakMSig, upliftModeSig, upliftModeOf, basinFloorMSig,
   mutateWorld, mutateWorldLive, pushHistoryOnce, beginStroke, endStroke, cancelStep, undoWorld, redoWorld,
   deleteNodeAt, deleteUnitAt, deleteEdgeAt, deleteDecorAt, deleteSelOp, rangeSig,
   type EditSub, type Sel, watersSig }
   from "../app/state.ts";
-import { addNode, addEdge, addEvent, addFreeEdge, addLabel, addOp, addDecor, addAsset, applyEra, eraSpan, hideDecor, removeNode,
+import { addLinePoint, dragLinePoint, dropLinePoint, type LineSpot, addNode, addEdge, addEvent, addFreeEdge, addLabel, addOp, addDecor, addAsset, applyEra, eraSpan, hideDecor, removeNode,
   removeDecor, removeUnit, setUnitWaypoint, setUnitRing, setUnitFacing, setNodeRangeKm, setNodeVision, moveNode, moveDecor, dataLon, paintTerrainPath, paintHeightPath, wipeHeightPath, paintUpliftPath, paintClimatePath, type TerrainStroke }
   from "../app/editops.ts";
 import { poolGet } from "../app/stamps.ts";
@@ -66,6 +67,13 @@ interface MoveDrag extends ObjDrag { sx: number; sy: number; t: number;
 type RangeDrag = RingHit & ObjDrag;
 /** 拖朝向箭头尖：旋转中心＝部队位置；记号中心、杆起点离它多远、一倍箭头多长（屏幕 px，按下那一刻的）用来把光标距离折成长短倍数 */
 type FacingDrag = { id: string; lon: number; lat: number; mx: number; my: number; ext: number; len1: number } & ObjDrag;
+/** 拖选中那条线的折点（mid＝段中间的小点：拖开就先添一个折点）：was＝拖开那一刻的全部点，sx / sy＝按下处的经纬 */
+type PointDrag = LineSpot & { mid: boolean; sx: number; sy: number; was: readonly [number, number][] } & ObjDrag;
+/** 左键（平移还可以是中键）按着的这一下在做什么。同一时刻只有一样：起手只经 begin，打断只经 abortDrags，退回只经 cancelGesture */
+type Gesture = { kind: "pan" } & PanDrag | { kind: "line" } & OpStroke | { kind: "paint" } & PaintStroke | { kind: "decor" } & DecorStroke
+  | { kind: "terrain"; lastX: number; lastY: number; sum: TerrainStroke } | { kind: "box" } & BoxSel | { kind: "move" } & MoveDrag
+  | { kind: "range" } & RangeDrag | { kind: "facing" } & FacingDrag | { kind: "point" } & PointDrag
+  | { kind: "link"; fromId: string; x: number; y: number; moved: boolean } | { kind: "click"; x: number; y: number; moved: boolean };
 
 /** frame 每帧只读的交互视图（画线预览/框选矩形/笔刷环定位共用） */
 export interface PointerView {
@@ -158,13 +166,15 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     if (hoverSig.peek()) hoverSig.value = null;
   });
 
-  let drag: PanDrag | null = null, moveDrag: MoveDrag | null = null,
-    paintStroke: PaintStroke | null = null, opStroke: OpStroke | null = null,
-    terrainStroke: { lastX: number; lastY: number; sum: TerrainStroke } | null = null, decorStroke: DecorStroke | null = null,
-    boxSel: BoxSel | null = null, rangeDrag: RangeDrag | null = null, facingDrag: FacingDrag | null = null,
-    mxy: [number, number] | null = null;
-  let spaceHeld = false, linkDrag: { fromId: string; x: number; y: number; moved: boolean } | null = null,
-    clickTrack: { x: number; y: number; moved: boolean } | null = null, nudgeT = 0,
+  let gest: Gesture | null = null, mxy: [number, number] | null = null;
+  /** 起手：指针抓在画布上，直到松手或打断 */
+  const begin = (g: Gesture, e: PointerEvent, cursor?: string): void => {
+    gest = g;
+    canvas.setPointerCapture(e.pointerId);
+    if (cursor) canvas.style.cursor = cursor;
+  };
+  const beginBox = (e: PointerEvent, decorOnly?: boolean): void => begin({ kind: "box", x0: e.offsetX, y0: e.offsetY, x1: e.offsetX, y1: e.offsetY, moved: false, decorOnly }, e);
+  let spaceHeld = false, nudgeT = 0,
     struck: [boolean, boolean] = [false, false],            // 最近两次按下各点中了对象没有（览态双击据此放不放大）
     ecoSprayLast: { x: number; y: number } | null = null,   // 生态笔播撒印章的上次落点（按间距节流，避免每帧堆章）
     ecoSweepLast: { x: number; y: number } | null = null;   // 生态笔异生态扫除的上次位置（O(布景数)/次，不能每个插值点都跑一遍）
@@ -237,10 +247,9 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     return true;
   };
   /** 起平移。click＝没拖开就松手算点击 */
-  const startPan = (e: PointerEvent, click = false): void => {
+  const startPan = (e: PointerEvent, click = false, cursor?: string): void => {
     const x = e.clientX, y = e.clientY, seen = { ...ctx.view };
-    drag = { x, y, lon0: seen.lon0, lat0: seen.lat0, px: x, py: y, seen, downX: x, downY: y, click };
-    canvas.setPointerCapture(e.pointerId);
+    begin({ kind: "pan", x, y, lon0: seen.lon0, lat0: seen.lat0, px: x, py: y, seen, downX: x, downY: y, click }, e, cursor);
   };
   /* 圈手柄的门＝与 drawRanges 同一道 layerOn（含 tacOnly）而不是生开关：ranges/vision 都标了
      tacOnly，战略图上整体不画，用生开关就留下一圈看不见却拖得动的热区——按下即静默改写半径。
@@ -290,11 +299,9 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     const cosK = viewCosK(c);
     return Math.max(0.05, brushDabStepDeg(cellDeg, R) * cosK / c.degPerPx);
   };
-  const paintPath = (pts: readonly [number, number][]): void => {
-    if (!paintStroke) return;
+  const paintPath = ({ fid, idx, mask }: PaintStroke, pts: readonly [number, number][]): void => {
     // 档位→格半径 R 在 core/brush 一处折算（笔刷函数仍收 size=R+1 的格语义，几何与既有测试不动）
     const size = brushRadiusCells(ctx.meta, "paint", brushSizeSig.value) + 1;
-    const { fid, idx, mask } = paintStroke;
     let hit = false;
     for (const [x, y] of pts) {
       const ll = unproject(cam(), x, y);
@@ -330,14 +337,13 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
   };
   const flushRebuild = (): void => { if (rebuildTimer !== undefined) rebuildNow(); };
   /** 收地形笔：补欠的重建、回收空笔；地貌笔清掉了手雕高程就报数（否则整片雕痕无声消失） */
-  const endTerrainStroke = (): void => {
-    const n = terrainStroke ? terrainStroke.sum.n : 0;
-    terrainStroke = null; flushRebuild(); endStroke();
+  const endTerrainStroke = ({ n }: TerrainStroke): void => {
+    flushRebuild(); endStroke();
     if (n) showToast(`本笔复位了 ${n} 处手雕高程（${eraSpan(eraNewSig.peek()) ? "只在新画的时段里，时段之外原样" : "地貌笔会清掉笔下的高程涂改"}）`, { undo: true });
   };
   /** 高程页的造山 / 造盆地：只改草稿（地形等点「应用」） */
   const drafting = (): boolean => terrainAxisOf(terrainAxisSig.peek(), isTacSig.peek()) === "height" && upliftModeOf(upliftModeSig.peek(), ctx.meta) !== "sculpt";
-  const terrainPath = (pts: readonly [number, number][]): void => {
+  const terrainPath = (sum: TerrainStroke, pts: readonly [number, number][]): void => {
     const grid = ctx.grid;
     if (!grid) return;
     let changed = false;
@@ -359,10 +365,10 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     mutateWorldLive(w => {
       changed = draft
         ? paintUpliftPath(w, grid, yearSig.peek(), path, upliftModeOf(upliftModeSig.peek(), ctx.meta) === "floor" ? { floorM: basinFloorMSig.peek() } : { peakM: upliftPeakMSig.peek() }, R + 1, brushEraseSig.peek(), eraNewSig.peek())
-        : wipe ? wipeHeightPath(w, grid, yearSig.peek(), path, R + 1, eraNewSig.peek(), terrainStroke?.sum)
+        : wipe ? wipeHeightPath(w, grid, yearSig.peek(), path, R + 1, eraNewSig.peek(), sum)
         : axis === "height"
-        ? paintHeightPath(w, grid, path, brushEraseSig.peek() ? -dhAbs : dhAbs, R + 1, eraNewSig.peek(), terrainStroke?.sum)
-        : paintTerrainPath(w, grid, yearSig.peek(), path, paintTerrainSig.value, R + 1, brushEraseSig.value, eraNewSig.peek(), axis, terrainStroke?.sum);
+        ? paintHeightPath(w, grid, path, brushEraseSig.peek() ? -dhAbs : dhAbs, R + 1, eraNewSig.peek(), sum)
+        : paintTerrainPath(w, grid, yearSig.peek(), path, paintTerrainSig.value, R + 1, brushEraseSig.value, eraNewSig.peek(), axis, sum);
       return changed;
     });
     if (changed && !draft) rebuildSoon();   // overrides 变了→重建网格与高程场（undo 靠 terrKey 重建）；整条路径只重建一次、连笔按耗时节流
@@ -532,33 +538,25 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     const ll0 = unproject(cam(), e.offsetX, e.offsetY);
     const T = yearSig.peek();
     const alive = (o: { id: string; lon0: number; lat0: number } | null): o is { id: string; lon0: number; lat0: number } => !!o;
-    moveDrag = { sx: ll0[0], sy: ll0[1], t: T, pushed: false, x0: e.offsetX, y0: e.offsetY, next,
+    begin({ kind: "move", sx: ll0[0], sy: ll0[1], t: T, pushed: false, x0: e.offsetX, y0: e.offsetY, next,
       orig: nodeIds.map(id => { const nd = world.nodes.find(n => n.id === id); return nd ? { id, lon0: nd.lon, lat0: nd.lat } : null; }).filter(alive),
       uorig: unitIds.map(id => {
         const un = (world.units || []).find(x => x.id === id), p = un && unitPos(ctx.meta, un, T);
         return p ? { id, lon0: p.lon, lat0: p.lat } : null;
       }).filter(alive),
-      dorig: decorIds.map(id => { const d = (world.decor || []).find(x => x.id === id); return d ? { id, lon0: d.lon, lat0: d.lat } : null; }).filter(alive) };
-    canvas.style.cursor = "move";
-    canvas.setPointerCapture(e.pointerId);
+      dorig: decorIds.map(id => { const d = (world.decor || []).find(x => x.id === id); return d ? { id, lon0: d.lon, lat0: d.lat } : null; }).filter(alive) }, e, "move");
   };
   canvas.addEventListener("pointerdown", e => {
     tip.style.display = "none";   // 拖动/绘制期间不出速览
     /* 检查器里正敲着的格先提交：浏览器要到这个事件之后才移走焦点，那时选中已换、表单已撤，或正插在笔画中途 */
     const typing = document.activeElement as HTMLElement | null;
     if (typing && /^(INPUT|TEXTAREA|SELECT)$/.test(typing.tagName)) typing.blur();
+    if (gest) abortDrags();   // 上一下还没收（按着左键又按中键、第二根手指）：先收住，否则松开的是这一下、收掉的是那一下
     const world = worldSig.value;
     // 中键=拖动地图（任何模式，v0.14）
     if (e.button === 1) {
       e.preventDefault();
-      /* ⚠ 先收干净一切进行中的拖/笔态再起平移（同 pointercancel 语义：换视角＝收笔，已落笔迹保留）。
-         缺这一句时链条是：中键按下不碰 paintStroke → 松开中键的 pointerup 撞上靠前的
-         `if (paintStroke) { …; return; }` 把笔画替收了，而清 drag 的分支在整个 handler 最末、
-         永远走不到 → 左键还按着，pointermove 里笔态已空、落进平移分支，**画布跟着鼠标漂**，
-         直到松开左键才停（`buttons===0` 的悬挂自愈守卫此时也不触发，因为左键没松）。 */
-      abortDrags();
-      startPan(e);
-      canvas.style.cursor = "grabbing";
+      startPan(e, false, "grabbing");
       return;
     }
     if (e.button !== 0) return;   // 右键动作走 contextmenu
@@ -566,29 +564,24 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     // Space+左键拖=平移（绘图软件惯例，任何模式，v0.14）
     if (spaceHeld) {
       e.preventDefault();
-      startPan(e);
-      canvas.style.cursor = "grabbing";
+      startPan(e, false, "grabbing");
       return;
     }
     /* 按在图廓外：浏览态照常拖动平移（松手不算点击），其余工具一概不理。起笔在图内的线可以画出图廓，被遮罩裁掉 */
     if (!onMap(e.offsetX, e.offsetY)) {
-      if (modeSig.value === "browse") {
-        startPan(e);
-      }
+      if (modeSig.value === "browse") startPan(e);
       return;
     }
     // 作战线绘制态（模态，覆盖任何编辑子工具）：按住拖一笔成线
     if (world && modeSig.value === "edit" && opDrawSig.value) {
       const ll = unproject(cam(), e.offsetX, e.offsetY);
-      opStroke = { pts: [[+dataLon(ctx.meta, ll[0]).toFixed(4), +ll[1].toFixed(4)]], lastX: e.offsetX, lastY: e.offsetY };
-      canvas.setPointerCapture(e.pointerId);
+      begin({ kind: "line", pts: [[+dataLon(ctx.meta, ll[0]).toFixed(4), +ll[1].toFixed(4)]], lastX: e.offsetX, lastY: e.offsetY }, e);
       return;
     }
     // 自由画线：河流 / 工事，与「手画」的道路 / 轨道 / 商路，按住拖一笔成线（镜像作战线画线，不必锚地点）
     if (world && modeSig.value === "edit" && editSubSig.value === "link" && linkFreeNow()) {
       const ll = unproject(cam(), e.offsetX, e.offsetY);
-      opStroke = { pts: [snapNode(e) || [+dataLon(ctx.meta, ll[0]).toFixed(4), +ll[1].toFixed(4)]], lastX: e.offsetX, lastY: e.offsetY, free: linkTypeSig.value };
-      canvas.setPointerCapture(e.pointerId);
+      begin({ kind: "line", pts: [snapNode(e) || [+dataLon(ctx.meta, ll[0]).toFixed(4), +ll[1].toFixed(4)]], lastX: e.offsetX, lastY: e.offsetY, free: linkTypeSig.value }, e);
       return;
     }
     // Alt+点=取样（吸管：地形/布景/涂域派系）
@@ -613,24 +606,21 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
       paintLayerSig.value = idx;
       const pd = paintStep(ctx.meta);
       const f2 = worldSig.peek()!.factions.find(x => x.id === fid);
-      paintStroke = { mask: maskFromLayer(ctx.meta, f2!.paint![idx], pd), fid, idx, lastX: e.offsetX, lastY: e.offsetY };
-      canvas.setPointerCapture(e.pointerId);
-      paintPath([[e.offsetX, e.offsetY]]);
+      const st: PaintStroke = { mask: maskFromLayer(ctx.meta, f2!.paint![idx], pd), fid, idx, lastX: e.offsetX, lastY: e.offsetY };
+      begin({ kind: "paint", ...st }, e);
+      paintPath(st, [[e.offsetX, e.offsetY]]);
       return;
     }
     if (world && modeSig.value === "edit" && editSubSig.value === "terrain") {
       beginStroke();                              // 一笔=一步撤销（undo 按 terrKey 重建网格；收笔回收空笔）
-      terrainStroke = { lastX: e.offsetX, lastY: e.offsetY, sum: { n: 0 } };
+      const sum: TerrainStroke = { n: 0 };
+      begin({ kind: "terrain", lastX: e.offsetX, lastY: e.offsetY, sum }, e);
       ecoSprayLast = ecoSweepLast = null;         // 新笔重置播撒/扫除节流，首落即撒即扫
-      canvas.setPointerCapture(e.pointerId);
-      terrainPath([[e.offsetX, e.offsetY]]);
+      terrainPath(sum, [[e.offsetX, e.offsetY]]);
       return;
     }
     if (world && modeSig.value === "edit" && editSubSig.value === "decor") {
-      if (e.shiftKey) {   // Shift+拖=框选布景（只圈布景，与选择工具的全选框区分）
-        boxSel = { x0: e.offsetX, y0: e.offsetY, x1: e.offsetX, y1: e.offsetY, moved: false, decorOnly: true };
-        canvas.setPointerCapture(e.pointerId); return;
-      }
+      if (e.shiftKey) { beginBox(e, true); return; }   // Shift+拖=框选布景（只圈布景，与选择工具的全选框区分）
       const dd = selSig.value?.kind === "multi" ? decorAt(world, e.offsetX, e.offsetY) : null;
       if (dd && inGroup("decor", dd.id)) { startMoveDrag("decor", dd.id, e); return; }   // 按住框选中的布景成员=整组拖移
       const erase = brushEraseSig.value, kind = decorKindSig.value;
@@ -639,9 +629,15 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
         return;
       }
       beginStroke();                              // 一笔=一步撤销（收笔回收空笔，如橡皮扫空白）
-      decorStroke = { erase, lastX: e.offsetX, lastY: e.offsetY };
+      begin({ kind: "decor", erase, lastX: e.offsetX, lastY: e.offsetY }, e);
       if (erase) decorEraseSweep(e.offsetX, e.offsetY); else decorPlace(e.offsetX, e.offsetY);
-      canvas.setPointerCapture(e.pointerId);
+      return;
+    }
+    const line = world && reshapeLine(), dot = line && pickLineHandle(cam(), ctx.meta, line, e.offsetX, e.offsetY);
+    if (dot) {
+      stopPlay();   // 播放中拖：冻结时刻，线不随播放隐去
+      const ll = unproject(cam(), e.offsetX, e.offsetY);
+      begin({ kind: "point", k: dot.k, lo: dot.lo, hi: dot.hi, mid: dot.mid, sx: ll[0], sy: ll[1], was: line!.pts!, pushed: false, x0: e.offsetX, y0: e.offsetY }, e, "move");
       return;
     }
     // 视野/火力圈半径手柄（编辑·选择/部队工具，仅选中对象的圈显示手柄）：按住拖=调半径，一次拖动=一步撤销
@@ -654,67 +650,67 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
         const fh = hu && unitPickable() ? pickFacingHandle(cam(), ctx.meta, world, yearSig.value, e.offsetX, e.offsetY, hu, unitSel()) : null;
         if (fh) {
           stopPlay();   // 播放中转向：冻结时刻，阵位不随播放漂移（同半径手柄之规）
-          facingDrag = { id: fh.id, lon: fh.lon, lat: fh.lat, mx: fh.mx, my: fh.my, ext: fh.ext, len1: fh.len1, pushed: false, x0: e.offsetX, y0: e.offsetY };
-          canvas.style.cursor = "grabbing"; canvas.setPointerCapture(e.pointerId);
+          begin({ kind: "facing", id: fh.id, lon: fh.lon, lat: fh.lat, mx: fh.mx, my: fh.my, ext: fh.ext, len1: fh.len1, pushed: false, x0: e.offsetX, y0: e.offsetY }, e, "grabbing");
           return;
         }
         const rh = pickRangeHandle(cam(), ctx.meta, world, yearSig.value, e.offsetX, e.offsetY, hu, hn, rangeGate());
         if (rh) {
           stopPlay();   // 播放中拖半径：冻结时刻，圈心不随播放漂移
-          rangeDrag = { ...rh, pushed: false, x0: e.offsetX, y0: e.offsetY };
-          canvas.style.cursor = "ew-resize"; canvas.setPointerCapture(e.pointerId);
+          begin({ kind: "range", ...rh, pushed: false, x0: e.offsetX, y0: e.offsetY }, e, "ew-resize");
           return;
         }
       }
     }
     // 部队工具：按住部队拖动=记录/改写当前时刻位置；Shift+拖=框选；按住框选成员=整体拖移
     if (world && modeSig.value === "edit" && editSubSig.value === "unit") {
-      if (e.shiftKey) {
-        boxSel = { x0: e.offsetX, y0: e.offsetY, x1: e.offsetX, y1: e.offsetY, moved: false };
-        canvas.setPointerCapture(e.pointerId);
-        return;
-      }
+      if (e.shiftKey) { beginBox(e); return; }
       if (pressUnit(world, e)) return;
     }
     if (world && modeSig.value === "edit" && editSubSig.value === "select") {
-      // Shift+拖=强制框选（压过元素拾取，v0.14）
-      if (e.shiftKey) {
-        boxSel = { x0: e.offsetX, y0: e.offsetY, x1: e.offsetX, y1: e.offsetY, moved: false };
-        canvas.setPointerCapture(e.pointerId);
-        return;
-      }
+      if (e.shiftKey) { beginBox(e); return; }   // Shift+拖=强制框选（压过元素拾取，v0.14）
       if (pressUnit(world, e)) return;   // 部队优先于地点（框小、常压在地点上层）
       const hit = pickNode(cam(), ctx.meta, world, yearSig.value, e.offsetX, e.offsetY, pickGate());
       if (hit) { startMoveDrag("node", hit.id, e); return; }
       const dd = decorAt(world, e.offsetX, e.offsetY);
       if (dd) { startMoveDrag("decor", dd.id, e); return; }
-      // 空白处拖动=框选（v0.14 编辑·选择默认；平移走 空格/中键/WASD）
-      boxSel = { x0: e.offsetX, y0: e.offsetY, x1: e.offsetX, y1: e.offsetY, moved: false };
-      canvas.setPointerCapture(e.pointerId);
+      beginBox(e);   // 空白处拖动=框选（v0.14 编辑·选择默认；平移走 空格/中键/WASD）
       return;
     }
     if (world && modeSig.value === "edit" && editSubSig.value === "link") {
       const hit = pickNode(cam(), ctx.meta, world, yearSig.value, e.offsetX, e.offsetY, pickGate());
       if (hit) {
         if (stepLink(hit.id)) return;             // 第二点：成线并收起起点（点击-点击路径）
-        linkDrag = { fromId: hit.id, x: e.clientX, y: e.clientY, moved: false };   // 起点：可拖到另一地点成线
-        canvas.setPointerCapture(e.pointerId);
+        begin({ kind: "link", fromId: hit.id, x: e.clientX, y: e.clientY, moved: false }, e);   // 起点：可拖到另一地点成线
         return;
       }
     }
     if (modeSig.value === "browse") {
-      if (world && e.shiftKey) {                  // Shift+拖=框选（浏览）
-        boxSel = { x0: e.offsetX, y0: e.offsetY, x1: e.offsetX, y1: e.offsetY, moved: false };
-        canvas.setPointerCapture(e.pointerId);
-        return;
-      }
+      if (world && e.shiftKey) { beginBox(e); return; }   // Shift+拖=框选（浏览）
       startPan(e, true);   // 左键拖=平移（网页地图惯例）
       return;
     }
     // 量距/行军/编辑其余工具：空白按下只作点击追踪（不平移，v0.14）
-    clickTrack = { x: e.clientX, y: e.clientY, moved: false };
-    canvas.setPointerCapture(e.pointerId);
+    begin({ kind: "click", x: e.clientX, y: e.clientY, moved: false }, e);
   });
+  /** 没按着时的移动：浮签与光标形状（编辑态悬在选中对象的手柄上＝可拖，览态悬在点得中的东西上＝手型，其余交还样式表） */
+  const hover = (e: PointerEvent): void => {
+    const world = worldSig.value, inside = onMap(e.offsetX, e.offsetY);
+    let want = "";
+    const line = inside ? reshapeLine() : null;
+    if (line && pickLineHandle(cam(), ctx.meta, line, e.offsetX, e.offsetY)) want = "move";
+    else if (world && modeSig.value === "edit" && ["select", "unit"].includes(editSubSig.value)) {
+      const sv = selSig.value;
+      const hu = sv && sv.kind === "unit" ? sv.id : null, hn = sv && sv.kind === "node" ? sv.id : null;
+      const over = inside && (hu || hn) && pickRangeHandle(cam(), ctx.meta, world, yearSig.value, e.offsetX, e.offsetY, hu, hn, rangeGate());
+      const overF = inside && !over && hu && unitPickable() && pickFacingHandle(cam(), ctx.meta, world, yearSig.value, e.offsetX, e.offsetY, hu, unitSel());
+      want = over ? "ew-resize" : overF ? "grab" : "";
+    }
+    const h = world && inside ? pickNode(cam(), ctx.meta, world, yearSig.value, e.offsetX, e.offsetY, pickGate()) : null;
+    hoverSig.value = h;
+    if (spaceHeld) return;   // 按着空格是平移的手型，别抹掉
+    const tipOn = updateTip(e.offsetX, e.offsetY, h);
+    canvas.style.cursor = tipOn && modeSig.peek() === "browse" ? "pointer" : want;
+  };
   canvas.addEventListener("pointermove", e => {
     mxy = [e.offsetX, e.offsetY];
     {   // 底栏经纬度（v0.14 fmtLon/coordDec：深放大 4 位小数）+ 光标高程（场双线性×标定——与渲染面/等高线同源）
@@ -748,212 +744,197 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     }
     /* 拖态悬挂自愈：拖拽中弹 confirm()/alert() 会吞掉 pointerup——按键已全松而拖态仍在时，
        按 pointercancel 语义中止（只清态不成交），免得松手后的悬停继续改写世界（2026-07-16 P3）。 */
-    if (e.buttons === 0 && (drag || gestureOn())) abortDrags();
-    if (opStroke) {
-      if (Math.hypot(e.offsetX - opStroke.lastX, e.offsetY - opStroke.lastY) >= 7) {
+    if (e.buttons === 0 && gest) abortDrags();
+    const g = gest;
+    if (!g) { hover(e); return; }
+    switch (g.kind) {
+      case "line":
+        if (Math.hypot(e.offsetX - g.lastX, e.offsetY - g.lastY) >= 7) {
+          const ll = unproject(cam(), e.offsetX, e.offsetY);
+          g.pts.push([+dataLon(ctx.meta, ll[0]).toFixed(4), +ll[1].toFixed(4)]);
+          g.lastX = e.offsetX; g.lastY = e.offsetY;
+        }
+        return;
+      case "paint": {   // 三种笔刷一律沿**路径**落笔（见 strokePath 头注），不再只落当前一点
+        const R = brushRadiusCells(ctx.meta, "paint", brushSizeSig.value);
+        paintPath(g, strokePath(e, g.lastX, g.lastY, dabStepPx(g.mask.pd, R)));
+        g.lastX = e.offsetX; g.lastY = e.offsetY;
+        return;
+      }
+      case "terrain": {
+        const axis = terrainAxisOf(terrainAxisSig.peek(), isTacSig.peek()), clim = axis === "clim";
+        const R = brushRadiusCells(ctx.meta, clim ? "clim" : "terrain", brushSizeSig.value);
+        /* 雕刻与擦回原样自己沿直线走（editops.sweepCells），只要事件报的那几个点：补插有个数上限，小笔快拖会丢尾巴 */
+        const gap = axis === "height" && !drafting() ? 1e9 : dabStepPx(clim ? zoneStep(ctx.meta) : ctx.grid ? ctx.grid.step : 1, R);
+        terrainPath(g.sum, strokePath(e, g.lastX, g.lastY, gap));
+        g.lastX = e.offsetX; g.lastY = e.offsetY;
+        return;
+      }
+      case "decor": {
+        /* 印章/橡皮沿路径按间距推进：lastX/Y 记的是上一次**真落章/真扫除**的位置，故快拖时
+           一次 move 会补齐好几枚（原先每个 move 至多一枚＝拖快了就稀稀拉拉）。 */
+        const sp = g.erase ? Math.max(6, decorEraseRadiusPx() * 0.9) : Math.max(16, 24 * decorSizeSig.value);
+        for (const [x, y] of strokePath(e, g.lastX, g.lastY, sp)) {
+          if (Math.hypot(x - g.lastX, y - g.lastY) < sp) continue;
+          if (g.erase) decorEraseSweep(x, y); else decorPlace(x, y);
+          g.lastX = x; g.lastY = y;
+        }
+        return;
+      }
+      case "box":
+        g.x1 = e.offsetX; g.y1 = e.offsetY;
+        if (Math.abs(g.x1 - g.x0) + Math.abs(g.y1 - g.y0) > 4) g.moved = true;
+        return;
+      case "move": {
+        if (!armDrag(g, e)) return;   // 一次拖动=一步撤销；未越死区：这一按下退化为纯点选（点选部队不该改行军路线）
+        const ll = unproject(cam(), e.offsetX, e.offsetY), dLon = ll[0] - g.sx, dLat = ll[1] - g.sy;
+        mutateWorldLive(w => {
+          for (const o of g.orig) moveNode(w, o.id, o.lon0 + dLon, o.lat0 + dLat);
+          for (const o of g.uorig) setUnitWaypoint(w, o.id, g.t, o.lon0 + dLon, o.lat0 + dLat);
+          for (const o of g.dorig) moveDecor(w, o.id, o.lon0 + dLon, o.lat0 + dLat);
+        });
+        return;
+      }
+      case "facing": {
+        if (!armDrag(g, e)) return;   // 点选阵位的手抖不该转向
         const ll = unproject(cam(), e.offsetX, e.offsetY);
-        opStroke.pts.push([+dataLon(ctx.meta, ll[0]).toFixed(4), +ll[1].toFixed(4)]);
-        opStroke.lastX = e.offsetX; opStroke.lastY = e.offsetY;
+        const deg = bearingDeg(ctx.meta, g.lon, g.lat, dataLon(ctx.meta, ll[0]), ll[1]);   // 朝向＝部队位置指向光标
+        /* 长短＝光标离记号多远，扣掉杆起点与手柄在箭头尖外的那一截，按一倍箭头折成倍数（setUnitFacing 钳进 ARR_L） */
+        const L = (Math.hypot(e.offsetX - g.mx, e.offsetY - g.my) - g.ext - FACE_HANDLE_PX) / g.len1;
+        if (deg != null) mutateWorldLive(w => setUnitFacing(w, g.id, yearSig.peek(), deg, L));
+        return;
       }
-      return;
-    }
-    if (paintStroke) {   // 三种笔刷一律沿**路径**落笔（见 strokePath 头注），不再只落当前一点
-      const R = brushRadiusCells(ctx.meta, "paint", brushSizeSig.value);
-      paintPath(strokePath(e, paintStroke.lastX, paintStroke.lastY, dabStepPx(paintStroke.mask.pd, R)));
-      paintStroke.lastX = e.offsetX; paintStroke.lastY = e.offsetY;
-      return;
-    }
-    if (terrainStroke) {
-      const axis = terrainAxisOf(terrainAxisSig.peek(), isTacSig.peek()), clim = axis === "clim";
-      const R = brushRadiusCells(ctx.meta, clim ? "clim" : "terrain", brushSizeSig.value);
-      /* 雕刻与擦回原样自己沿直线走（editops.sweepCells），只要事件报的那几个点：补插有个数上限，小笔快拖会丢尾巴 */
-      const gap = axis === "height" && !drafting() ? 1e9 : dabStepPx(clim ? zoneStep(ctx.meta) : ctx.grid ? ctx.grid.step : 1, R);
-      terrainPath(strokePath(e, terrainStroke.lastX, terrainStroke.lastY, gap));
-      terrainStroke.lastX = e.offsetX; terrainStroke.lastY = e.offsetY;
-      return;
-    }
-    if (decorStroke) {
-      /* 印章/橡皮沿路径按间距推进：lastX/Y 记的是上一次**真落章/真扫除**的位置，故快拖时
-         一次 move 会补齐好几枚（原先每个 move 至多一枚＝拖快了就稀稀拉拉）。 */
-      const sp = decorStroke.erase ? Math.max(6, decorEraseRadiusPx() * 0.9) : Math.max(16, 24 * decorSizeSig.value);
-      for (const [x, y] of strokePath(e, decorStroke.lastX, decorStroke.lastY, sp)) {
-        if (Math.hypot(x - decorStroke.lastX, y - decorStroke.lastY) < sp) continue;
-        if (decorStroke.erase) decorEraseSweep(x, y); else decorPlace(x, y);
-        decorStroke.lastX = x; decorStroke.lastY = y;
+      case "range": {
+        if (!armDrag(g, e)) return;
+        const ll = unproject(cam(), e.offsetX, e.offsetY);
+        const km = distKm(ctx.meta, g.lon, g.lat, dataLon(ctx.meta, ll[0]), ll[1]);   // 半径=圈心到光标的地理距离（球面周期化，跨拷贝安全）
+        mutateWorldLive(w => typeof g.ring === "number"
+          ? setNodeRangeKm(w, g.id, g.ring, km)   // 地点火力圈（钳底不删）
+          : g.owner === "node" ? setNodeVision(w, g.id, km)   // 地点视野（拖近零清除）
+          : setUnitRing(w, g.id, g.ring, km, yearSig.peek()));    // 部队视野/火力：改当刻生效的那一处（拖近零清除）
+        return;
       }
-      return;
-    }
-    if (boxSel) {
-      boxSel.x1 = e.offsetX; boxSel.y1 = e.offsetY;
-      if (Math.abs(boxSel.x1 - boxSel.x0) + Math.abs(boxSel.y1 - boxSel.y0) > 4) boxSel.moved = true;
-      return;
-    }
-    if (moveDrag) {
-      if (!armDrag(moveDrag, e)) return;   // 一次拖动=一步撤销；未越死区：这一按下退化为纯点选（点选部队不该改行军路线）
-      const ll = unproject(cam(), e.offsetX, e.offsetY);
-      const dLon = ll[0] - moveDrag.sx, dLat = ll[1] - moveDrag.sy;
-      const md = moveDrag;
-      mutateWorldLive(w => {
-        for (const o of md.orig) moveNode(w, o.id, o.lon0 + dLon, o.lat0 + dLat);
-        for (const o of md.uorig) setUnitWaypoint(w, o.id, md.t, o.lon0 + dLon, o.lat0 + dLat);
-        for (const o of md.dorig) moveDecor(w, o.id, o.lon0 + dLon, o.lat0 + dLat);
-      });
-      return;
-    }
-    if (facingDrag) {
-      if (!armDrag(facingDrag, e)) return;   // 一次拖动=一步撤销（越死区才算拖动；点选阵位的手抖不该转向）
-      const ll = unproject(cam(), e.offsetX, e.offsetY);
-      const fd = facingDrag;
-      const deg = bearingDeg(ctx.meta, fd.lon, fd.lat, dataLon(ctx.meta, ll[0]), ll[1]);   // 朝向＝部队位置指向光标
-      /* 长短＝光标离记号多远，扣掉杆起点与手柄在箭头尖外的那一截，按一倍箭头折成倍数（setUnitFacing 钳进 ARR_L） */
-      const L = (Math.hypot(e.offsetX - fd.mx, e.offsetY - fd.my) - fd.ext - FACE_HANDLE_PX) / fd.len1;
-      if (deg != null) mutateWorldLive(w => setUnitFacing(w, fd.id, yearSig.peek(), deg, L));
-      return;
-    }
-    if (rangeDrag) {
-      if (!armDrag(rangeDrag, e)) return;   // 一次拖动=一步撤销（越死区才算拖动）
-      const ll = unproject(cam(), e.offsetX, e.offsetY);
-      const km = distKm(ctx.meta, rangeDrag.lon, rangeDrag.lat, dataLon(ctx.meta, ll[0]), ll[1]);   // 半径=圈心到光标的地理距离（球面周期化，跨拷贝安全）
-      const rd = rangeDrag;
-      mutateWorldLive(w => typeof rd.ring === "number"
-        ? setNodeRangeKm(w, rd.id, rd.ring, km)   // 地点火力圈（钳底不删）
-        : rd.owner === "node" ? setNodeVision(w, rd.id, km)   // 地点视野（拖近零清除）
-        : setUnitRing(w, rd.id, rd.ring, km, yearSig.peek()));    // 部队视野/火力：改当刻生效的那一处（拖近零清除）
-      return;
-    }
-    if (linkDrag) {   // 连线拖拽：橡皮筋在 rAF 里画（linkFromSig+mxy），这里只记位移
-      if (Math.abs(e.clientX - linkDrag.x) + Math.abs(e.clientY - linkDrag.y) > 4) linkDrag.moved = true;
-      return;
-    }
-    if (clickTrack) {   // 非平移工具的点击追踪：位移过阈值=不是点击
-      if (Math.abs(e.clientX - clickTrack.x) + Math.abs(e.clientY - clickTrack.y) > 3) clickTrack.moved = true;
-      return;
-    }
-    if (!drag) {
-      const inside = onMap(e.offsetX, e.offsetY);
-      let want = "";   // 光标形状：编辑态悬在选中对象的手柄上＝可拖，览态悬在点得中的东西上＝手型，其余交还样式表
-      if (worldSig.value && modeSig.value === "edit" && ["select", "unit"].includes(editSubSig.value)) {
-        const sv = selSig.value;
-        const hu = sv && sv.kind === "unit" ? sv.id : null, hn = sv && sv.kind === "node" ? sv.id : null;
-        const over = inside && (hu || hn) && pickRangeHandle(cam(), ctx.meta, worldSig.value, yearSig.value, e.offsetX, e.offsetY, hu, hn, rangeGate());
-        const overF = inside && !over && hu && unitPickable() && pickFacingHandle(cam(), ctx.meta, worldSig.value, yearSig.value, e.offsetX, e.offsetY, hu, unitSel());
-        want = over ? "ew-resize" : overF ? "grab" : "";
+      case "point": {
+        const fresh = !g.pushed;
+        if (!armDrag(g, e)) return;
+        const ll = unproject(cam(), e.offsetX, e.offsetY);
+        mutateWorldLive(w => {
+          const line = reshapeLine();
+          if (!line) return false;
+          if (fresh && g.mid) { addLinePoint(w, line, g.k); g.hi++; }   // 新折点占了第 k 位，原来的往后挪一位
+          if (fresh) g.was = line.pts!;
+          const end = g.lo === g.k || g.hi === g.k, tp = (line as Edge).type, at = end && tp ? snapNode(e, tp) : null;   // 两头落在地点上照样接过去
+          const [lon, lat] = at || [g.was[g.k][0] + ll[0] - g.sx, g.was[g.k][1] + ll[1] - g.sy];
+          dragLinePoint(w, line, g.was, g, lon, lat);
+        });
+        return;
       }
-      const h = worldSig.value && inside ? pickNode(cam(), ctx.meta, worldSig.value, yearSig.value, e.offsetX, e.offsetY, pickGate()) : null;
-      hoverSig.value = h;
-      if (spaceHeld) return;   // 按着空格是平移的手型，别抹掉
-      const tipOn = updateTip(e.offsetX, e.offsetY, h);
-      canvas.style.cursor = tipOn && modeSig.peek() === "browse" ? "pointer" : want;
-      return;
+      case "link":    // 橡皮筋在 rAF 里画（linkFromSig+mxy），这里只记位移
+        if (Math.abs(e.clientX - g.x) + Math.abs(e.clientY - g.y) > 4) g.moved = true;
+        return;
+      case "click":   // 位移过阈值=不是点击
+        if (Math.abs(e.clientX - g.x) + Math.abs(e.clientY - g.y) > 3) g.moved = true;
+        return;
+      case "pan": {
+        /* 点选带的手抖不动图面：一动就按图幅取景，图幅有一截在检查器底下时那会把光标下的东西横移走 */
+        if (g.click) { if (Math.hypot(e.clientX - g.downX, e.clientY - g.downY) < ARM_PX) return; g.click = false; }
+        /* 拖着的时候视角被别处动过（滚轮、＋－、检查器正在滑开）：起点从上一处按新视角重记，否则按旧起点折算、画面跳一截 */
+        const v = ctx.view, s = g.seen;
+        if (v.lon0 !== s.lon0 || v.lat0 !== s.lat0 || v.degPerPx !== s.degPerPx) Object.assign(g, { x: g.px, y: g.py, lon0: v.lon0, lat0: v.lat0 });
+        setView({ lon0: g.lon0 - (e.clientX - g.x) * v.degPerPx / cosk(),
+                  lat0: g.lat0 + (e.clientY - g.y) * v.degPerPx });
+        g.px = e.clientX; g.py = e.clientY; g.seen = { ...ctx.view };
+      }
     }
-    /* 点选带的手抖不动图面：一动就按图幅取景，图幅有一截在检查器底下时那会把光标下的东西横移走 */
-    if (drag.click) { if (Math.hypot(e.clientX - drag.downX, e.clientY - drag.downY) < ARM_PX) return; drag.click = false; }
-    /* 拖着的时候视角被别处动过（滚轮、＋－、检查器正在滑开）：起点从上一处按新视角重记，否则按旧起点折算、画面跳一截 */
-    const v = ctx.view, s = drag.seen;
-    if (v.lon0 !== s.lon0 || v.lat0 !== s.lat0 || v.degPerPx !== s.degPerPx) Object.assign(drag, { x: drag.px, y: drag.py, lon0: v.lon0, lat0: v.lat0 });
-    setView({ lon0: drag.lon0 - (e.clientX - drag.x) * v.degPerPx / cosk(),
-              lat0: drag.lat0 + (e.clientY - drag.y) * v.degPerPx });
-    drag.px = e.clientX; drag.py = e.clientY; drag.seen = { ...ctx.view };
   });
   canvas.addEventListener("pointerup", e => {
-    const world = worldSig.value;
-    if (opStroke) {   // 收笔：RDP 简化后入库并自动选中（<2 点=只点了一下，不成线/河）
-      const raw = opStroke.pts, freeTp = opStroke.free; opStroke = null;
-      const simp = raw.length >= 2 && world
-        ? simplifyLine(raw, ctx.view.degPerPx * 2.5).map(p => [+p[0].toFixed(4), +p[1].toFixed(4)] as [number, number]) : [];
-      if (simp.length >= 2 && freeTp) {            // 自由画线：入库为一条 pts 折线边（无端点），自动选中
-        const end = snapNode(e, freeTp);
-        if (raw[0]) simp[0] = raw[0];              // 起笔吸附的坐标不许被上面的取整挪开
-        if (end) simp[simp.length - 1] = end;
-        let id = "";
-        if (mutateWorld(w => { const ed = addFreeEdge(w, simp, freeTp); applyEra(ed, eraNewSig.peek()); id = ed.id!; })) selSig.value = { kind: "edge", id };
-      } else if (simp.length >= 2 && opDrawSig.value) {   // 作战线：原语义
-        const dd = opDrawSig.value; let id: string | null = null;
-        mutateWorld(w => { id = addOp(w, dd.evId, dd.kind, simp); });
-        cancelOpDraw();
-        if (id != null) selectOp(id);
-      }
-      return;
-    }
-    if (paintStroke) { paintStroke = null; endStroke(); return; }
-    if (terrainStroke) { endTerrainStroke(); return; }
-    if (decorStroke) { decorStroke = null; endStroke(); return; }
-    if (moveDrag) {
-      const md = moveDrag; moveDrag = null; canvas.style.cursor = "";
-      if (md.pushed && md.uorig.length)   // 拖了部队：报所记时刻（时间坞忘对时的防呆）
-        showToast(`已记录 ${fmtWhen(calOf(ctx.meta.calendar), ctx.meta.mapKind === "tactical", md.t)} 位置`, { undo: true });
-      else if (!md.pushed && md.next) selSig.value = { kind: "unit", id: md.next };   // 一摞里没拖就松手＝再点一下：轮到下一支
-      return;
-    }
-    if (facingDrag || rangeDrag) {   // 朝向与半径已随移动写入
-      const { pushed } = (facingDrag || rangeDrag)!; facingDrag = null; rangeDrag = null; canvas.style.cursor = "";
-      const h = !pushed && world ? hitAt(world, e.offsetX, e.offsetY) : null;   // 没拖开就松手＝点了手柄底下那个对象（手柄常压在一摞的牌面上）；底下是空处就当没点
-      if (h) selectHit(h);
-      return;
-    }
-    if (linkDrag) {   // 连线拖拽收笔：拖到另一地点=成线；拖到空处=取消起点；原地未动=保持起点（可再点第二点）
-      const ld = linkDrag; linkDrag = null;
-      const hit = world && onMap(e.offsetX, e.offsetY) ? pickNode(cam(), ctx.meta, world, yearSig.value, e.offsetX, e.offsetY, pickGate()) : null;
-      /* 处置一律经 stepLink；调用点只决定「要不要处置」——原地未动＝保持起点是拖拽路径独有的 */
-      if (hit && hit.id !== ld.fromId) stepLink(hit.id);
-      else if (ld.moved) stepLink(null);
-      return;
-    }
-    if (boxSel) {
-      const b = boxSel; boxSel = null;
-      if (!b.moved) {   // 只点未拖=点击（编辑·选择的空白拖框选与点选共用起点）
-        if (world) clickAt(e);
+    const world = worldSig.value, g = gest;
+    gest = null;
+    if (!g) return;
+    switch (g.kind) {
+      case "line": {   // 收笔：RDP 简化后入库并自动选中（<2 点=只点了一下，不成线/河）
+        const freeTp = g.free, simp = g.pts.length >= 2 && world
+          ? simplifyLine(g.pts, ctx.view.degPerPx * 2.5).map(p => [+p[0].toFixed(4), +p[1].toFixed(4)] as [number, number]) : [];
+        if (simp.length < 2) return;
+        if (freeTp) {            // 自由画线：入库为一条 pts 折线边（无端点），自动选中
+          const end = snapNode(e, freeTp);
+          simp[0] = g.pts[0];    // 起笔吸附的坐标不许被上面的取整挪开
+          if (end) simp[simp.length - 1] = end;
+          let id = "";
+          if (mutateWorld(w => { const ed = addFreeEdge(w, simp, freeTp); applyEra(ed, eraNewSig.peek()); id = ed.id!; })) selSig.value = { kind: "edge", id };
+        } else if (opDrawSig.value) {
+          const dd = opDrawSig.value; let id: string | null = null;
+          mutateWorld(w => { id = addOp(w, dd.evId, dd.kind, simp); });
+          cancelOpDraw();
+          if (id != null) selectOp(id);
+        }
         return;
       }
-      /* 框终点钳进起点所在那块图幅：框进纸里的部分不许捞到图廓外看不见的对象 */
-      const r = frameRectsPx(cam(), ctx.meta).find(q => b.x0 >= q.x0 && b.x0 <= q.x1 && b.y0 >= q.y0 && b.y0 <= q.y1);
-      if (r) { b.x1 = Math.max(r.x0, Math.min(r.x1, b.x1)); b.y1 = Math.max(r.y0, Math.min(r.y1, b.y1)); }
-      const decorIds = world && decorPickable() ? decorsInBox(cam(), ctx.meta, world, yearSig.value, b.x0, b.y0, b.x1, b.y1, decorStep()) : [];
-      if (b.decorOnly) {   // 布景工具的框选：只圈布景
-        selSig.value = decorIds.length ? { kind: "multi", ids: [], decorIds } : null;
+      case "paint": case "decor": endStroke(); return;
+      case "terrain": endTerrainStroke(g.sum); return;
+      case "move":
+        canvas.style.cursor = "";
+        if (g.pushed && g.uorig.length)   // 拖了部队：报所记时刻（时间坞忘对时的防呆）
+          showToast(`已记录 ${fmtWhen(calOf(ctx.meta.calendar), ctx.meta.mapKind === "tactical", g.t)} 位置`, { undo: true });
+        else if (!g.pushed && g.next) selSig.value = { kind: "unit", id: g.next };   // 一摞里没拖就松手＝再点一下：轮到下一支
+        return;
+      case "facing": case "range": case "point": {   // 已随移动写入
+        canvas.style.cursor = "";
+        if (g.kind === "point" && g.pushed && opSelSig.value) selectOp(opSelSig.value);   // 拖完再改悬浮框里的字，另记一步撤销
+        const h = !g.pushed && world ? hitAt(world, e.offsetX, e.offsetY) : null;   // 没拖开就松手＝点了手柄底下那个对象（手柄常压在一摞的牌面上）；底下是空处就当没点
+        if (h) selectHit(h);
         return;
       }
-      const ids = world ? nodesInBox(cam(), ctx.meta, world, yearSig.value, b.x0, b.y0, b.x1, b.y1, pickGate()) : [];
-      const unitIds = world && unitPickable()   // 部队层隐藏时不隔空捕获
-        ? unitsInBox(cam(), ctx.meta, world, yearSig.value, b.x0, b.y0, b.x1, b.y1, unitSel()) : [];
-      selSig.value = (ids.length || unitIds.length || decorIds.length)
-        ? { kind: "multi", ids, ...(unitIds.length ? { unitIds } : {}), ...(decorIds.length ? { decorIds } : {}) } : null;
-      return;
-    }
-    if (clickTrack) {   // 非平移工具：未位移=点击动作
-      const ct = clickTrack; clickTrack = null;
-      if (!ct.moved && world) clickAt(e);
-      return;
-    }
-    if (drag) {
-      const d = drag; drag = null;
-      canvas.style.cursor = spaceHeld ? "grab" : "";
-      if (d.click && !spaceHeld && world && Math.hypot(e.clientX - d.downX, e.clientY - d.downY) < ARM_PX) clickAt(e);   // 浏览左键未拖动=点击选择
-      return;
+      case "link": {   // 拖到另一地点=成线；拖到空处=取消起点；原地未动=保持起点（可再点第二点）
+        const hit = world && onMap(e.offsetX, e.offsetY) ? pickNode(cam(), ctx.meta, world, yearSig.value, e.offsetX, e.offsetY, pickGate()) : null;
+        /* 处置一律经 stepLink；调用点只决定「要不要处置」——原地未动＝保持起点是拖拽路径独有的 */
+        if (hit && hit.id !== g.fromId) stepLink(hit.id);
+        else if (g.moved) stepLink(null);
+        return;
+      }
+      case "box": {
+        if (!world) return;
+        if (!g.moved) { clickAt(e); return; }   // 只点未拖=点击（编辑·选择的空白拖框选与点选共用起点）
+        /* 框终点钳进起点所在那块图幅：框进纸里的部分不许捞到图廓外看不见的对象 */
+        const r = frameRectsPx(cam(), ctx.meta).find(q => g.x0 >= q.x0 && g.x0 <= q.x1 && g.y0 >= q.y0 && g.y0 <= q.y1);
+        if (r) { g.x1 = Math.max(r.x0, Math.min(r.x1, g.x1)); g.y1 = Math.max(r.y0, Math.min(r.y1, g.y1)); }
+        const decorIds = decorPickable() ? decorsInBox(cam(), ctx.meta, world, yearSig.value, g.x0, g.y0, g.x1, g.y1, decorStep()) : [];
+        if (g.decorOnly) {   // 布景工具的框选：只圈布景
+          selSig.value = decorIds.length ? { kind: "multi", ids: [], decorIds } : null;
+          return;
+        }
+        const ids = nodesInBox(cam(), ctx.meta, world, yearSig.value, g.x0, g.y0, g.x1, g.y1, pickGate());
+        const unitIds = unitPickable()   // 部队层隐藏时不隔空捕获
+          ? unitsInBox(cam(), ctx.meta, world, yearSig.value, g.x0, g.y0, g.x1, g.y1, unitSel()) : [];
+        selSig.value = (ids.length || unitIds.length || decorIds.length)
+          ? { kind: "multi", ids, ...(unitIds.length ? { unitIds } : {}), ...(decorIds.length ? { decorIds } : {}) } : null;
+        return;
+      }
+      case "click":
+        if (!g.moved && world) clickAt(e);
+        return;
+      case "pan":
+        canvas.style.cursor = spaceHeld ? "grab" : "";
+        if (g.click && !spaceHeld && world && Math.hypot(e.clientX - g.downX, e.clientY - g.downY) < ARM_PX) clickAt(e);   // 浏览左键未拖动=点击选择
     }
   });
   /* 中止一切进行中拖态——只清态、不提交（成线/框选落选中这类「成交」动作只在 pointerup 发生）；
      笔刷类先 endStroke 回收空笔，已落下的笔迹保留（起笔时已入撤销栈一步）。
      pointercancel（触控滚动/笔离屏/系统手势）与拖态悬挂自愈共用。缺这条时拖态残留、下次按下双重起笔（2026-07-12 P2）。 */
   const abortDrags = (): void => {
-    if (opStroke) opStroke = null;                    // 保持画线武装态可重画（同 <2 点收笔语义）
-    if (paintStroke) { paintStroke = null; endStroke(); }
-    if (terrainStroke) endTerrainStroke();
-    if (decorStroke) { decorStroke = null; endStroke(); }
-    boxSel = null; moveDrag = null; rangeDrag = null; facingDrag = null; linkDrag = null; clickTrack = null;
-    drag = null;
+    const g = gest;
+    gest = null;
+    if (g?.kind === "paint" || g?.kind === "decor") endStroke();
+    if (g?.kind === "terrain") endTerrainStroke(g.sum);
     canvas.style.cursor = spaceHeld ? "grab" : "";
   };
-  /** 有手势在进行：左键按着的拖、画、框选与点击。单纯平移不算——它不碰世界，快捷键照常 */
-  const gestureOn = (): boolean => !!(moveDrag || rangeDrag || facingDrag || boxSel || linkDrag || clickTrack || paintStroke || terrainStroke || decorStroke || opStroke);
   /* 手势作罢（Esc / Ctrl+Z）：不成交，已经写进世界的连同起手压的那一步撤销一起退回 */
-  const cancelGesture = (): void => {
-    const wrote = !!(paintStroke || terrainStroke || decorStroke || (moveDrag || rangeDrag || facingDrag)?.pushed);
-    if (linkDrag) linkFromSig.value = null;
+  const cancelGesture = (g: Gesture): void => {
+    if (g.kind === "link") linkFromSig.value = null;
     clearTimeout(rebuildTimer); rebuildTimer = undefined;   // 欠着的重建不补：世界退回去时按 terrKey 重建
-    paintStroke = null; terrainStroke = null; decorStroke = null;   // 先于 abortDrags 清掉：它收笔会把画了一半的留下
+    gest = null;   // 先于 abortDrags 清掉：它收笔会把画了一半的留下
     abortDrags();
-    if (wrote) cancelStep();
+    if ("pushed" in g ? g.pushed : g.kind === "paint" || g.kind === "terrain" || g.kind === "decor") cancelStep();
   };
   canvas.addEventListener("pointercancel", abortDrags);
   /* 点击动作（对齐旧 handleClick）：按模式/子工具分发 */
@@ -1008,9 +989,15 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
   canvas.addEventListener("contextmenu", e => {
     e.preventDefault();
     const mode = modeSig.value;
-    if (opStroke && opStroke.free) { opStroke = null; return; }          // 右键取消在画的自由线
-    if (opDrawSig.value) { opStroke = null; cancelOpDraw(); return; }   // 右键取消画线
+    if (gest?.kind === "line") { gest = null; cancelOpDraw(); return; }   // 右键取消在画的线
+    if (opDrawSig.value) { cancelOpDraw(); return; }                      // 还没落笔：退出画线态
     if (mode === "measure") { routePtsSig.value = routePtsSig.value.slice(0, -1); return; }   // 右键撤上一点
+    const line = reshapeLine(), dot = line && onMap(e.offsetX, e.offsetY) ? pickLineHandle(cam(), ctx.meta, line, e.offsetX, e.offsetY) : null;
+    if (dot && !dot.mid) {   // 右键=删折点
+      if (mutateWorld(w => dropLinePoint(w, line!, dot))) showToast("已删除折点", { undo: true });
+      else showToast("只剩两头，删了就不成线；整条不要了按 Delete");
+      return;
+    }
     if (mode === "edit" && editSubSig.value === "decor") {   // 右键=删单个布景（层隐藏不许盲删）
       const world = worldSig.value;
       const d = world && onMap(e.offsetX, e.offsetY) ? decorAt(world, e.offsetX, e.offsetY) : null;
@@ -1052,12 +1039,12 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
       return;
     }
     /* 手势进行中：Esc 与 Ctrl+Z＝作罢；笔刷大小、橡皮与空格照常，其余一概不理——撤销、换工具、拨时刻之后，这一拖或这一笔会接着往换过的世界里写 */
-    if (gestureOn()) {
+    if (gest && gest.kind !== "pan") {   // 单纯平移不算：它不碰世界，快捷键照常
       const undo = (e.ctrlKey || e.metaKey) && !e.shiftKey && /^z$/i.test(e.key);
       if (undo || e.key === "Escape") {
         e.preventDefault();
         if (!undo) cancelOpDraw();   // Esc 连画线态一起退；Ctrl+Z 只作罢这一笔，还能接着重画
-        cancelGesture();
+        cancelGesture(gest);
         return;
       }
       if (!/^[[\]eE ]$/.test(e.key)) return;
@@ -1082,7 +1069,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === "BUTTON" || t.getAttribute("role") === "button")) return;   // 聚焦按钮时 Space＝激活（键盘可达性），不抢作平移
       e.preventDefault();
-      if (!spaceHeld) { spaceHeld = true; if (!drag) canvas.style.cursor = "grab"; }
+      if (!spaceHeld) { spaceHeld = true; if (!gest) canvas.style.cursor = "grab"; }
       return;
     }
     if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
@@ -1222,13 +1209,13 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     zoomAt(e.offsetX, e.offsetY, e.shiftKey ? 1.5 : 0.62);
   });
   /* 换工具：上一个工具留下的光标形状当场收掉，不等下一次移动 */
-  effect(() => { modeSig.value; editSubSig.value; if (!drag && !gestureOn()) canvas.style.cursor = spaceHeld ? "grab" : ""; });
-  addEventListener("keyup", e => { if (e.key === " ") { spaceHeld = false; if (!drag) canvas.style.cursor = ""; } });
-  addEventListener("blur", () => { spaceHeld = false; if (!drag) canvas.style.cursor = ""; });
+  effect(() => { modeSig.value; editSubSig.value; if (!gest) canvas.style.cursor = spaceHeld ? "grab" : ""; });
+  addEventListener("keyup", e => { if (e.key === " ") { spaceHeld = false; if (!gest) canvas.style.cursor = ""; } });
+  addEventListener("blur", () => { spaceHeld = false; if (!gest) canvas.style.cursor = ""; });
 
   return {
     get mxy() { return mxy; },
-    get opStroke() { return opStroke; },
-    get boxSel() { return boxSel; }
+    get opStroke() { return gest?.kind === "line" ? gest : null; },
+    get boxSel() { return gest?.kind === "box" ? gest : null; }
   };
 }

@@ -219,6 +219,7 @@ export function normalizeWorld(w: unknown): World {
   o.edges.forEach((e: any) => {   // 自由画河道折线 pts 净化（同 ops.pts 防御）：剔非法坐标、不足 2 点删键；旧 from/to 边无 pts 零影响
     text(e, ["名称"]);
     capKeys(e, ["widthM"], RIVER_W_MAX);
+    if (!Number.isInteger(e.mzs)) delete e.mzs;
     if (e.pts == null) { delete e.ws; delete e.mz; return; }
     /* 逐点河宽与曲流强度随 pts 一起剔；长度对不上或有坏值就删键（整条退回 widthM、不弯）——留着错位的值，渲染与拾取会读到别的点。
        曲流强度钳成 0..MZ_MAX 的整数 */
