@@ -6,7 +6,7 @@ import { calOf } from "../core/calendar.ts";
 import { SPAN_NOTE } from "../core/time.ts";
 import { commitEdit, deleteFactionAt, isTacSig, worldSig } from "../app/state.ts";
 import type { Faction } from "../core/types.ts";
-import { FormActions, SpanInputs } from "./FormParts.tsx";
+import { FormActions, OwnersEditor, SpanInputs } from "./FormParts.tsx";
 import { useLiveForm } from "./liveform.ts";
 
 export function FactionForm({ f }: { f: Faction }) {
@@ -31,6 +31,7 @@ export function FactionForm({ f }: { f: Faction }) {
         <div class="fx2">
           <SpanInputs id="ff_" name="存续" span={f} />
         </div></div>
+      <div class="frow"><OwnersEditor kind="faction" o={f} find={w => w.factions.find(x => x.id === f.id)} /></div>
       <div class="frow"><label for="ff_note">说明</label>
         <textarea class="fld" id="ff_note" rows={3} placeholder="说明" defaultValue={typeof f.note === "string" ? f.note : ""} /></div>
       <div class="frow"><label for="ff_link">Obsidian 双链（不含 [[]]）</label>

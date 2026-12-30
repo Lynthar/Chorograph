@@ -285,7 +285,7 @@ const CMDS: Record<string, Cmd> = {
       const fac = (id: string | null | undefined): string => id ? w.factions.find(x => x.id === id)?.名称 || id : "";
       const nodes = w.nodes.filter(on), rows = {
         图: { 名称: w.meta.名称, 种类: m.tac ? "战术图" : "战略图", 经度: [lonOut(w, f.lonMin), lonOut(w, f.lonMax)], 纬度: [f.latMin, f.latMax], 网格: `${g.cols}×${g.rows}，一格 ${km(g.step * kmPerDeg(w.meta))}`, 地形: w.meta.terrain, 时间轴: [sayWhen(m, m.range.min), sayWhen(m, m.range.max)], 打开时停在: sayWhen(m, m.range.year) },
-        派系: w.factions.filter(on).map(x => ({ id: x.id, 名称: x.名称, 疆域层: (x.paint || []).map(L => `${L.since == null ? "最早" : sayWhen(m, L.since)}–${L.until == null ? "最后" : sayWhen(m, L.until)}`) })),
+        派系: w.factions.filter(on).map(x => ({ id: x.id, 名称: x.名称, ...(x.owners && { 宗主: x.owners.map(o => `${fac(o.faction) || "独立"}（${o.since == null ? "最早" : sayWhen(m, o.since)}–${o.until == null ? "最后" : sayWhen(m, o.until)}）`) }), 疆域层: (x.paint || []).map(L => `${L.since == null ? "最早" : sayWhen(m, L.since)}–${L.until == null ? "最后" : sayWhen(m, L.until)}`) })),
         地点: nodes.filter(n => n.type !== "event" && n.type !== "label").map(n => ({ id: n.id, 名称: n.名称, 类型: n.type, 经纬: [lonOut(w, n.lon), n.lat], 归属: fac(ownerAt(n, T)) })),
         事件: nodes.filter(n => n.type === "event").map(n => ({ id: n.id, 名称: n.名称, 时刻: n.year == null ? null : sayWhen(m, n.year), 经纬: [lonOut(w, n.lon), n.lat] })),
         标注: nodes.filter(n => n.type === "label").length,

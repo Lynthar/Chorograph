@@ -510,7 +510,8 @@ export function deleteFactionAt(id: string, ask: (msg: string) => boolean = askC
   const f = w && w.factions.find(x => x.id === id);
   if (!f) return;
   const nu = (w.units || []).filter(u => u.faction === id || (u.track || []).some(q => q.faction === id)).length;
-  if (!ask(`删除派系「${f.名称 || id}」？\n名下地点与归属沿革里属于它的那几段变为中立，${nu ? `${nu} 支部队（含中途改属它的）变为无所属，` : ""}作战线与轨道去掉它的颜色，涂域随之删除。\n删错了可以撤销（Ctrl+Z）。`)) return;
+  const nv = w.factions.filter(x => (x.owners || []).some(o => o.faction === id)).length;
+  if (!ask(`删除派系「${f.名称 || id}」？\n名下地点与归属沿革里属于它的那几段变为中立，${nv ? `${nv} 个附庸变为独立，` : ""}${nu ? `${nu} 支部队（含中途改属它的）变为无所属，` : ""}作战线与轨道去掉它的颜色，涂域随之删除。\n删错了可以撤销（Ctrl+Z）。`)) return;
   mutateWorld(x => { removeFaction(x, id); });
   batch(() => {
     if (paintFactionSig.peek() === id) { paintFactionSig.value = null; paintLayerSig.value = 0; }

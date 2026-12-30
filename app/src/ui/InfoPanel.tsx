@@ -10,7 +10,7 @@ import { calOf, fmtT, fmtWhen, fmtWhenForm } from "../core/calendar.ts";
 import { arrowMul, hasGear, isModern, arcDegOf, nodeEyeM, nodeVisionKm, rangeDirect, unitAltAt, unitArm, unitEyeM, type TrackKey, unitFacingAt, unitFireDirect, unitFireKm, unitFootKm, unitForce, unitGear, unitGearAt, unitInheritedAt, unitKind, unitMoraleAt, unitPos, radarKmOf, radarMOf, radarTgtMOf, unitSpeedAt, unitStateAt, unitOrg, unitFactionAt, unitOrgAt, unitFireKmAt, unitVisionKmAt, unitRadarKmAt, unitFootKmAt, unitInheritedText, marchStamped, type Leg } from "../core/units.ts";
 import { activeAt, fmtPeriod, ownerAt, paintLayersAt } from "../core/time.ts";
 import { fmtKm, inkOn, tget } from "../core/util.ts";
-import type { Decor, Edge, Faction, TrackPt, Unit, World, WorldNode } from "../core/types.ts";
+import type { Decor, Edge, Faction, Owner, TrackPt, Unit, World, WorldNode } from "../core/types.ts";
 import { detectedBy, type VisMask } from "../core/viewshed.ts";
 import { rangeNodes } from "../render/factions.ts";
 import type { SightRes } from "../worker/routeProto.ts";
@@ -153,23 +153,7 @@ function NodeCard({ n, world }: { n: WorldNode; world: World }) {
         <NodeSightRows n={n} world={world} />
         {n.字段 && Object.entries(n.字段).map(([k, v]) => <><b>{k}</b><span>{String(v)}</span></>)}
       </div>
-      {n.owners && n.owners.length > 0 && (
-        <div class="hist"><div class="h">归属沿革 · 金＝当前{tac ? "时刻" : "纪年"}</div>
-          {/* 「当前」只标首个命中段——与 ownerAt 同源（它也取首个）。逐段独判会在重叠 owners 上
-              把两段一起标金，而地图上只认其中一个＝检查器与画布互相矛盾。 */}
-          {n.owners.map((o, i) => {
-            const of = o.faction ? world.factions.find(x => x.id === o.faction) : null;
-            const now = i === n.owners!.findIndex(q => y >= (q.since ?? -Infinity) && y < (q.until ?? Infinity));
-            return (
-              <div key={i} class={"seg3" + (now ? " now" : "")}>
-                <i style={{ background: (of && of.color) || "var(--tg-neutral)" }} />
-                <span class="nm">{of ? (of.名称 || of.id) : "中立/自由"}</span>
-                <span class="yr">{fmtPeriod(cal, tac, o)}</span>
-              </div>
-            );
-          })}
-        </div>
-      )}
+      <OwnersHist owners={n.owners} world={world} what="归属沿革" none="中立/自由" />
       {isBattle && (n.ops || []).length > 0 && (
         <div class="hist"><div class="h">作战线 · 点击＝选中开悬浮框</div>
           {n.ops!.map((op, i) => (
@@ -211,6 +195,27 @@ function NodeCard({ n, world }: { n: WorldNode; world: World }) {
   );
 }
 
+/** 分时段归谁的一览（地点的归属、派系的宗主）。「当前」只标首个命中的段，与 ownerAt 同判：重叠的段各判各的会一起标金，图上却只认一个 */
+function OwnersHist({ owners, world, what, none }: { owners: Owner[] | undefined; world: World; what: string; none: string }) {
+  const y = yearSig.value, tac = isTacSig.value, cal = calOf((world.meta || {}).calendar);
+  if (!owners || !owners.length) return null;
+  const at = owners.findIndex(q => y >= (q.since ?? -Infinity) && y < (q.until ?? Infinity));
+  return (
+    <div class="hist"><div class="h">{what} · 金＝当前{tac ? "时刻" : "纪年"}</div>
+      {owners.map((o, i) => {
+        const of = o.faction ? world.factions.find(x => x.id === o.faction) : null;
+        return (
+          <div key={i} class={"seg3" + (i === at ? " now" : "")}>
+            <i style={{ background: (of && of.color) || "var(--tg-neutral)" }} />
+            <span class="nm">{of ? (of.名称 || of.id) : none}</span>
+            <span class="yr">{fmtPeriod(cal, tac, o)}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function FactionCard({ f, world }: { f: Faction; world: World }) {
   const y = yearSig.value;
   const tac = isTacSig.value;
@@ -219,7 +224,7 @@ function FactionCard({ f, world }: { f: Faction; world: World }) {
     return <><CardHead title={`编辑 · ${f.名称 || f.id}`} /><FactionForm key={f.id} f={f} /></>;
   }
   const ns = rangeNodes(world, f, y);
-  const nb = paintLayersAt(f, y).length;
+  const nb = paintLayersAt(f, y).length, vassals = world.factions.filter(x => x.id !== f.id && activeAt(x, y) && ownerAt(x, y) === f.id);
   const del = () => deleteFactionAt(f.id);
   return (
     <>
@@ -230,7 +235,9 @@ function FactionCard({ f, world }: { f: Faction; world: World }) {
       <div class="kv2">
         <b>存续</b><span class="num">{fmtPeriod(cal, tac, f)}</span>
         <b>据点（{fmtWhen(cal, tac, y)}）</b><span>{ns.length ? ns.map(n => n.名称 || n.id).join("、") : "—"}</span>
+        {vassals.length > 0 && <><b>附庸（{fmtWhen(cal, tac, y)}）</b><span>{vassals.map(x => x.名称 || x.id).join("、")}</span></>}
       </div>
+      <OwnersHist owners={f.owners} world={world} what="宗主" none="独立" />
       {nb > 0
         ? <div class="hint">疆域 {nb} 层生效{canWrite() ? "，在「绘 → 涂域」里改" : ""}</div>
         : (f.territory

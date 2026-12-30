@@ -360,15 +360,16 @@ export function setCertainty(o: { certainty?: Certainty }, v: string): void {
   if (v && tget(CERTAINTY, v)) o.certainty = v as Certainty; else delete o.certainty;
 }
 
-/* —— 归属沿革（nodes[].owners：分时段归属；旧版仅可改 JSON，这里补编辑器内核）——
+/* —— 归属沿革（地点的 owners：归哪个派系；派系的 owners：宗主是谁）——
    不自动排序：ownerAt 按数组顺序取首个命中段，保持用户编排（良构数据不重叠时与顺序无关）。 */
-export function addOwner(n: WorldNode, sinceYear: number): void {
+type Owned = { owners?: Owner[] };
+export function addOwner(n: Owned, sinceYear: number): void {
   const owners = n.owners || (n.owners = []);
   const o: Owner = { faction: null };
   if (isFinite(sinceYear)) o.since = sinceYear;   // 新段默认从当年起
   owners.push(o);
 }
-export function removeOwner(n: WorldNode, i: number): boolean {
+export function removeOwner(n: Owned, i: number): boolean {
   if (!n.owners || !(i >= 0 && i < n.owners.length)) return false;
   n.owners.splice(i, 1);
   if (!n.owners.length) delete n.owners;
@@ -376,7 +377,7 @@ export function removeOwner(n: WorldNode, i: number): boolean {
 }
 export interface OwnerPatch { faction?: string; since?: string; until?: string }
 /** 改一段归属（faction 空=中立/自由；起/止 parseFloat 空删语义） */
-export function updateOwner(n: WorldNode, i: number, patch: OwnerPatch): void {
+export function updateOwner(n: Owned, i: number, patch: OwnerPatch): void {
   const o = n.owners && n.owners[i];
   if (!o) return;
   if (patch.faction !== undefined) o.faction = patch.faction || null;
@@ -1023,15 +1024,15 @@ export const NEW_FACTION = "::new";
 /** 派系下拉的值 → 派系 id：选了「新增派系」就地建一个 */
 export const factionPick = (w: World, v: string): string => v === NEW_FACTION ? addFaction(w).id : v;
 
-/** 删派系 + 连带：地点归属与归属沿革里它的那几段变中立（段留着：删段会让地点倒回更早的归属）、作战线 side 清空、部队归属清空 */
+/** 删派系 + 连带：地点归属与归属沿革里它的那几段变中立、附庸的那几段变独立（段留着：删段会倒回更早的归属）、作战线 side 清空、部队归属清空 */
 export function removeFaction(w: World, id: string): boolean {
   const f = w.factions.find(x => x.id === id);
   if (!f) return false;
   w.factions = w.factions.filter(x => x !== f);
   w.nodes.forEach(n => {
     if (n.faction === id) n.faction = null;
-    (n.owners || []).forEach(o => { if (o.faction === id) o.faction = null; });
   });
+  [...w.nodes, ...w.factions].forEach(n => (n.owners || []).forEach(o => { if (o.faction === id) o.faction = null; }));
   w.nodes.forEach(n => { (n.ops || []).forEach(op => { if (op.side === id) op.side = null; }); });
   (w.ops || []).forEach(op => { if (op.side === id) op.side = null; });
   w.edges.forEach(e => { if (e.faction === id) delete e.faction; });

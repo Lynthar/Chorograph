@@ -169,8 +169,9 @@ export function normalizeWorld(w: unknown): World {
     /* 派系色会写进界面的 CSS background：别的写法一律删，url(…) 会让打开别人的图时向外发请求 */
     if (f.color != null && !(typeof f.color === "string" && hexRGB(f.color))) delete f.color;
     text(f, ["名称", "link"]);
-    dropIfNotArray(f, ["paint", "territory"]);
-    capSpans(f.paint);
+    dropIfNotArray(f, ["paint", "territory", "owners"]);
+    capSpans(f.paint); capSpans(f.owners);
+    if (Array.isArray(f.owners)) f.owners = f.owners.filter(isRec);
     if (Array.isArray(f.territory)) f.territory = f.territory.filter((t: any) => typeof t === "string" && t);
     if (Array.isArray(f.paint)) f.paint = f.paint.filter(isRec).map((L: any) => {
       dropIfNotArray(L, ["cells"]);   // 非数组的 cells（如 {}）让涂域解码 for-of 抛异常，每帧红条

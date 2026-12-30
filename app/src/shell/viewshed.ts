@@ -7,7 +7,7 @@ import { effect } from "@preact/signals-core";
 import { kmPerDeg, kmPerDegXY } from "../core/geo.ts";
 import { elevUnitM, type RuleField } from "../core/elev.ts";
 import { isModern, arcDegOf, nodeEyeM, nodeVisionKm, rangeDirect, unitAltAt, unitArm, unitEyeM, unitFactionAt, unitFireDirect, unitFireKmAt, unitPos, radarKmOf, radarMOf, radarTgtMOf, unitRadarKmAt, unitVantageM, unitVisionKmAt } from "../core/units.ts";
-import { activeAt, ownerAt } from "../core/time.ts";
+import { activeAt, headsAt, ownerAt } from "../core/time.ts";
 import { REFRACT_OPTICAL, REFRACT_RADAR, TARGET_M, noMasks, type ViewField, type VisMask } from "../core/viewshed.ts";
 import { VANTAGE_GAIN_M, VANTAGE_M } from "../core/constants.ts";
 import { layerOn } from "../render/overlay.ts";
@@ -67,18 +67,19 @@ export function visObservers(w: World, T: number, layers: Record<string, boolean
   return out;
 }
 
-/** 飞行目标 × 他派的视野圈与雷达（成单同 visObservers，层关的圈不算）：派系不同才算，无所属与无所属算同派 */
+/** 飞行目标 × 他派的视野圈与雷达（成单同 visObservers，层关的圈不算）：派系不同、当刻也不在同一个宗主下才算，无所属与无所属算同派 */
 export function sightReqs(w: World, T: number, obs: VisReq[]): SightReq[] {
+  const heads = headsAt(w.factions, T), sideOf = (id: string | null): string | null => id ? heads.get(id) ?? id : null;
   const tgts: { id: string; fac: string | null; lon: number; lat: number; altM: number }[] = [];
   for (const u of w.units || []) {
     if (unitArm(u) !== "air") continue;
     const p = unitPos(w.meta, u, T), altM = unitAltAt(u, T);
-    if (p && altM != null) tgts.push({ id: u.id, fac: unitFactionAt(u, T) || null, lon: p.lon, lat: p.lat, altM });
+    if (p && altM != null) tgts.push({ id: u.id, fac: sideOf(unitFactionAt(u, T)), lon: p.lon, lat: p.lat, altM });
   }
   if (!tgts.length) return [];
   const unitFac = new Map<string, string | null>(), nodeFac = new Map<string, string | null>();
-  for (const u of w.units || []) if (!unitFac.has(u.id)) unitFac.set(u.id, unitFactionAt(u, T) || null);
-  for (const n of w.nodes || []) if (!nodeFac.has(n.id)) nodeFac.set(n.id, ownerAt(n, T) || null);
+  for (const u of w.units || []) if (!unitFac.has(u.id)) unitFac.set(u.id, sideOf(unitFactionAt(u, T)));
+  for (const n of w.nodes || []) if (!nodeFac.has(n.id)) nodeFac.set(n.id, sideOf(ownerAt(n, T)));
   const out: SightReq[] = [];
   for (const o of obs) {
     if (o.ring === "fire") continue;

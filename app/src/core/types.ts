@@ -113,6 +113,7 @@ export interface ClimateZone { climate: Climate; runs: PaintRuns }
 
 export interface Faction extends Timed {
   id: string; 名称?: string; color?: string; 阵营?: string;
+  owners?: Owner[];            // 宗主沿革：这段时间归哪个派系管（与地点的归属沿革同一种，读法 core/time.headsAt）
   territory?: string[];        // 显式影响范围=地点 id 列表（虚线圈；非领土）
   paint?: PaintLayer[];
   noName?: true;               // 名字不写在图上（涂域拿来标别的、不是谁的地盘时）

@@ -595,6 +595,7 @@ export function createTacticalWorld(src: World, ev: WorldNode, dia: number, opts
       return p;
     });
     if (paint.length) c.paint = paint; else delete c.paint;
+    const lord = ownerAt(f, yr); if (lord) c.owners = [{ faction: lord }]; else delete c.owners;
     return c;
   });
 

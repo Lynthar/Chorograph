@@ -43,7 +43,7 @@ export const KEYS = {
   water: { lon: ["数", "必填；落在哪片水里就管哪片（四邻连着的算一片）"], lat: ["数", "必填"], kind: ["\"sea\" | \"lake\"", "海的水面是 0，湖的水面取岸上最低处；不写＝照地形数据或图廓推"], 名称: ["文本", "写在水面上"] },
   phase: { t: ["数", "日戳，必填"], 名称: ["文本", "名字"], note: ["文本", "说明"] },
   faction: {
-    id: ["文本", "必填，不能重复"], 名称: ["文本", "写在疆域中间"], color: ["#rrggbb", "颜色"], 阵营: ["文本", "自由填写"], paint: ["paint[]", "疆域，一层一个时段"], noName: ["true", "名字不写在图上"],
+    id: ["文本", "必填，不能重复"], 名称: ["文本", "写在疆域中间"], color: ["#rrggbb", "颜色"], 阵营: ["文本", "自由填写"], owners: ["owner[]", "宗主：这段时间归哪个派系管，疆域填它的颜色；同一个宗主下的不算敌方"], paint: ["paint[]", "疆域，一层一个时段"], noName: ["true", "名字不写在图上"],
     territory: ["文本[]", "影响范围：地点 id 的列表，画成虚线圈"], link: ["文本", "笔记链接"], ...TIMED
   },
   paint: { runs: ["runs", "行程编码的格子，推荐"], cells: ["[lon, lat][]", "逐格的格心坐标，旧写法"], ...TIMED },
@@ -55,7 +55,7 @@ export const KEYS = {
     evtype: ["文本", "只给事件点：battle / politics / disaster / anomaly / other"], year: ["数", "只给事件点：发生的时刻"], sides: ["文本", "只给战役：对阵双方"], result: ["文本", "只给战役：结果"], ops: ["op[]", "只给战略图的战役：作战线"],
     tacmap: ["对象", `${NOTE_PROG}：它的战术图`], ranges: ["range[]", "战术图：防御火力圈"], vision: ["数", "战术图：视野半径（公里）"], eyeM: ["数", "观察高度（米）"], radar: ["数", "雷达探测半径（公里）"], radarM: ["数", "天线高度（米）"], radarTgtM: ["数", "假定的目标高度（米）"], ...TIMED
   },
-  owner: { faction: ["文本", "派系 id；空＝无主"], ...TIMED },
+  owner: { faction: ["文本", "派系 id；空＝无主（写在派系上＝独立）"], ...TIMED },
   range: { 名称: ["文本", "名字"], km: ["数", "半径（公里），必填"], fire: ["\"direct\" | \"arc\"", "直射按视线裁，曲射按弹道裁；不写＝曲射"], arcDeg: ["数", "曲射的射角"] },
   edge: {
     id: ["文本", "可以不写，打开时补"], type: ["文本", "road / rail / river / trade / wall，必填"], from: ["文本", "起点地点 id，和 to 一起用"], to: ["文本", "终点地点 id"], pts: ["[lon, lat][]", "折线；有它就不看 from / to"],
@@ -120,7 +120,7 @@ export type ShapeKind = keyof typeof SHAPE_KEYS;
 export const ALIAS: Partial<Record<Kind, Record<string, string>>> = {
   world: { armies: "units", troops: "units", forces: "units", cities: "nodes", places: "nodes", locations: "nodes", points: "nodes", events: "nodes", labels: "nodes", roads: "edges", rivers: "edges", lines: "edges", countries: "factions", nations: "factions", states: "factions", territories: "factions", terrain: "terrainOverrides", arrows: "ops", settings: "meta" },
   meta: { name: "名称", title: "名称", description: "说明", bounds: "bbox", bounding_box: "bbox", radius: "planetRadiusKm", radiusKm: "planetRadiusKm", seed: "genSeed", style: "genStyle", kind: "mapKind", type: "mapKind", start: "span", year: "battleYear", timeline: "span" },
-  faction: { name: "名称", colour: "color", territories: "paint", layers: "paint", area: "paint" },
+  faction: { name: "名称", owner: "owners", lord: "owners", overlord: "owners", suzerain: "owners", parent: "owners", colour: "color", territories: "paint", layers: "paint", area: "paint" },
   node: { name: "名称", title: "名称", lng: "lon", long: "lon", longitude: "lon", latitude: "lat", x: "lon", y: "lat", owner: "faction", kind: "type", description: "note", 说明: "note", fields: "字段", attrs: "字段", start: "since", end: "until", time: "year", date: "year", t: "year", size: "fs" },
   edge: { name: "名称", kind: "type", points: "pts", path: "pts", coords: "pts", coordinates: "pts", width: "widthM", source: "from", target: "to", start: "from", end: "to", description: "note", owner: "faction" },
   op: { type: "kind", points: "pts", path: "pts", faction: "side", width: "w", dashed: "dash", name: "label", 名称: "label", unit: "troop" },

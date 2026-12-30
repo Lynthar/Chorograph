@@ -58,6 +58,7 @@ export function lintShape(raw: unknown): Finding[] {
   list(raw.factions).forEach((f, i) => {
     const p = `factions[${i}]`;
     keys(p, f, "faction");
+    list(f.owners).forEach((o, j) => keys(`${p}.owners[${j}]`, o, "owner"));
     list(f.paint).forEach((L, j) => { keys(`${p}.paint[${j}]`, L, "paint"); if (isObj(L.runs)) keys(`${p}.paint[${j}].runs`, L.runs, "runs"); });
   });
   list(raw.nodes).forEach((n, i) => {
@@ -219,8 +220,9 @@ export function lintScene(s: Scene, raw?: unknown): Finding[] {
   /* 派系与疆域 */
   const pd = paintStep(meta), sets = w.factions.map(f => (f.paint || []).map(L => paintCellSet(L, g.bb, pd)));
   w.factions.forEach((f, i) => {
-    const p = `factions[${i}]`, L = f.paint || [], own = L.some((_, j) => sets[i][j].size), used = w.nodes.some(n => n.faction === f.id || (n.owners || []).some(o => o.faction === f.id)) || (w.units || []).some(u => u.faction === f.id || u.track.some(q => q.faction === f.id));
+    const p = `factions[${i}]`, L = f.paint || [], own = L.some((_, j) => sets[i][j].size), used = w.factions.some(x => (x.owners || []).some(o => o.faction === f.id)) || w.nodes.some(n => n.faction === f.id || (n.owners || []).some(o => o.faction === f.id)) || (w.units || []).some(u => u.faction === f.id || u.track.some(q => q.faction === f.id));
     timed(p, f, ["since", "until"]);
+    (f.owners || []).forEach((o, j) => timed(`${p}.owners[${j}]`, o, ["since", "until"]));
     L.forEach((x, j) => { timed(`${p}.paint[${j}]`, x, ["since", "until"]); if (!sets[i][j].size) say("warn", `${p}.paint[${j}]`, `派系「${f.名称 || f.id}」的这一层疆域是空的`); });
     if (!own && !used && !(f.territory || []).length) say("note", p, `派系「${f.名称 || f.id}」没有疆域、据点和部队，图上看不到`);
     for (let a = 0; a < L.length; a++) for (let b = a + 1; b < L.length; b++) if (overlap(L[a], L[b]) && touches(sets[i][a], sets[i][b], Math.ceil(Math.max(L[a].runs?.pd || pd, L[b].runs?.pd || pd) / pd - 1e-6)))

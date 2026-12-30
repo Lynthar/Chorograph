@@ -2,13 +2,13 @@
    屏上的列得全；出图的只列派系、部队读法、战场记号与可靠性。图样一律调画图的那几支函数，别照着再画一遍。
    坐标系＝CSS 像素；纸底墨色恒定、不随界面主题变。 */
 import { CERTAINTY, CERTAINTY_ORDER, EDGE_STYLE, hasTacMap, MARK_SHAPES, NODE_STYLE, NODE_TYPES, NOTE_MARKS, OP_KIND, UNIT_STATUS } from "../core/constants.ts";
-import { activeAt, opVisibleAt, ownerAt } from "../core/time.ts";
+import { activeAt, headsAt, opVisibleAt, ownerAt } from "../core/time.ts";
 import { tget } from "../core/util.ts";
 import { isModern, nodeVisionKm, radarKmOf, unitFacingAt, unitFactionAt, unitFireKmAt, unitFootKmAt, unitMainAt, idxAt, unitRadarKmAt, unitShape, unitStateAt, unitVisionKmAt } from "../core/units.ts";
 import { detectedBy } from "../core/viewshed.ts";
 import type { Camera } from "../core/projection.ts";
 import { drawEdges, drawOp, edgeFaction } from "./edges.ts";
-import { realmAt } from "./factions.ts";
+import { realmAt, realmFills } from "./factions.ts";
 import { CONTOUR } from "./material.ts";
 import { drawNodeMark, drawTacBadge, NODE_RANGE_DASH, nodeVisibleAt, pinnedAt, tacBadgeBox } from "./nodes.ts";
 import { drawPeakMark } from "./spots.ts";
@@ -54,8 +54,10 @@ export function legendItems(world: World, T: number, layers?: Record<string, boo
     ...[...marked, ...pinned, ...ranged, ...rings.flatMap(r => r.nodes)].map(n => ownerAt(n, T)),
     ...[...live, ...rings.flatMap(r => r.units)].map(u => unitFactionAt(u, T))
   ]);
+  const heads = headsAt(world.factions || [], T), nameOf = new Map((world.factions || []).map(f => [f.id, f.名称 || f.id])), fills = realmFills(world, T);
+  for (const { f } of realms) whose.add(heads.get(f.id));   // 附庸的疆域填的是宗主的颜色：宗主自己图上没东西也要列
   return {
-    facs: (world.factions || []).filter(f => whose.has(f.id)), units: live.length > 0, gear: live.some(u => unitMainAt(u, T)?.gear), stats,
+    facs: (world.factions || []).filter(f => whose.has(f.id)).map(f => ({ id: f.id, name: f.名称 || f.id, color: f.color || "#888", fill: fills.get(f.id)!, lord: heads.get(f.id) === f.id ? null : nameOf.get(heads.get(f.id)!)! })), units: live.length > 0, gear: live.some(u => unitMainAt(u, T)?.gear), stats,
     shapes: used.filter(k => names[k]).map(k => ({ shape: k, name: names[k]! })), plain: used.filter(k => !names[k]),
     marks: (Object.keys(NOTE_MARKS) as NoteMark[]).filter(k => noted.has(k)),
     certs: CERTAINTY_ORDER.filter(k => marked.some(n => n.certainty === k) || edges.some(e => e.certainty === k)),
@@ -86,9 +88,9 @@ export function legendRows(it: ReturnType<typeof legendItems>, full: boolean): L
   const rows: LegendRow[] = [];
   const add = (id: string, label: string, draw: LegendRow["draw"]): void => { rows.push({ id, label, draw }); };
   const mark = (g: CanvasRenderingContext2D, x: number, y: number, shape: MarkShape, fill = 1, k = 1, r = 5.5): void => drawMark(g, x, y, r, { shape, col: UNIT_GREY, fill, k, st: null, sel: false });
-  for (const f of it.facs) add(`f:${f.id}:${f.color}`, f.名称 || f.id, (g, x, y) => {
-    g.fillStyle = f.color || "#888"; g.fillRect(x, y - 5, 14, 10);
-    g.strokeStyle = "rgba(60,48,30,.5)"; g.lineWidth = 1; g.strokeRect(x, y - 5, 14, 10);
+  for (const f of it.facs) add(`f:${f.id}:${f.color}:${f.fill}`, f.lord ? `${f.name}（附庸：${f.lord}）` : f.name, (g, x, y) => {
+    g.fillStyle = f.fill; g.fillRect(x, y - 5, 14, 10);
+    g.strokeStyle = f.lord ? f.color : "rgba(60,48,30,.5)"; g.lineWidth = f.lord ? 2.4 : 1; g.strokeRect(x, y - 5, 14, 10);
   });
   if (full) {
     for (const k of it.guess) add("g:" + k, k === "hull" ? "实线框：没涂疆域的派系，按地点围出来" : "虚线框：影响范围", (g, x, y) => {

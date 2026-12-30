@@ -2,7 +2,7 @@
    无 since/until = 全期存在（旧数据零迁移）。战略图 yr=年份，战术图 yr=日戳 T——同一套逻辑。 */
 import { GRID_EPS, calOf, fmtWhen, fmtWhenRange, fromT, monthsOf, quantT, yearMonthT, yearSpanT, type CalendarSpec } from "./calendar.ts";
 import { overMag } from "./util.ts";
-import type { Meta, Owner, PaintLayer, Phase, Timed, World, WorldNode } from "./types.ts";
+import type { Faction, Meta, Owner, PaintLayer, Phase, Timed, World, WorldNode } from "./types.ts";
 
 /** 存档里时刻（年份与日戳）的量级上限。历法至多 999 月 × 9999 日、表单的日期认六位年份，填得出的最大日戳约 9.99 万亿；
     定小了＝自己建的航点导回来被剔除，上到 2^53（约 9 千万亿）加一天就等于没加 */
@@ -30,7 +30,7 @@ export function spanCrossed(arr: readonly Timed[] | null | undefined, a: number,
 }
 
 /** 归属沿革：节点在某年属谁。无 owners 则用固定 faction */
-export function ownerAt(n: Pick<WorldNode, "owners" | "faction">, yr: number): string | null {
+export function ownerAt(n: { owners?: Owner[]; faction?: string | null }, yr: number): string | null {
   if (n.owners && n.owners.length) {
     for (const o of n.owners as Owner[]) {
       const s = (o.since == null ? -Infinity : o.since), u = (o.until == null ? Infinity : o.until);
@@ -39,6 +39,21 @@ export function ownerAt(n: Pick<WorldNode, "owners" | "faction">, yr: number): s
     return null;
   }
   return n.faction || null;
+}
+
+/** 宗主往上至多认几层 */
+export const LORD_DEPTH = 16;
+/** 各派系在某刻归到最上面是谁：派系 id → 最上层宗主的 id，没有宗主的＝自己。那一刻还没有、已经不在了的宗主不算；
+    绕成一圈的、超过 LORD_DEPTH 层的当独立 */
+export function headsAt(factions: readonly Faction[], yr: number): Map<string, string> {
+  const live = new Set(factions.filter(f => activeAt(f, yr)).map(f => f.id)), lord = new Map<string, string>(), out = new Map<string, string>();
+  for (const f of factions) { const up = ownerAt(f, yr); if (up && live.has(up)) lord.set(f.id, up); }
+  for (const f of factions) {
+    let at = f.id, up = lord.get(at);
+    for (let n = 0; up && up !== f.id && n < LORD_DEPTH; n++) up = lord.get(at = up);
+    out.set(f.id, up ? f.id : at);
+  }
+  return out;
 }
 
 /* —— 事件三态（当刻/未发生/已过去）的**唯一判据**（2026-08-02）——
@@ -210,6 +225,7 @@ function eachTime(world: World, put: (t: number, until: boolean) => void, terrai
   for (const e of world.edges || []) span(e);
   for (const f of world.factions || []) {
     span(f);
+    for (const ow of f.owners || []) span(ow);
     for (const L of f.paint || []) span(L);
   }
   for (const u of world.units || []) {

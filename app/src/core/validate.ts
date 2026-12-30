@@ -5,7 +5,7 @@
    注意分级红线：凡旧版能打开的档，这里绝不能报 fatal（"旧档无损打开"是 验收）。 */
 import { ALL_KINDS, CERTAINTY, CLIMATE, DECOR, EDGE_STYLE, ERODE_STAMP, EVENT_TYPES, EXAG_RANGE, LEGACY_KIND, LEGACY_TYPE, MZ_MAX, NODE_STYLE, NOTE_MARKS, OP_W, UNIT_KINDS, isValidTerrain } from "./constants.ts";
 import { marchKnown, parseStrength, TRACK_OK, type TrackKey } from "./units.ts";
-import { phaseT, spanOk, timeOver, TIME_MAX } from "./time.ts";
+import { LORD_DEPTH, phaseT, spanOk, timeOver, TIME_MAX } from "./time.ts";
 import { embeddedSrc, HEX6, hexRGB, noText, overMag, tget } from "./util.ts";
 import { ERODE_MODES } from "./erode.ts";
 import { MAX_RUN_DIM, runsDims } from "./territory.ts";
@@ -56,7 +56,7 @@ const idsIn = (territory: unknown[]) => territory.filter((t): t is string => typ
 
 /** 按对象查问题的一组检查。F 报致命、W 报提示；hasFaction / hasNode 查引用在不在；bbox 定涂域行程编码的解码网格。
     要看整张表的（id 重复、范围地点表的悬空引用）不在这里，由 validateWorld 自己查 */
-function objectChecks(F: Report, W: Report, hasFaction: (id: string) => boolean, hasNode: (id: string) => boolean, bbox: BBox, when: WhenText) {
+function objectChecks(F: Report, W: Report, factionOf: (id: string) => Rec | undefined, hasNode: (id: string) => boolean, bbox: BBox, when: WhenText) {
   const checkTimed = (path: string, m: Rec) => {
     for (const k of ["since", "until"]) {
       if (timeOver(m[k])) W(`${path}.${k}`, `时刻${HUGE_T}，打开时钳到边上`);
@@ -86,7 +86,30 @@ function objectChecks(F: Report, W: Report, hasFaction: (id: string) => boolean,
     if (Array.isArray(rs)) rs.forEach((r, j) => { if (isObj(r) && overMag(r.km, KM_ABS)) W(`${path}.ranges[${j}].km`, "圈的半径" + HUGE_KM); });
   };
   const refFaction = (path: string, id: unknown) => {
-    if (id != null && id !== "" && !hasFaction(String(id))) W(path, `引用了不存在的派系「${String(id)}」`);
+    if (id != null && id !== "" && !factionOf(String(id))) W(path, `引用了不存在的派系「${String(id)}」`);
+  };
+  /** 归属沿革（地点）与宗主沿革（派系）的各段 */
+  const checkOwners = (path: string, owners: unknown, what: string) => {
+    if (Array.isArray(owners)) owners.forEach((ow, j) => {
+      if (isObj(ow)) { refFaction(`${path}.owners[${j}].faction`, ow.faction); checkTimed(`${path}.owners[${j}]`, ow); }
+      else W(`${path}.owners[${j}]`, `${what}成员不是对象`);
+    });
+    else if (owners != null) W(`${path}.owners`, `${what}不是数组，打开时将被丢弃`);
+  };
+  /** 沿宗主往上走，有没有哪段时间又走回自己 */
+  const lordLoop = (f: Rec): boolean => {
+    let left = 1000;   // 坏档里的段可以多到走不完：每走一段先扣，空段、坏段也算，扣完整趟停下
+    const up = (x: Rec | undefined, lo: number, hi: number, depth: number): boolean => {
+      if (!x || depth > LORD_DEPTH || !Array.isArray(x.owners)) return false;
+      for (const o of x.owners) {
+        if (--left < 0) return false;
+        if (!isObj(o) || !o.faction) continue;
+        const a = Math.max(lo, isNum(o.since) ? o.since : -Infinity), b = Math.min(hi, isNum(o.until) ? o.until : Infinity);
+        if (a < b && (o.faction === f.id || up(factionOf(String(o.faction)), a, b, depth + 1))) return true;
+      }
+      return false;
+    };
+    return up(f, -Infinity, Infinity, 1);
   };
   /** 作战线：normalize 会剔坏成员/坏折线，这里仅提示（红线：不 fatal） */
   const checkOp = (p: string, op: unknown): void => {
@@ -107,6 +130,8 @@ function objectChecks(F: Report, W: Report, hasFaction: (id: string) => boolean,
     if (f.color != null && !(typeof f.color === "string" && hexRGB(f.color)))
       W(`${p}.color`, `颜色 ${JSON.stringify(f.color)} 不是 #rgb/#rrggbb 格式，打开时改用缺省色`);
     checkTimed(p, f);
+    checkOwners(p, f.owners, "宗主沿革");
+    if (lordLoop(f)) W(`${p}.owners`, "宗主绕了一圈又回到自己：绕上的那段时间按没有宗主算");
     if (f.territory != null && !Array.isArray(f.territory)) W(`${p}.territory`, "范围地点表不是数组，打开时将被丢弃");
     else if (Array.isArray(f.territory)) {
       /* 成员只认地点 id：别的一律被 normalizeWorld 剔掉，涂域层写错到这里时整片控制区不出现 */
@@ -150,16 +175,13 @@ function objectChecks(F: Report, W: Report, hasFaction: (id: string) => boolean,
     refFaction(`${p}.faction`, n.faction);
     checkCertainty(p, n);
     /* 嵌套集合非数组时 normalizeWorld 统一删键，故一律 warning（不 fatal：旧版能开的档不许拒） */
-    for (const k of ["owners", "ops", "ranges"] as const)
-      if (n[k] != null && !Array.isArray(n[k])) W(`${p}.${k}`, `${{ owners: "归属沿革", ops: "作战线", ranges: "防御圈" }[k]}不是数组，打开时将被丢弃`);
+    checkOwners(p, n.owners, "归属沿革");
+    for (const k of ["ops", "ranges"] as const)
+      if (n[k] != null && !Array.isArray(n[k])) W(`${p}.${k}`, `${{ ops: "作战线", ranges: "防御圈" }[k]}不是数组，打开时将被丢弃`);
     if (Array.isArray(n.ranges)) n.ranges.forEach((rg, j) => {
       if (!isObj(rg)) { W(`${p}.ranges[${j}]`, "防御圈成员不是对象，打开时将被剔除"); return; }
       checkText(`${p}.ranges[${j}]`, rg, ["名称"]);
       if (!(+(rg.km as number) > 0)) W(`${p}.ranges[${j}].km`, "防御圈需要正数半径 km，该圈不会绘制");
-    });
-    if (Array.isArray(n.owners)) n.owners.forEach((ow, j) => {
-      if (isObj(ow)) { refFaction(`${p}.owners[${j}].faction`, ow.faction); checkTimed(`${p}.owners[${j}]`, ow); }
-      else W(`${p}.owners[${j}]`, "归属沿革成员不是对象");
     });
     if (Array.isArray(n.ops)) n.ops.forEach((op, j) => checkOp(`${p}.ops[${j}]`, op));
     checkTimed(p, n);
@@ -241,7 +263,7 @@ export type ObjKind = "faction" | "node" | "edge" | "op" | "unit";
 /** 一个对象自己的问题：与 validateWorld 同一组检查，只要文案、不带路径；引用按 w 里现有的查 */
 export function objectIssues(w: World, kind: ObjKind, o: object, when: WhenText): string[] {
   const out: string[] = [], put: Report = (_path, msg) => { out.push(msg); };
-  const c = objectChecks(put, put, id => w.factions.some(f => f.id === id), id => w.nodes.some(n => n.id === id), w.meta.bbox || DEFAULT_BBOX, when);
+  const c = objectChecks(put, put, id => w.factions.find(f => f.id === id) as Rec | undefined, id => w.nodes.some(n => n.id === id), w.meta.bbox || DEFAULT_BBOX, when);
   ({ faction: c.checkFaction, node: c.checkNode, edge: c.checkEdge, op: c.checkOp, unit: c.checkUnit })[kind]("", o as Rec);
   return out;
 }
@@ -361,16 +383,17 @@ export function validateWorld(w: unknown): ValidateResult {
   } else if (o.terrainSnap != null && !snapRivOk(o.terrainSnap, gridGeom(meta as Meta)))
     W("terrainSnap.riv", "母图快照里的河道数据不合理（顶点隔得太远、格边太小或谷坡太平），这些河道不刻进地形");
 
-  const factionIds = new Set<string>(), nodeIds = new Set<string>();
-  const { checkText, checkTimed, checkPos, refFaction, checkOp, checkFaction, checkNode, checkEdge, checkUnit } = objectChecks(F, W, id => factionIds.has(id), id => nodeIds.has(id), bbox, String);
+  const factionById = new Map<string, Rec>(), nodeIds = new Set<string>();
+  const { checkText, checkTimed, checkPos, refFaction, checkOp, checkFaction, checkNode, checkEdge, checkUnit } = objectChecks(F, W, id => factionById.get(id), id => nodeIds.has(id), bbox, String);
 
   /* —— 派系 —— */
   const terrRefs: [string, string[]][] = [];
-  (Array.isArray(o.factions) ? (o.factions as Rec[]) : []).forEach((f, i) => {
+  const factions = Array.isArray(o.factions) ? (o.factions as Rec[]) : [];
+  for (const f of factions) if (typeof f.id === "string" && f.id && !factionById.has(f.id)) factionById.set(f.id, f);   // 先认全 id：宗主可以排在后面
+  factions.forEach((f, i) => {
     const p = `factions[${i}]`;
     if (typeof f.id !== "string" || !f.id) W(p, `派系${label(f)}缺 id，涂域/归属将无法关联`);
-    else if (factionIds.has(f.id)) W(p, `派系 id「${f.id}」重复`);
-    else factionIds.add(f.id);
+    else if (factionById.get(f.id) !== f) W(p, `派系 id「${f.id}」重复`);
     checkFaction(p, f);
     if (Array.isArray(f.territory)) terrRefs.push([`${p}.territory`, idsIn(f.territory)]);
   });

@@ -12,10 +12,10 @@ import { SPAN_NOTE, fmtPeriod } from "../core/time.ts";
 import { isModern, nodeEyeM } from "../core/units.ts";
 import { commitEdit, deleteNodeAt, eventReqSig, isTacSig, modeSig, noteFormWarn, opDrawSig, pickFaction, selectOp, setMode, startOpDraw, tacReqSig, worldSig, yearSig } from "../app/state.ts";
 import { inFrame, mapFrame } from "../core/frame.ts";
-import { addOwner, applyNodeForm, changeNodeType, draftOfRange, moveNode, removeOwner, shownLon, updateOwner, type NodeFormValues, type NodeRangeDraft } from "../app/editops.ts";
+import { applyNodeForm, changeNodeType, draftOfRange, moveNode, shownLon, type NodeFormValues, type NodeRangeDraft } from "../app/editops.ts";
 import { mapLon } from "../core/geo.ts";
 import { CertaintyChips } from "./CertaintyChips.tsx";
-import { FactionOptions, FormActions, SpanInputs, SpanOwn } from "./FormParts.tsx";
+import { FactionOptions, FormActions, OwnersEditor, SpanInputs, SpanOwn } from "./FormParts.tsx";
 import { kvShown, useLiveForm } from "./liveform.ts";
 import { ERODE_MODES, erodeMode, type ErodeMode } from "../core/erode.ts";
 import type { Meta, World, WorldNode } from "../core/types.ts";
@@ -52,30 +52,6 @@ function OpList({ n }: { n: WorldNode }) {
         <div class="hint">画线中（{draw.kind === "defense" ? <>🛡防线：正面＝画线方向<b>左侧</b>，画完可翻转</> : <>⚔攻势线：末端＝箭头</>}）——在地图上<b>按住拖一笔</b>，松手成线；Esc/右键取消。</div>
       )}
     </>
-  );
-}
-
-/** 归属沿革编辑器（净新——v0.14 仅提示改 JSON）：分时段归属的增删改，段序保持用户编排。 */
-function OwnersEditor({ n }: { n: WorldNode }) {
-  const owners = n.owners || [];
-  const mut = (fn: (x: WorldNode, w: World) => void): boolean => commitEdit("node", w => w.nodes.find(y => y.id === n.id), fn);
-  return (
-    <div data-own="" style={{ display: "contents" }}>
-      <div class="sub" style={{ marginTop: "4px" }}>归属沿革（分时段归属，覆盖上方固定归属；{SPAN_NOTE}）</div>
-      {owners.map((o, i) => (
-        <div key={n.id + ":o" + i}>
-          <select class="fld" value={o.faction || ""} aria-label={`归属沿革 ${i + 1} · 派系`} onChange={e => { const v = (e.currentTarget as HTMLSelectElement).value; mut((x, w) => updateOwner(x, i, { faction: pickFaction(w, v) })); }}>
-            <option value="">中立/自由</option>
-            <FactionOptions cur={o.faction} />
-          </select>
-          <div class="seg">
-            <SpanOwn id={`ef_ow${i}_`} name={`归属沿革 ${i + 1}`} span={o} onSet={v => mut(x => updateOwner(x, i, v))} />
-            <button type="button" class="link" style={{ color: "var(--q-zhu)", alignSelf: "center" }} title="删除此段" aria-label={`删除归属沿革 ${i + 1}`} onClick={() => mut(x => removeOwner(x, i))}>✕</button>
-          </div>
-        </div>
-      ))}
-      <div class="seg"><button type="button" class="tbtn" onClick={() => mut(x => addOwner(x, yearSig.peek()))}>＋ 加一段归属</button></div>
-    </div>
   );
 }
 
@@ -261,7 +237,7 @@ export function NodeForm({ n }: { n: WorldNode }) {
       {!isEv && !isLabel && (
         <details class="fgroup" open>
           <summary>归属沿革</summary>
-          <div class="fin"><OwnersEditor n={n} /></div>
+          <div class="fin"><OwnersEditor kind="node" o={n} find={w => w.nodes.find(y => y.id === n.id)} /></div>
         </details>
       )}
       {!isEv && !isLabel && <div class="frow"><label for="ef_r">范围半径 km（{n.type === "resource" ? "矿脉/产区幅员" : "城郊/地域幅员"}，留空＝仅一点）</label>

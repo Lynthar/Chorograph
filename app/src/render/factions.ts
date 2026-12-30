@@ -1,7 +1,7 @@
 /* 政治层（自 overlay.ts 原样拆出，行为不变）：涂域边界环（marching squares，
    缓存按层对象+平滑档）→ 实线填充；无涂域时按当年归属节点凸包推导（≥3 点）；
    显式 territory 多边形＝虚线影响范围。 */
-import { activeAt, ownerAt, paintLayersAt } from "../core/time.ts";
+import { activeAt, headsAt, ownerAt, paintLayersAt } from "../core/time.ts";
 import { project, viewCosK, type Camera } from "../core/projection.ts";
 import { territoryLoops, paintStep } from "../core/territory.ts";
 import { convexHull, type Pt } from "../core/geometry.ts";
@@ -83,11 +83,16 @@ export function realmAt(world: World, f: Faction, T: number): { paint: PaintLaye
   const nodes = rangeNodes(world, f, T);
   return nodes.length ? { nodes } : null;
 }
+/** 各派系的疆域当刻填什么颜色：附庸填最上层宗主的（一眼看出谁和谁是一家），边界与名字照旧用自己的。画它与图例同读 */
+export function realmFills(world: World, T: number): Map<string, string> {
+  const heads = headsAt(world.factions, T), own = new Map(world.factions.map(f => [f.id, f.color || "#888"]));
+  return new Map([...heads].map(([id, head]) => [id, own.get(head)!]));
+}
 /** 画各派系的疆域（填色与边界）；名字不在这里写，返回给 drawFactionLabels，等地名与部队占完位再写 */
 export function drawFactions(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta | undefined, world: World, yearNow: number, smooth = 2, budget?: LoopBudget): FactionLabel[] {
-  const names: FactionLabel[] = [];
+  const names: FactionLabel[] = [], fills = realmFills(world, yearNow);
   for (const f of world.factions) {
-    const realm = realmAt(world, f, yearNow), col = f.color || "#888";
+    const realm = realmAt(world, f, yearNow), col = f.color || "#888", fill = fills.get(f.id) || col;
     if (!realm) continue;
     if (realm.paint) {
       /* 涂绘疆域：全部层的环并进一条路径 evenodd 填充（内环成洞），标签落在最大环质心（对齐旧 drawPolitics） */
@@ -120,7 +125,7 @@ export function drawFactions(ctx: CanvasRenderingContext2D, cam: Camera, meta: M
           if (seam && (b[0] <= bbx!.lonMin + SEAM_EPS || b[2] >= bbx!.lonMax - SEAM_EPS)) touch = true;
         }
       }
-      ctx.fillStyle = hexA(col, 0.18); ctx.fill("evenodd");
+      ctx.fillStyle = hexA(fill, 0.18); ctx.fill("evenodd");
       if (touch) {   // 整球图：环贴着 ±180° 图廓走的段是图幅接缝、不是边界，描边跳过（填充照旧）
         const onSeam = (x: number) => Math.abs(x - bbx!.lonMin) < SEAM_EPS || Math.abs(x - bbx!.lonMax) < SEAM_EPS;
         ctx.beginPath();
@@ -153,7 +158,7 @@ export function drawFactions(ctx: CanvasRenderingContext2D, cam: Camera, meta: M
     if (pts.length >= 3) {
       const hull = convexHull(pts as Pt[]);
       ctx.beginPath(); hull.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); ctx.closePath();
-      ctx.fillStyle = hexA(col, influence ? 0.10 : 0.18); ctx.fill();
+      ctx.fillStyle = hexA(fill, influence ? 0.10 : 0.18); ctx.fill();
       ctx.lineWidth = influence ? 2 : 2.6; ctx.strokeStyle = hexA(col, influence ? 0.55 : 0.8);
       if (influence) ctx.setLineDash([6, 4]);
       ctx.stroke(); ctx.setLineDash([]);
@@ -165,7 +170,7 @@ export function drawFactions(ctx: CanvasRenderingContext2D, cam: Camera, meta: M
       /* 1–2 个据点：画圆斑示意（对齐旧退化分支），标签抬高 30px */
       for (const p of pts) {
         ctx.beginPath(); ctx.arc(p[0], p[1], 26, 0, 7);
-        ctx.fillStyle = hexA(col, 0.16); ctx.fill();
+        ctx.fillStyle = hexA(fill, 0.16); ctx.fill();
         ctx.lineWidth = 1.6; ctx.strokeStyle = hexA(col, 0.5); ctx.stroke();
       }
       cx = pts.reduce((s, p) => s + p[0], 0) / pts.length;
