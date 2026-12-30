@@ -373,6 +373,25 @@ describe("新建", () => {
   });
 });
 
+describe("离开页面", () => {
+  it("还没存的改动在离开那一刻写下去，同一刻就告诉别的标签，不等写完——页面可能活不到那时候", async () => {
+    const posts: { t: string; map?: string }[] = [], on = new Map<string, (e: unknown) => void>(), add = g.addEventListener;
+    g.BroadcastChannel = class { postMessage(m: { t: string }): void { posts.push(m); } };
+    g.addEventListener = (k: string, f: (e: unknown) => void) => { on.set(k, f); };
+    try {
+      const { ctx, io } = mk();
+      await io.boot();
+      await act().importFiles([file("甲.json", { meta: { 名称: "甲" }, nodes: [] })]);
+      io.autosave.touch();
+      posts.length = 0;
+      on.get("beforeunload")!({ preventDefault() {} });
+      assert.deepStrictEqual(posts.map(m => [m.t, m.map]), [["saved", "browser:" + ctx.mapId]]);
+      await io.autosave.flush();
+      assert.ok(ctx.savedAt && posts.length === 1, "写完不再说第二遍");
+    } finally { g.BroadcastChannel = undefined; g.addEventListener = add; }
+  });
+});
+
 describe("换图", () => {
   it("没存过视角的图按初始取景（装得下就居中）；存过的照存的停；深链给的照给的停", async () => {
     const got: unknown[][] = [], was = hostStub.setView; hostStub.setView = (...a) => { got.push(a); };

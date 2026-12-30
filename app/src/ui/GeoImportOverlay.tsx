@@ -25,6 +25,8 @@ function distinctValues(req: GeoImportReq, key: string, cap: number, kind?: "poi
   return out;
 }
 
+const close = (): void => { geoImportSig.value = null; };
+
 function GeoImportCard({ req }: { req: GeoImportReq }) {
   const box = useRef<HTMLDivElement>(null);
   useModalFocus(box);
@@ -34,7 +36,6 @@ function GeoImportCard({ req }: { req: GeoImportReq }) {
   const [radius, setRadius] = useState(GEO_NEW.radiusKm), [radiusWarn, setRadiusWarn] = useState("");
   const [calSel, setCalSel] = useState("earth");
   const set = (p: Partial<GeoMapping>): void => { setMap(m => ({ ...m, ...p })); };
-  const close = (): void => { geoImportSig.value = null; };
 
   const c = req.scan.counts;
   const sampleOf = (key: string): string => {

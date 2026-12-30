@@ -6,7 +6,9 @@ import { buildGridCells, roadCellSet, turnLon, type Grid } from "../src/core/gri
 import { astar, computeMarch, computeRoute, effortRoute, lonlatToCell, type LL } from "../src/core/route.ts";
 import { bearingDeg, unitPos } from "../src/core/units.ts";
 import { distKm, shortLon } from "../src/core/geo.ts";
-import type { Edge, Meta, Unit, WorldNode } from "../src/core/types.ts";
+import { drawEdges } from "../src/render/edges.ts";
+import { pickEdge } from "../src/render/pick.ts";
+import type { Edge, Meta, Unit, World, WorldNode } from "../src/core/types.ts";
 
 const ALL = { lonMin: -180, lonMax: 180, latMin: -60, latMax: 60 };
 const M: Meta = { worldModel: "sphere", planetRadiusKm: 6371, terrain: "plain", bbox: ALL, gridN: 720 };
@@ -72,6 +74,17 @@ describe("±180° 经线两边相接", () => {
     assert.ok(Math.abs(r.eff / r.dist - 0.5) < 0.01, `${r.eff} / ${r.dist}`);
     const coarse = globe(() => "plain", { ...M, gridN: 360 });   // 1° 及更粗的网格走定数采样那一支
     assert.ok([...roadCellSet(nodes, [{ from: "a", to: "b", type: "road" }] as Edge[], 0, coarse)].every(k => { const c = +k.split(",")[1]; return c <= 2 || c >= 357; }));
+  });
+  it("连两地的线画在短的那一边，点得中的就是画出来的", () => {
+    const nodes = [{ id: "a", type: "city", lon: 178, lat: 0 }, { id: "b", type: "city", lon: -178, lat: 0 }] as WorldNode[];
+    for (const type of ["road", "rail", "trade", "wall"]) for (const lon0 of [180, -180, 0]) {
+      const w = { meta: M, factions: [], nodes, decor: [], units: [], edges: [{ type, from: "a", to: "b" }] } as unknown as World, cam = { lon0, lat0: 0, degPerPx: 0.05, w: 800, h: 600, flat: false }, xs: number[] = [];
+      const c = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, { set: (t, k, v) => { t[k as string] = v; return true; }, get: (t, k) => k in t ? t[k as string] : k === "moveTo" || k === "lineTo" ? (x: number) => { xs.push(x); } : () => {} });
+      for (const lonShift of [-360, 0, 360]) drawEdges(c as unknown as CanvasRenderingContext2D, { ...cam, lonShift }, M, w, 0, new Map(nodes.map(n => [n.id, n])), {}, null, undefined);
+      const mid = pickEdge(cam, M, w, 0, 400, 300);
+      if (lon0 === 0) assert.ok(!xs.length && !mid, `${type}：0° 那边什么都没有`);
+      else assert.ok(mid && Math.min(...xs) > 340 && Math.min(...xs) < 370 && Math.max(...xs) > 430 && Math.max(...xs) < 460, `${type} @${lon0}：画在 ${Math.min(...xs)}…${Math.max(...xs)}`);
+    }
   });
   it("绕弯的路跨过 180°：经度接着往外数，不折回来绕地球一圈", () => {
     const g = globe((lon, lat) => (Math.abs(lat) < 12 && Math.abs(Math.abs(lon) - 180) < 3 ? "alpine" : "plain")), r = effortRoute({ ...M, marchVer: 3 }, g, undefined, [170, 1], [-170, -1], "land");

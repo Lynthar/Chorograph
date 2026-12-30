@@ -555,6 +555,19 @@ describe("布景：看不见的点不中、框不进", () => {
     r.drag(300, 200, 700, 500, { shiftKey: true });
     assert.ok(((sel() as { decorIds?: string[] } | null)?.decorIds || []).length > 0, "也框得进");
   });
+  it("布景橡皮不擦没画出来的：缩到看不见时扫过去一棵不少，放大到画出来就擦得掉", () => {
+    const decor = Array.from({ length: 9 }, (_, i) => ({ id: "d" + i, kind: "tree", lon: 110 + i * 0.01, lat: 35, size: 0.2 }));
+    const r = bootPointer({ ...structuredClone(strat), decor }, { degPerPx: 0.047 });
+    r.host.setView({ lon0: 110, lat0: 35, degPerPx: 0.047 });
+    S.setRailTool("draw"); S.pickEditSub("decor"); S.brushEraseSig.value = true;
+    r.drag(380, 300, 420, 300);
+    assert.equal(r.world().decor!.length, 9);
+    r.host.setView({ lon0: 110, lat0: 35, degPerPx: 0.0005 });
+    const [x, y] = r.xy(110, 35);
+    r.drag(x - 20, y, x + 20, y);
+    assert.ok(r.world().decor!.length < 9);
+    S.brushEraseSig.value = false;
+  });
   it("自定义印章：位图解码之前没画，点不中；解码了按画出来的体判", () => {
     class FakeImage { src = ""; complete = false; naturalWidth = 0; }
     const made: FakeImage[] = [];
@@ -961,7 +974,7 @@ describe("检查器里正敲着的格与落点、擦除", () => {
     const boot = (): PointerRig => { const r = bootPointer(tacWorld({ decor: [...trees, { id: "山", kind: "peak", lon: 100.151, lat: 30.15, size: 1 }] })); S.setRailTool("draw"); return r; };
     const left = (r: PointerRig): string[] => r.world().decor.map(d => d.id);
     let r = boot(), [x, y] = r.xy(100.15, 30.15);
-    S.pickEditSub("terrain"); S.terrainAxisSig.value = "eco"; S.paintTerrainSig.value = "plain/forest"; S.brushEraseSig.value = true; S.decorEraseSig.value = 1;
+    S.pickEditSub("terrain"); S.terrainAxisSig.value = "eco"; S.paintTerrainSig.value = "plain/forest"; S.brushEraseSig.value = true; S.brushEraseSig.value = true;
     S.brushSizeSig.value = 14; const R = brushRadiusCells(r.world().meta, "terrain", 14) * r.ctx.grid!.step;
     near(R, 0.0315, 1e-3, "这一档的半径");
     r.click(x, y); assert.deepEqual(left(r), ["t3", "山"]);
@@ -969,7 +982,7 @@ describe("检查器里正敲着的格与落点、擦除", () => {
     r.drag(...r.xy(100.085, 30.15), ...r.xy(100.115, 30.15), {}, 3);
     assert.deepEqual(left(r), ["t1", "t2", "t3", "山"], "拖不到一个半径就停手：末点的圈里也干净");
     r = boot(); [x, y] = r.xy(100.15, 30.15);
-    S.pickEditSub("decor"); S.brushEraseSig.value = true; S.decorEraseSig.value = 1; r.click(x, y);
+    S.pickEditSub("decor"); S.brushEraseSig.value = true; S.brushEraseSig.value = true; r.click(x, y);
     assert.deepEqual(left(r), ["t0", "t2", "t3"]);
   });
 });

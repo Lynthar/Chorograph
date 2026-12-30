@@ -398,7 +398,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
   const decorEraseSweep = (x: number, y: number): void => {
     const w0 = worldSig.peek();
     if (!w0 || !decorPickable()) return;   // 布景层隐藏＝不许盲擦看不见的章
-    dropDecor(decorIdsInRadius(cam(), ctx.meta, w0, yearSig.peek(), x, y, decorEraseRadiusPx()), null);
+    dropDecor(decorIdsInRadius(cam(), ctx.meta, w0, yearSig.peek(), x, y, decorEraseRadiusPx(), decorStep()), null);
   };
   /* 生态笔播撒：随笔在笔刷半径内随机落下当前生态的真实布景印章（与手绘印章完全同质——可单独拾取/选中/
      调整/删除，走同一 decor[] 层）。按间距节流（每约一笔刷宽落一簇）；尺寸由 ECO 散布规格 s 换算到

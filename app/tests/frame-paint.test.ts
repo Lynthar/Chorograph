@@ -96,9 +96,11 @@ describe("整球图把视野移过 ±180°：锚在图上的编辑示意跟着�
   it("涂域底纹", () => { edit("paint"); S.paintFactionSig.value = "f"; S.layersSig.value = { ...S.layersSig.peek(), politics: false }; bothSides(seen(G0, RED)); });
   it("气候分区", () => {
     edit("terrain"); S.terrainAxisSig.value = "clim";
-    const w: World = { ...G0 };
-    for (const lon of [174, -174]) paintClimatePath(w, [[lon, 0]], 1, 0);
-    bothSides(seen(w, hexA(CLIMATE_SWATCH[CLIMATE_ORDER[0]], 1).slice(0, 12)));
+    CLIMATE_ORDER.forEach((c, k) => {   // 每一档都画得出来
+      const w: World = { ...G0 };
+      for (const lon of [174, -174]) paintClimatePath(w, [[lon, 0]], k + 1, 0);
+      bothSides(seen(w, hexA(CLIMATE_SWATCH[c], 1).slice(0, 12)));
+    });
   });
   it("造山目标", () => {
     edit("terrain"); S.terrainAxisSig.value = "height"; S.upliftModeSig.value = "peak";

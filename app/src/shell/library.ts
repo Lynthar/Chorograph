@@ -109,7 +109,8 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
         || tabs.savedElsewhere() || !autosave.pending) return false;
     const p = lib.saveNow(ctx.mapId, w, viewSnap());
     if (!p) return false;
-    autosave.adopt(p.then(ver => { ctx.baseVer = ver; ctx.savedAt = new Date(); ctx.saveErr = null; tabs.saved(); }));
+    tabs.saved();   // 这一刻就广播：等写完再发，页面可能已经没了，别的标签离页时就会拿旧的一份盖上来
+    autosave.adopt(p.then(ver => { ctx.baseVer = ver; ctx.savedAt = new Date(); ctx.saveErr = null; }));
     return true;
   }
   const autosave = createAutosave(async () => {

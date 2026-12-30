@@ -1,6 +1,6 @@
 /* 编辑态视觉层：涂域编辑格底纹（所见即所涂）+ 笔刷光圈。
    在 drawOverlay/drawAnalysis 之后同一 ctx 上绘制（CSS 像素坐标系）。 */
-import { PD } from "../core/constants.ts";
+import { CLIMATE_ORDER, PD } from "../core/constants.ts";
 import { runsDims } from "../core/territory.ts";
 import { project, viewCosK, type Camera } from "../core/projection.ts";
 import { hexA } from "../core/util.ts";
@@ -44,7 +44,7 @@ function zoneLayers(f: ZoneField): { color: string; L: PaintLayer; painted: bool
   const hit = zoneLayerMemo.get(f);
   if (hit) return hit;
   const out: { color: string; L: PaintLayer; painted: boolean }[] = [], P = f.painted ? f.painted.z : null, D = f.derivedLand;
-  for (const painted of [false, true]) for (let k = 1; k <= 6; k++) {
+  for (const painted of [false, true]) for (let k = 1; k <= CLIMATE_ORDER.length; k++) {
     const d: number[] = [];
     for (let j = 0; j < f.rows; j++) {
       let run = -1;

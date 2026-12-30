@@ -289,11 +289,11 @@ function boxDist(x: number, y: number, x0: number, y0: number, x1: number, y1: n
   return Math.hypot(Math.max(x0, Math.min(x, x1)) - x, Math.max(y0, Math.min(y, y1)) - y);
 }
 
-/** 布景橡皮的扫除：投影后距 ≤ r 像素、当刻在场的全部布景 id */
-export function decorIdsInRadius(cam: Camera, meta: Meta | undefined, world: World, yearNow: number, x: number, y: number, r: number): string[] {
-  const ids: string[] = [], cams = visibleWorldCopies(cam, meta).map((lonShift): Camera => ({ ...cam, lonShift }));
+/** 布景橡皮的扫除：投影后距 ≤ r 像素、当刻在场、画着的全部布景 id。step 同 drawDecor */
+export function decorIdsInRadius(cam: Camera, meta: Meta | undefined, world: World, yearNow: number, x: number, y: number, r: number, step: number): string[] {
+  const ids: string[] = [], byAsset = assetsOf(world), cams = visibleWorldCopies(cam, meta).map((lonShift): Camera => ({ ...cam, lonShift }));
   for (const d of world.decor || []) {
-    if (activeAt(d, yearNow) && cams.some(c => { const [px, py] = project(c, d.lon, d.lat); return Math.hypot(px - x, py - y) <= r; })) ids.push(d.id);
+    if (activeAt(d, yearNow) && decorLook(d, byAsset, step, cam.degPerPx) && cams.some(c => { const [px, py] = project(c, d.lon, d.lat); return Math.hypot(px - x, py - y) <= r; })) ids.push(d.id);
   }
   return ids;
 }

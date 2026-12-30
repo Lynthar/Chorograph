@@ -315,14 +315,14 @@ function strokeEdge(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta | und
   } else {
     if (!e.from || !e.to) return;      // 连两个地点的边必有两端
     const a = byId.get(e.from), b = byId.get(e.to); if (!a || !b) return;
-    const [x1, y1] = project(cam, a.lon, a.lat), [x2, y2] = project(cam, b.lon, b.lat);
-    if (Math.max(x1, x2) < 0 || Math.min(x1, x2) > cam.w || Math.max(y1, y2) < 0 || Math.min(y1, y2) > cam.h) return;
     if (e.type === "river") {          // 经典 from/to 河：确定性曲流（对齐旧 drawRivers：白衬底+河蓝，选中红晕）
+      if (offscreenPts([project(cam, a.lon, a.lat), project(cam, b.lon, b.lat)], cam)) return;
       const wpx = riverWpx(meta, cam, e);
       if (riverDrawn(wpx)) strokeRiver(ctx, meander(a, b, e.from + e.to).map(p => project(cam, p[0], p[1])), wpx, selected, dash);
       return;
     }
-    pp = [[x1, y1], [x2, y2]];
+    pp = projectSeq(cam, [a, b]);
+    if (offscreenPts(pp, cam)) return;
   }
   const path = (): void => { ctx.beginPath(); pp.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); };
   if (e.type === "wall") {           // 锚定工事（两端点直线；UI 只产自由画，此形态供手编数据）
