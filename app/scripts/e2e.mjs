@@ -252,10 +252,11 @@ const lookShot = async (label, extra) => {
     const h1 = await pixHash();
     if (h1 !== h || /侵蚀计算中|侵蚀精修中/.test(await evalJs(`document.getElementById('ftData')?.textContent || ''`))) { h = h1; since = Date.now(); }
   }
-  return { gl: await evalJs(`!!document.getElementById('map').getContext('webgl2')`), w: await evalJs(`Math.round(document.getElementById('canvasWrap').getBoundingClientRect().width * devicePixelRatio)`),
+  return { gl: await evalJs(`!!document.getElementById('map').getContext('webgl2')`), can: await evalJs(`!!document.createElement('canvas').getContext('webgl2')`), w: await evalJs(`Math.round(document.getElementById('canvasWrap').getBoundingClientRect().width * devicePixelRatio)`),
     px: Buffer.from(await evalJs(LOOK_RGB), "base64") };
 };
 const lookGL = await lookShot("GL", ""), lookCPU = await lookShot("CPU 兜底", "&force=cpu");
+if (!lookGL.gl && lookGL.can) errors.push("这台机器有 WebGL2，地形却退回了 CPU 渲染：着色器没编过或没链接上");
 let lookNote = lookGL.gl ? "" : "（本机无 WebGL2，观感底图两端比对跳过）";
 if (lookGL.gl && (lookGL.px.length !== lookCPU.px.length || lookGL.w !== lookCPU.w)) errors.push(`观感底图两端可见区尺寸不同（${lookGL.px.length} / ${lookCPU.px.length} 字节）`);
 else if (lookGL.gl) {

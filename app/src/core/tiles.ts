@@ -3,7 +3,7 @@
    块只进画面：规则场、等高线与光标读数照旧走工作档——让它们读块，读数就随本机内存与计算进度变。 */
 import { erodeKey, upscaleOf, type CoarseCarve, type ErodeInput } from "./erode.ts";
 import { nestCrop, NEST_MARGIN, NEST_PAD, type NestSrc } from "./nested.ts";
-import type { ElevField } from "./elev.ts";
+import { quadSpline, type ElevField } from "./elev.ts";
 import type { BBox } from "./types.ts";
 
 /** 每块的父格边长：块心 TILE_P × 倍率个细格，存一份约 1 MB */
@@ -194,20 +194,21 @@ export function tileField(g: TileGeom, i: number, data: Float32Array): ElevField
     step: g.step, cols: (c1 - c0) * g.sx, rows: (r1 - r0) * g.sx, data, eroded: true };
 }
 
-/** 块层上一点的双线性高程（格心对齐、图幅边钳边，同 core/elev.elevBilinear）；四个取样格有一个不在层里＝NaN（调用方退回画面场）。
-    GL 着色器 tileBil 同式 */
-export function tileElevAt(L: TileLayer, lon: number, lat: number): number {
+/** 块层上一点的高程（格心对齐、图幅边钳边）：双线性同 core/elev.elevBilinear，quad＝二次样条同 quadSpline；取样格有一个不在层里＝NaN（调用方退回画面场）。
+    GL 着色器 tileBil / tileQuad 同式 */
+export function tileElevAt(L: TileLayer, lon: number, lat: number, quad = false): number {
   const g = L.geom, K = g.P * g.sx, FC = g.cols * g.sx, FR = g.rows * g.sx;
   const fx = (lon - g.lonMin) / g.step - 0.5, fy = (lat - g.latMin) / g.step - 0.5;
-  const c0 = Math.max(0, Math.min(FC - 1, Math.floor(fx))), r0 = Math.max(0, Math.min(FR - 1, Math.floor(fy)));
-  const c1 = Math.min(FC - 1, c0 + 1), r1 = Math.min(FR - 1, r0 + 1);
-  const tx = Math.max(0, Math.min(1, fx - c0)), ty = Math.max(0, Math.min(1, fy - r0));
   const v = (r: number, c: number): number => {
     const a = L.tiles.get(((r / K) | 0) * g.nx + ((c / K) | 0));
     if (!a) return NaN;
     const w = Math.min(K, FC - ((c / K) | 0) * K);
     return a[(r % K) * w + (c % K)];
   };
+  if (quad) return quadSpline(v, FC, FR, fx, fy);
+  const c0 = Math.max(0, Math.min(FC - 1, Math.floor(fx))), r0 = Math.max(0, Math.min(FR - 1, Math.floor(fy)));
+  const c1 = Math.min(FC - 1, c0 + 1), r1 = Math.min(FR - 1, r0 + 1);
+  const tx = Math.max(0, Math.min(1, fx - c0)), ty = Math.max(0, Math.min(1, fy - r0));
   const s00 = v(r0, c0), s10 = v(r0, c1), s01 = v(r1, c0), s11 = v(r1, c1);
   const top = s00 + (s10 - s00) * tx, bot = s01 + (s11 - s01) * tx;
   return top + (bot - top) * ty;

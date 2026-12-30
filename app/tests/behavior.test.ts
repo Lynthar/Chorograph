@@ -7,7 +7,7 @@ import { COS_LAT_FLOOR, distKm, haversine, kmPerDeg, kmPerDegXY, lonCos, wrapLon
 import { chaikin, chaikinOpen, convexHull, edgeLenKm, meander, pointInPoly, polylineKm, segIntersectsRect } from "../src/core/geometry.ts";
 import { genHeightAt, genLandformOf, genSeaLevel, genTerrainAt, GEN_COAST_BAND, GEN_HILL, GEN_MOUNTAIN, GEN_SEED_MAX, seedTerrain } from "../src/core/terrain.ts";
 import { activeAt, spanCrossed, evCurrentAt, evFutureAt, opVisibleAt, ownerAt, paintLayersAt, strategicExtent, yearRangeOf } from "../src/core/time.ts";
-import { BASE_SLOPE_DEG, CONTOUR_HYST, CONTOUR_LEVELS, CONTOUR_PX, DH_MAX_M, SEABED_SLOPE_DEG, SHORE_E, baseElev, buildElevField, dhOf, coarseField, shrinkField, contourStats, contourStepFor, elevBilinear, elevFromGenH, elevSmooth, elevUnitM, heightStepM, upliftCells, upliftOn, waterSurface, type ElevField } from "../src/core/elev.ts";
+import { BASE_SLOPE_DEG, CONTOUR_HYST, CONTOUR_LEVELS, CONTOUR_PX, DH_MAX_M, SEABED_SLOPE_DEG, SHORE_E, baseElev, buildElevField, dhOf, coarseField, shrinkField, contourStats, contourStepFor, elevBilinear, elevFromGenH, elevSmooth, elevUnitM, heightStepM, quadSpline, upliftCells, upliftOn, waterSurface, type ElevField } from "../src/core/elev.ts";
 import { waterMask } from "../src/core/waters.ts";
 import { STRAT_GRID_MAX, autoGridN, buildGridCells, gridGeom, gridStepDeg, roadCellSet, stampRect, type Grid } from "../src/core/grid.ts";
 import { erodeBasis, erodeGate, erodeInput, erodeMode } from "../src/core/erode.ts";
@@ -35,7 +35,7 @@ import { MAX_RUN_DIM, eachPaintCenter, paintCellSet, paintCount, paintDims, pain
 import { layerOn, nodesInBox, pickEdge, pickNode, pinnedStackH } from "../src/render/overlay.ts";
 import { DECOR_CAP, decorSizePx, drawDecor, pickDecor } from "../src/render/decor.ts";
 import { legendItems } from "../src/render/legend.ts";
-import { CLIM_STOPS, ELEV_RAMP, FOREST_CANOPY, FX, MICRO_F0, NOISE, NRM0, SNOW_LAT_M, climLook, climRampColor, climRampGLSL, beachOf, beachK, decoGate, exagFor, marshGate, materialFor, materialTable, octaveGate, paperOf, poolsOf, rampColor, rampGLSL, blendSharp, shoreElev, shoreGLSL, SHADE_LIGHT, shadeGain, slopeKOf, snowEOf, snowLatGLSL, snowLatM, snowSpec } from "../src/render/material.ts";
+import { CLIM_STOPS, ELEV_RAMP, FOREST_CANOPY, FX, MICRO_F0, NOISE, NRM0, SNOW_LAT_M, climLook, climRampColor, climRampGLSL, beachK, decoGate, exagFor, marshGate, materialFor, materialTable, octaveGate, paperOf, tacOf, rampColor, rampGLSL, blendSharp, shoreElev, shoreGLSL, SHADE_LIGHT, shadeGain, slopeKOf, snowEOf, snowLatGLSL, snowLatM, snowSpec } from "../src/render/material.ts";
 import { terrainOpts, contourStepOf } from "../src/render/renderer.ts";
 import { CLIMATE, CLIMATE_ORDER, allComposites, canonComposite } from "../src/core/constants.ts";
 import { poolInsert } from "../src/app/stamps.ts";
@@ -412,8 +412,8 @@ describe("高程场（buildElevField：起伏+涂改+标定）", () => {
     assert.strictEqual(paperOf({ mapKind: "tactical" }), true, "战术图恒铺纸色（旧行为）");
     assert.strictEqual(paperOf({}), false, "战略图缺省仍是深海");
     assert.strictEqual(paperOf({ outside: "land" }), true, "内陆战略图铺纸色");
-    assert.strictEqual(poolsOf({ outside: "land" }), false, "内陆战略图不画沼泽里的小水塘（两格半的塘在战略格上是十几公里的湖）");
-    assert.strictEqual(poolsOf(IN), true, "战术图恒画");
+    assert.strictEqual(tacOf({ outside: "land" }), false, "内陆战略图不画沼泽里的小水塘（两格半的塘在战略格上是十几公里的湖）");
+    assert.strictEqual(tacOf(IN), true, "战术图恒画");
   });
   it("分层设色 ELEV_RAMP（2026-09-07 CMP-2）：绿到 800 m、褐到 2500 m、3600 m 近白；GL 与 CPU 同一张表", () => {
     const m = (meters: number) => rampColor(meters / 2000);   // 出厂标定 1 单位＝2000 m
@@ -438,8 +438,7 @@ describe("高程场（buildElevField：起伏+涂改+标定）", () => {
     assert.strictEqual(climLook({ mapKind: "tactical", climate: "tropical" })!.key, climLook({ climate: "tropical" })!.key, "气候色阶不分图种");
   });
   it("滩带是水边的浅色带（2026-11-15 作者定；只战术图）：带内、又在那片水的水面以上 180 m 之内＝满，带外、更高或沉在水面以下＝无", () => {
-    assert.strictEqual(beachOf({ mapKind: "tactical" }), true);
-    assert.strictEqual(beachOf({}), false, "战略图（缺键）无滩带");
+    assert.strictEqual(tacOf({}), false, "战略图（缺键）无滩带");
     assert.strictEqual(beachK(FX.beachFade, 0), 1, "带内、与水面齐平");
     assert.strictEqual(beachK(FX.beachW, FX.beachHi0), 1);
     assert.strictEqual(beachK(FX.beachW, FX.beachLo0), 1, "岸边的陆地可以略低于水面（水陆判据线在水面以下）");
@@ -529,6 +528,11 @@ describe("高程场（buildElevField：起伏+涂改+标定）", () => {
     close(elevBilinear(f, g, 1.0, 1.0), 1.5);    // 四格心中心＝均值
     close(elevBilinear(f, g, -5, -5), 0);        // 出格钳到角
     close(elevBilinear(f, g, 5, 5), 3);
+    // quadSpline（近景晕渲）：斜面原样还原、跨格线坡度连续（双线性在这里突变）、格外取边格
+    const P = 7, plane = (r: number, c: number): number => 3 * c - 2 * r, bump = (r: number, c: number): number => (r * 5 + c * c * 3) % 7, q = (v: typeof plane, x: number, y: number): number => quadSpline(v, P, P, x, y);
+    for (const [x, y] of [[3, 3], [2.3, 4.7], [3.5, 2.5]]) close(q(plane, x, y), 3 * x - 2 * y);
+    for (const x of [2.5, 3.5]) { const d = 1e-4, l = (q(bump, x, 3.2) - q(bump, x - d, 3.2)) / d, r = (q(bump, x + d, 3.2) - q(bump, x, 3.2)) / d; assert.ok(Math.abs(l - r) < 0.01, `格线 ${x} 两侧的坡 ${l} / ${r}`); }
+    close(q(bump, -5, 3), q(bump, -9, 3));
     // elevSmooth（制图面=±半格 4 抽头帐篷平滑）：均匀场不变、对称中心不变、角部为钳制平均
     close(elevSmooth(new Float32Array([2, 2, 2, 2]), g, 1.0, 1.0), 2);
     close(elevSmooth(f, g, 1.0, 1.0), 1.5);
@@ -1869,7 +1873,7 @@ describe("拾取图层门（绘制与拾取同源，防隐形可选）", () => {
     assert.strictEqual(a.dpr, 1); assert.strictEqual(terrainOpts(meta, 0.001, {}, 1, "shaded", 2.5, [800, 600], 0.05, null, null).dpr, 2.5, "设备像素比原样进渲染选项（等高线像素量据此锚 CSS 像素）");
     assert.deepStrictEqual(a.px, [800, 600], "可见区物理像素原样进渲染选项（画布可大于可见区，渲染器只画这一块）");
     assert.strictEqual(a.gain, shadeGain(meta, 0.001) * 1.5, "增益＝shadeGain × 本机山影深浅");
-    assert.strictEqual(a.paper, paperOf(meta)); assert.strictEqual(a.pools, poolsOf(meta)); assert.strictEqual(a.beach, beachOf(meta)); assert.strictEqual(a.slopeK, slopeKOf(meta)); assert.deepStrictEqual(a.snow, snowSpec(meta)); assert.deepStrictEqual(a.clim, climLook(meta));
+    assert.strictEqual(a.paper, paperOf(meta)); assert.strictEqual(a.tac, tacOf(meta)); assert.strictEqual(a.slopeK, slopeKOf(meta)); assert.deepStrictEqual(a.snow, snowSpec(meta)); assert.deepStrictEqual(a.clim, climLook(meta));
     assert.strictEqual(a.cStep, 0.05, "等距原样进渲染选项（调用方经 contourStepOf 取档）");
     assert.strictEqual(terrainOpts({ worldModel: "flat" } as Meta, 0.01, {}, 1, "shaded", 1, [800, 600], 0.05, null, null).wrap, false, "平面世界不环绕");
   });

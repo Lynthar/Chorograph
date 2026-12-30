@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { buildGridCells } from "../src/core/grid.ts";
 import { erodeCarve, erodeField, erodeInput, erodeKey, type ErodeInput } from "../src/core/erode.ts";
-import { applyDelta, deltaOf, elevBilinear } from "../src/core/elev.ts";
+import { applyDelta, deltaOf, elevBilinear, quadSpline } from "../src/core/elev.ts";
 import { packSnap, snapField } from "../src/core/snap.ts";
 import { TILE_MAX_X, TILE_P, TILE_SLOTS, TILE_VRAM, tileCells, tileCore, tileElevAt, tileField, tileInput, tilePlan, tileResidency, tilesInView, tileSlotsFor, tileWeight, type TileGeom, type TileLayer } from "../src/core/tiles.ts";
 import type { HeightOverride, Meta, TerrainOverride } from "../src/core/types.ts";
@@ -113,6 +113,10 @@ describe("分块精修（core/tiles）", () => {
     for (const [lon, lat] of [[101.3, 31.1], [109.6, 36.6], [BB.lonMin + 64 * ST, BB.latMin + 64 * ST + 1e-4], [BB.lonMax - 1e-6, BB.latMax - 1e-6]]) {
       const want = elevBilinear(FULL.data, geoFine, lon, lat), got = tileElevAt(L, lon, lat);
       assert.ok(Math.abs(got - want) < 1e-6, `(${lon},${lat}) ${got} vs ${want}`);
+    }
+    for (const [lon, lat] of [[101.3, 31.1], [BB.lonMin + 64 * ST, BB.latMin + 64 * ST + 1e-4], [BB.lonMax - 1e-6, BB.latMax - 1e-6]]) {
+      const want = quadSpline((r, c) => FULL.data[r * FULL.cols + c], FULL.cols, FULL.rows, (lon - BB.lonMin) / FULL.step - 0.5, (lat - BB.latMin) / FULL.step - 0.5);
+      assert.ok(Math.abs(tileElevAt(L, lon, lat, true) - want) < 1e-6, "近景的样条也一样");
     }
     const holes: TileLayer = { geom: g, tiles: new Map([...tiles].filter(([i]) => i !== 3)) };
     assert.ok(Number.isNaN(tileElevAt(holes, BB.lonMin + 64 * ST, BB.latMin + 64 * ST)), "跨到缺失的块必须报缺");

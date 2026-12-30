@@ -916,6 +916,9 @@ describe("派系与涂域", () => {
   it("applyFactionForm：空值删键、名称/颜色回退保留", async () => {
     const { applyFactionForm } = await import("../src/app/editops.ts");
     const f = { id: "f", 名称: "旧名", color: "#111111", 阵营: "旧营", note: "旧注" } as never as import("../src/core/types.ts").Faction;
+    applyFactionForm(f, { noName: true }); assert.strictEqual(f.noName, true);
+    applyFactionForm(f, { note: "" }); assert.strictEqual(f.noName, true, "没传＝不动");
+    applyFactionForm(f, { noName: false }); assert.ok(!("noName" in f), "勾回来＝删键");
     applyFactionForm(f, { 名称: "  ", color: "", 阵营: "", since: "3000", until: "abc", note: "", link: "L" });
     assert.strictEqual(f.名称, "旧名");
     assert.strictEqual(f.color, "#111111");

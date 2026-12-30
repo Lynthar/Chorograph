@@ -43,12 +43,13 @@ const NAME_H = 17, NAME_UP = 13;
 /**
  * 写派系名：楷体描白。疆域大的先挑地方，中心被占了就在自己疆域的外框之内挪一两行，都占着、或疆域在屏上还没有名字大就不写。
  * 地名与部队标签已经占过位（field），地点与部队的记号另记在 marks 里：名字不压它们。
+ * 派系自己说了不写的（noName）不写，选中也一样。
  * @param selId 选中的派系：放不下也写
  */
 export function drawFactionLabels(ctx: CanvasRenderingContext2D, labels: readonly FactionLabel[], field: LabelField, marks: LabelField, selId?: string | null): void {
   if (!labels.length) return;
   ctx.font = "bold 15px KaiTi,楷体,serif"; ctx.textAlign = "center";
-  for (const l of labels.filter(q => (q.f.名称 || "").trim()).sort((a, b) => b.size - a.size)) {
+  for (const l of labels.filter(q => (q.f.名称 || "").trim() && q.f.noName !== true).sort((a, b) => b.size - a.size)) {
     const name = l.f.名称!, w = ctx.measureText(name).width, d = w / 2 + 14, picked = l.f.id === selId;
     if (!picked && !l.dots && l.size < w * NAME_H) continue;
     const rect = (x: number, y: number): LabelRect => ({ x: x - w / 2, y: y - NAME_UP, w, h: NAME_H });

@@ -115,6 +115,7 @@ export interface Faction extends Timed {
   id: string; 名称?: string; color?: string; 阵营?: string;
   territory?: string[];        // 显式影响范围=地点 id 列表（虚线圈；非领土）
   paint?: PaintLayer[];
+  noName?: true;               // 名字不写在图上（涂域拿来标别的、不是谁的地盘时）
   link?: string;
   [k: string]: unknown;
 }

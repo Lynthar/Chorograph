@@ -36,6 +36,12 @@ describe("派系名的避让", () => {
     assert.deepStrictEqual(draw([L("甲国", 200, 200, 80)], full, "甲国").out, [["甲国", 200, 200]]);
     assert.deepStrictEqual(draw([L("甲国", 200, 200, 18)], f => f.claim({ x: 190, y: 190, w: 20, h: 20 })).out, [], "挪一行就出了疆域");
   });
+  it("派系说了名字不写在图上：不写也不占位，选中也一样", () => {
+    const q = L("甲国", 200, 200, 80); q.f.noName = true;
+    const { out, field } = draw([q], undefined, "甲国");
+    assert.deepStrictEqual(out, []);
+    assert.ok(field.tryPlace({ x: 195, y: 190, w: 10, h: 10 }));
+  });
   it("疆域在屏上比名字还小就不写；只有一两个据点的照写", () => {
     assert.deepStrictEqual(draw([L("很长的国名", 200, 200, 10)]).out, []);
     assert.strictEqual(draw([{ ...L("很长的国名", 200, 200, 10), dots: true }]).out.length, 1);

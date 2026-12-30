@@ -171,10 +171,8 @@ export const ELEV_RAMP: readonly (readonly [number, number, number, number])[] =
   [1.50, 183, 172, 168],   // 岩灰 3000 m
   [1.80, 240, 239, 240]    // 近白 3600 m 顶满（原 3200 m 只到 206 灰＝四千米级读不出高）
 ];
-/** 滩带只在战术图画（TerrainRenderOpts.beach）：水边一条浅色带，份额见 beachK。按高程画（<180 m 一律滩色）＝低地战场整片沙色 */
-export function beachOf(meta: Meta | undefined): boolean { return (meta || {}).mapKind === "tactical"; }
-/** 沼泽里的小水塘只在战术图画（TerrainRenderOpts.pools）：战略格上两格半的塘是十几公里的湖 */
-export function poolsOf(meta: Meta | undefined): boolean { return (meta || {}).mapKind === "tactical"; }
+/** 只在战术图画的三样（TerrainRenderOpts.tac）：滩带（份额见 beachK；按高程画＝低地战场整片沙色）、沼泽里的小水塘（战略格上两格半的塘是十几公里的湖）、林地的深绿（woodK） */
+export function tacOf(meta: Meta | undefined): boolean { return (meta || {}).mapKind === "tactical"; }
 /** 低地：由 180 m 处的颜色推出海平面的颜色，0→180 m 线性接上＝无台阶；出厂色阶与各气候色阶同用 */
 function lowOf(c: readonly number[]): [number, number, number] {
   const k = LOW_K[0], ch = (i: number): number => Math.round(c[i] * k + LOW_K[i + 1] * (1 - k));
@@ -368,6 +366,8 @@ export const FX = {
   marshSlopeLo: 2, marshSlopeHi: 3,               // 沼泽按宏观坡淡出（度）：湿地只在缓坡，坡上不画湿绿、水洼与墩洼；规则照旧算沼泽
   poolMix: 0.62, poolC: [0.36, 0.50, 0.50],       // 积水色（青灰，近岸带同族更沉）
   mudMix: 0.30, mudC: [0.40, 0.37, 0.29],         // 洼间湿泥压暗
+  woodMix: 0.45, woodC: [0.36, 0.50, 0.33],       // 林地深绿定调（只战术图：战略图的林子连成大片，压深了整张图变色）
+  nearPx: [2.5, 6], nearCav: 0.3,                 // 近景平滑：一格占几个 CSS 像素起渐入、到几个满；谷影改取一格外的帐篷差之后折到几成
   wMin: 0.003,                                    // 材质与生态权重的门：不过门的那一段整段跳过
   tintMix: 0.45,                                  // 生态色调混入（× 四角色调权重和）
   cavLo: -0.10, cavHi: 0.16,                      // 谷影的上下限（负＝脊上提亮）
@@ -504,6 +504,11 @@ export function shadeOf(dn: number, o: Float64Array): void {
   o[0] = FX.shadeLo + (FX.shadeHi - FX.shadeLo) * lt;
   o[1] = FX.cool[0] + (FX.warm[0] - FX.cool[0]) * lt; o[2] = FX.cool[1] + (FX.warm[1] - FX.cool[1]) * lt; o[3] = FX.cool[2] + (FX.warm[2] - FX.cool[2]) * lt;
 }
+/** 近景平滑的权重：画面场的一格（带块时按块的权重 tw 折到块的格边 tstep）占多少 CSS 像素。0＝照旧双线性、逐位不变；
+    1＝晕渲高程全取二次样条（core/elev.quadSpline），谷影的帐篷差取到一格外、折到 nearCav——半格的帐篷差只在格心附近不为零，放大后是一格一个小包 */
+export function nearOf(fstep: number, tstep: number, tw: number, pxPerDeg: number): number {
+  return sstep01(FX.nearPx[0], FX.nearPx[1], (fstep + (tstep - fstep) * tw) * pxPerDeg);
+}
 /** 谷影（帐篷差的廉价 AO，负＝脊上提亮）：de＝制图面 − 双线性（场的抽象单位），按真实坡度并随夸张走 */
 export function cavOf(de: number, fstep: number, gain: number): number {
   return Math.max(FX.cavLo, Math.min(FX.cavHi, de / fstep * gain * 2 * NRM0 * (1 + FX.macroW) * FX.cavAmp));
@@ -522,9 +527,11 @@ export function sandK(d: number): number { return d * FX.sandMix; }
 export function beachK(m: number, h: number): number {
   return sstep01(0, FX.beachFade, m) * sstep01(FX.beachLo1, FX.beachLo0, h) * (1 - sstep01(FX.beachHi0, FX.beachHi1, h));
 }
+/** 林地深绿定调的份额（林冠权重 c，已扣掉林线以上淡出的那份） */
+export function woodK(c: number): number { return FX.woodMix * Math.max(0, Math.min(1, c / FOREST_CANOPY)); }
 /** 沼泽湿绿定调的份额（坡门之后的沼泽权重 m） */
 export function marshK(m: number): number { return m * FX.marshMix; }
-/** 水洼的显隐：一格占几像素 pxCell 渐显 × 沼泽权重 m × on（poolsOf：只在战术图） */
+/** 水洼的显隐：一格占几像素 pxCell 渐显 × 沼泽权重 m × on（tacOf：只在战术图） */
 export function poolGate(pxCell: number, m: number, on: number): number { return sstep01(FX.poolLo, FX.poolHi, pxCell) * m * on; }
 /** 水洼噪声 pn → o[0] 湿泥份额、o[1] 积水份额（都还没乘显隐与各自的 mix） */
 export function poolMask(pn: number, o: Float64Array): void {
@@ -563,18 +570,21 @@ export function seaShadeK(e: number, ws: number): number { return Math.max(0, Ma
 export const SHADE_FLAT = (() => { const o = new Float64Array(4); shadeOf(SHADE_LIGHT[2], o); return o[0]; })();
 /** 等高线亮晕的份额：只画核外环（kh − k），按底色亮度 lum（0–1）在 haloLo..haloHi 渐隐 */
 export function haloK(lum: number, k: number, kh: number): number { return (1 - sstep01(FX.haloLo, FX.haloHi, lum)) * Math.max(0, kh - k); }
-/** 上面这些规则的 GLSL（同名、同式；颜色 0–1）。cavOf / latShift 的场格边、增益与纬度改正参数由调用方传 uniform */
+/** 上面这些规则的 GLSL（同名、同式；颜色 0–1），另有近景平滑的样条权重 quadW 与它的坡度 quadD（core/elev.quadSpline 同式）。cavOf / latShift 的场格边、增益与纬度改正参数由调用方传 uniform */
 export function shadeGLSL(): string {
   const f = glslF;
   return `float slopeSoft(float sl){ float x=max(0.0,sl-float(${FX.slopeKnee})); return min(sl,float(${FX.slopeKnee}))+x*float(${FX.slopeSoft})/(float(${FX.slopeSoft})+x); }
 void shadeOf(float dn,out float sh,out vec3 shT){ float lt=smoothstep(float(${FX.shadeKnee}),1.0,dn); sh=mix(float(${FX.shadeLo}),float(${FX.shadeHi}),lt); shT=mix(vec3(${FX.cool.join(",")}),vec3(${FX.warm.join(",")}),lt); }
 float cavOf(float de,float fstep,float gain){ return clamp(de/fstep*gain*float(${2 * NRM0 * (1 + FX.macroW)})*float(${FX.cavAmp}), ${f(FX.cavLo)}, ${f(FX.cavHi)}); }
+vec3 quadW(float t){ return vec3(0.5*(0.5-t)*(0.5-t), 0.75-t*t, 0.5*(0.5+t)*(0.5+t)); }
+vec3 quadD(float t){ return vec3(t-0.5, -2.0*t, t+0.5); }
 float latShift(float lat,float on,float ref,float unit){ return on*(snowLatM(abs(lat))-ref)*unit; }
 float treeFade(float treeE,float dl,float band,float e){ return smoothstep(treeE+dl,treeE+dl+band,e); }
 float meadowK(float fade,float canopy){ return fade*clamp(canopy/float(${FOREST_CANOPY}),0.0,1.0); }
 float tintK(float tintW){ return ${f(FX.tintMix)}*tintW; }
 float sandK(float d){ return d*float(${FX.sandMix}); }
 float beachK(float m,float h){ return smoothstep(0.0,float(${FX.beachFade}),m)*smoothstep(float(${FX.beachLo1}),float(${FX.beachLo0}),h)*(1.0-smoothstep(float(${FX.beachHi0}),float(${FX.beachHi1}),h)); }
+float woodK(float c){ return float(${FX.woodMix})*clamp(c/float(${FOREST_CANOPY}),0.0,1.0); }
 float marshK(float m){ return m*float(${FX.marshMix}); }
 float poolGate(float pxCell,float m,float on){ return smoothstep(float(${FX.poolLo}),float(${FX.poolHi}),pxCell)*m*on; }
 vec2 poolMask(float pn){ float pw=smoothstep(${f(NOISE.pool.edge[1])},${f(NOISE.pool.edge[2])},pn); return vec2(smoothstep(${f(NOISE.pool.edge[0])},${f(NOISE.pool.edge[1])},pn)*(1.0-pw), pw); }

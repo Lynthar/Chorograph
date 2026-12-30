@@ -999,6 +999,15 @@ export function elevSmooth(field: Float32Array, grid: FieldGeom, lon: number, la
     + elevBilinear(field, grid, lon - h, lat + h) + elevBilinear(field, grid, lon + h, lat + h));
 }
 
+/** 二次 B 样条插值（3×3 格；fx / fy＝以格为单位、格心为整数的坐标，出格取边格）：坡度处处连续。双线性的坡度在格线上突变，
+    一格放到好几个像素时晕渲就一格一块；只给观感底图的晕渲用，读数与等高线照旧取双线性 */
+export function quadSpline(v: (r: number, c: number) => number, cols: number, rows: number, fx: number, fy: number): number {
+  const c = Math.floor(fx + 0.5), r = Math.floor(fy + 0.5), t = fx - c, u = fy - r;
+  const c0 = Math.max(0, Math.min(cols - 1, c - 1)), c1 = Math.max(0, Math.min(cols - 1, c)), c2 = Math.max(0, Math.min(cols - 1, c + 1));
+  const a = 0.5 * (0.5 - t) * (0.5 - t), b = 0.75 - t * t, d = 0.5 * (0.5 + t) * (0.5 + t);
+  const row = (q: number): number => { const k = Math.max(0, Math.min(rows - 1, q)); return a * v(k, c0) + b * v(k, c1) + d * v(k, c2); };
+  return 0.5 * (0.5 - u) * (0.5 - u) * row(r - 1) + (0.75 - u * u) * row(r) + 0.5 * (0.5 + u) * (0.5 + u) * row(r + 1);
+}
 /** 高程场双线性采样（elevSmooth 的底层；渲染端晕渲同一插值）。lon 须已折回网格经度域；出格钳到边缘格。 */
 export function elevBilinear(field: Float32Array, grid: FieldGeom, lon: number, lat: number): number {
   const { bb, step, cols, rows } = grid;

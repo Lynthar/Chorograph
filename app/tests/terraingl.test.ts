@@ -58,11 +58,17 @@ describe("地形着色器的坐标原点＝图幅西南角", () => {
     for (let x = 1; x < W; x++) bad = Math.max(bad, Math.abs((at(x) - at(x - 1)) * PPD - 1));
     assert.ok(bad < 0.01, `像素间隔最多差了 ${(100 * bad).toFixed(1)}%`);
   });
+  it("着色器里的函数都先定义后用：GLSL 不许往后引用，写反了整个着色器编不过、悄悄退回 CPU 渲染", () => {
+    const code = frag.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, m => " ".repeat(m.length)), defs = [...code.matchAll(/^(?:void|bool|int|float|[iu]?vec[234]|mat[23])\s+(\w+)\s*\([^;{]*\)\s*\{/gm)];
+    assert.ok(defs.length > 40, `只认出 ${defs.length} 个函数`);
+    const early = defs.filter(d => code.search(new RegExp(`(?<![\\w.])${d[1]}\\s*\\(`)) < d.index);
+    assert.deepEqual(early.map(d => d[1]), []);
+  });
   it("宏观噪声取绝对经纬（同 CPU）：换了坐标原点，已有的图画面不挪", () => {
     const at: number[][] = [], src = frag.match(/float eAt\([\s\S]*?\n\}/)![0];
-    const { F, U } = compileGLSL(src, { cellAt: () => [0.3, 0], micro: () => 0, fbmRough: () => 1, fbm4: (p: number[]) => { at.push(p); return 0.5; } });
+    const { F, U } = compileGLSL(src, { micro: () => 0, fbmRough: () => 1, fbm4: (p: number[]) => { at.push(p); return 0.5; } });
     U.uGridBB = [112.81, 35.41, 0.0009]; U.uEroded = 0;
-    F.eAt([0.05, 0.07], 0, 1);
+    F.eAt(0.3, [0.05, 0.07], 0, 1);
     assert.equal(at.length, 1);
     [112.86, 35.48].forEach((v, i) => assert.ok(Math.abs(at[0][i] - v * FX.fbmF) < 1e-9, `取在 ${at[0]}`));
   });

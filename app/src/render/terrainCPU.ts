@@ -9,12 +9,12 @@
    推演底图（opts.flat）例外：逐屏幕像素直接栅格化、不走瓦片（贴图重采样会让格边像素取到邻格）。 */
 import { fbm } from "../core/noise.ts";
 import { terrainProps, compositeIndex, WATER_EPS } from "../core/constants.ts";
-import { elevBilinear, elevSmooth, type ElevField, type RuleField } from "../core/elev.ts";
+import { elevBilinear, elevSmooth, quadSpline, type ElevField, type RuleField } from "../core/elev.ts";
 import { waterMask } from "../core/waters.ts";
 import { zoneColMix, zoneIce, zoneTreeMix, zoneWeightsAt, ZONE_N, type ZoneWeights } from "./zones.ts";
 import { airK, albM, beachK, blendSharp, iceK, iceN, iceQ, floeAt, leadK, cavOf, climRampColor, contourK, dashPos, fbmRough, haloK, latShift, lodF, macroK, marshK, materialFor, meadowK, micro, octaveGate, decoGate, marshGate, patchN, poolGate, poolMask, rampColor, rockK, rockT,
   sandK, shadeOf, shoreElev, shoreK, slopeRidge, slopeRough, slopeSoft, snowAt, snowLine, snowSlope, texAt, texPatchK, tintK, treeFade, warp2Of, warpOf, waterT, waveM,
-  albAv, poolN, sstep01 as sstep, waveWv, CONTOUR, PAPER, PAPER_RGB, FINE_STEP_K, FULL_WRAP_DEG, MICRO_F0, NRM_K, NRM_PX, FX, SHADE_LIGHT, WATER, type ClimLook, SHADE_FLAT, abyssT, seaShadeK } from "./material.ts";
+  albAv, poolN, sstep01 as sstep, waveWv, CONTOUR, PAPER, PAPER_RGB, FINE_STEP_K, FULL_WRAP_DEG, MICRO_F0, NRM_K, NRM_PX, nearOf, woodK, FX, SHADE_LIGHT, WATER, type ClimLook, SHADE_FLAT, abyssT, seaShadeK } from "./material.ts";
 import { riverDirty, riverSD } from "./rivers.ts";
 import { bandAt, bandField } from "./beach.ts";
 import type { Grid } from "../core/grid.ts";
@@ -167,15 +167,23 @@ export function createTerrainCPU(canvas: HTMLCanvasElement): TerrainRenderer | n
   const BD = new Float64Array(2);
 
   /* 画面场取样（同 GL cellAt）：块层按缩放权重 tw 混入（tw 由 render 按本帧缩放定，进瓦片键）；块所在处 tHere 给装饰噪声退场用 */
-  let tLayer: TileLayer | null = null, tw = 0;
+  let tLayer: TileLayer | null = null, tw = 0, near = 0;   // near＝近景平滑的权重（material.nearOf；render 按本帧缩放定，进瓦片键）
   const elevBil = (lon: number, lat: number): number => {
     const e = elevBilinear(field!.data, field!, lon, lat);
     if (tw > 0) { const t = tileElevAt(tLayer!, lon, lat); if (t === t) return e + (t - e) * tw; }
     return e;
   };
+  /** 晕渲高程的数据面：近景换成二次样条（同 GL quadAt） */
+  const elevNear = (lon: number, lat: number): number => {
+    const f = field!, b = near < 1 ? elevBil(lon, lat) : 0;
+    if (near <= 0) return b;
+    let q = quadSpline((r, c) => f.data[r * f.cols + c], f.cols, f.rows, (lon - f.bb.lonMin) / f.step - 0.5, (lat - f.bb.latMin) / f.step - 0.5);
+    if (tw > 0) { const t = tileElevAt(tLayer!, lon, lat, true); if (t === t) q += (t - q) * tw; }
+    return b + (q - b) * near;
+  };
   const tHere = (lon: number, lat: number): number => { if (tw <= 0) return 0; const t = tileElevAt(tLayer!, lon, lat); return t === t ? tw : 0; };
-  const dispSmooth = (lon: number, lat: number): number => {   // core/elev.elevSmooth 同式，取样走 elevBil（带块）
-    const h = field!.step * 0.5;
+  const dispSmooth = (lon: number, lat: number): number => {   // core/elev.elevSmooth 同式，取样走 elevBil（带块），近景取到一格外
+    const h = field!.step * 0.5 * (1 + near);
     return 0.25 * (elevBil(lon - h, lat - h) + elevBil(lon + h, lat - h) + elevBil(lon - h, lat + h) + elevBil(lon + h, lat + h));
   };
   function nearestT(lon: number, lat: number) {
@@ -310,11 +318,11 @@ export function createTerrainCPU(canvas: HTMLCanvasElement): TerrainRenderer | n
     const wrapC = !!opts.wrap && grid!.bb.lonMax - grid!.bb.lonMin > FULL_WRAP_DEG;   // 岸值的列环绕（同 GL）
     const elev = new Float32Array(W * H), esh = new Float32Array(W * H), ed = new Float32Array(W * H), cav = new Float32Array(W * H);
     const wsv = new Float32Array(W * H);   // 逐像素水面（同 GL：与晕渲高程同取扭曲后坐标）
-    const bkv = opts.beach !== false ? new Float32Array(W * H) : null;   // 逐像素滩带份额：趟一按扭曲后坐标取场（同 GL bandAt），趟二混色
+    const bkv = opts.tac ? new Float32Array(W * H) : null;   // 逐像素滩带份额：趟一按扭曲后坐标取场（同 GL bandAt），趟二混色
     const mgx = new Float32Array(W * H), mgy = new Float32Array(W * H);   // 宏观场坡（±1 格、无噪声；同 GL mn）
     /* 球面图气候带的纬度改正（同 GL dLat：雪线、林线、色阶同一个），只随纬度＝逐行一个值；
        林线淡出按未扭曲点的双线性画面场高程判（同 GL cd.x），趟一算好趟二复用 */
-    const clim = opts.clim, snow = opts.snow, beach = opts.beach !== false, slopeK = opts.slopeK ?? 0, rowShift = new Float64Array(H);
+    const clim = opts.clim, snow = opts.snow, slopeK = opts.slopeK ?? 0, rowShift = new Float64Array(H);
     if (snow && snow.lat) for (let y = 0; y < H; y++) rowShift[y] = latShift(L2P(0, y)[1], snow.refM, snow.unitM);
     const tfade = clim || opts.zones ? new Float32Array(W * H) : null;
     const Z = opts.zones, zw = new Float32Array(ZONE_N), zt = new Float32Array(4), zc = new Float32Array(4);   // 气候分区（同 GL：各档结果按权重混）
@@ -327,7 +335,7 @@ export function createTerrainCPU(canvas: HTMLCanvasElement): TerrainRenderer | n
       warpOf(rx, ry, step, WP);   // 与 matAt 同一扭曲（函数确定，各算一次）
       const wx = WP[0], wy = WP[1];
       const lonW = p[0] + wx, latW = p[1] + wy;
-      const e0 = elevBil(lonW, latW);
+      const e0 = elevNear(lonW, latW);
       mgx[i] = elevBil(lonW - step, latW) - elevBil(lonW + step, latW);
       mgy[i] = elevBil(lonW, latW + step) - elevBil(lonW, latW - step);
       /* 坡度补材质（同 GL：山的质感跟着坡走，与类型取大——手雕高山落在平原类型也有岩理） */
@@ -352,9 +360,9 @@ export function createTerrainCPU(canvas: HTMLCanvasElement): TerrainRenderer | n
       else if (tfade) tfade[i] = treeFade(clim!.treeE, rowShift[y], clim!.band, eu);
       const twc = tfade ? MT.c * (1 - tfade[i]) : MT.c;   // 林线以上林冠纹理淡出（同 GL）
       esh[i] = microOn ? e + texAt(rx, ry, twc, MT.d, twrEff, MT.m * marshGate(smac, slopeK), pxpd) * texW : e;
-      const es = tw > 0 ? dispSmooth(p[0], p[1]) : elevSmooth(field!.data, field!, p[0], p[1]);
-      ed[i] = rule === field && tw === 0 ? es : elevSmooth(rule!.data, rule!, p[0], p[1]);   // 线只跟规则场：画面场为精修档或带块时都不跟画面
-      cav[i] = cavOf(es - eu, field!.step, gain);
+      const plain = tw === 0 && near === 0, es = plain ? elevSmooth(field!.data, field!, p[0], p[1]) : dispSmooth(p[0], p[1]);
+      ed[i] = rule === field && plain ? es : elevSmooth(rule!.data, rule!, p[0], p[1]);   // 线只跟规则场：画面场为精修档或带块时都不跟画面
+      cav[i] = cavOf((es - eu) * (1 + (FX.nearCav - 1) * near), field!.step, gain);
       if (rsd) { const s = riverSD(RV!.set, p[0], p[1], RV!.thr); rsd[i] = s < 1e8 ? s * pxpd : 1e9; }   // 河取未扭曲位置（同 GL）
     }
     const light = SHADE_LIGHT, SH = new Float64Array(4), PM = new Float64Array(2);   // 暖冷晕渲（明暗倍率与三通道色偏）· 水洼的湿泥与积水份额：逐像素复用
@@ -400,11 +408,15 @@ export function createTerrainCPU(canvas: HTMLCanvasElement): TerrainRenderer | n
           const a = sandK(MT.d);
           col = [col[0] * (1 - a) + FX.sandC[0] * 255 * a, col[1] * (1 - a) + FX.sandC[1] * 255 * a, col[2] * (1 - a) + FX.sandC[2] * 255 * a];
         }
+        if (opts.tac) {   // 林地深绿（同 GL）
+          const a = woodK(tfade ? MT.c * (1 - tfade[i]) : MT.c);
+          col = [col[0] * (1 - a) + FX.woodC[0] * 255 * a, col[1] * (1 - a) + FX.woodC[1] * 255 * a, col[2] * (1 - a) + FX.woodC[2] * 255 * a];
+        }
         const mw0 = MT.m > FX.wMin ? MT.m * marshGate(Math.hypot(mgx[i], mgy[i]) / (2 * step), slopeK) : 0;   // 沼泽按坡淡出（同 GL）
         if (mw0 > FX.wMin) {
           const a = marshK(mw0);
           col = [col[0] * (1 - a) + FX.marshC[0] * 255 * a, col[1] * (1 - a) + FX.marshC[1] * 255 * a, col[2] * (1 - a) + FX.marshC[2] * 255 * a];
-          const pg = poolGate(pxpd * step, mw0, opts.pools ? 1 : 0);
+          const pg = poolGate(pxpd * step, mw0, opts.tac ? 1 : 0);
           if (pg > FX.wMin) {
             poolMask(poolN(rx, ry, step), PM);
             const mw = PM[0] * pg * FX.mudMix;
@@ -546,16 +558,17 @@ export function createTerrainCPU(canvas: HTMLCanvasElement): TerrainRenderer | n
       if (!grid) return;
       if (opts.flat) { renderFlat(viewBB, opts); return; }
       const [W, H] = opts.px ?? [canvas.width, canvas.height];   // 可见区（画布可更大，只画左上这一块）
-      if (opts.beach !== false && !cellBand) cellBand = bandField(grid, cellWS!);   // 头一回画滩带才建场
+      if (opts.tac && !cellBand) cellBand = bandField(grid, cellWS!);   // 头一回画滩带才建场
       tw = tLayer ? +tileWeight(tLayer.geom.step * H / (viewBB.latMax - viewBB.latMin) / (opts.dpr ?? 1)).toFixed(3) : 0;   // 同 GL；取三位进瓦片键
+      near = +nearOf(field!.step, tLayer ? tLayer.geom.step : 0, tw, H / (viewBB.latMax - viewBB.latMin) / (opts.dpr ?? 1)).toFixed(3);
       const pxpd = W / (viewBB.lonMax - viewBB.lonMin);
       // 球面环绕：视口按每份拷贝平移 c 折回网格所在域做瓦片判定/重建，贴图时再按拷贝偏移回来
       const copies = wrapCopies(viewBB, grid.bb, !!opts.wrap);
       /* 键须罩住瓦片读到的每个选项（增益随缩放变）：数据不变时瓦片留用，漏一项＝改那项设置后画面不动 */
       const S = opts.snow, Z = opts.zones;
-      const key = `g${(opts.gain ?? 1).toFixed(2)}d${opts.dpr ?? 1}` + (opts.contour ? `c${opts.cStep || CONTOUR.stepDef}` : "") + (opts.wrap ? "r" : "") + (opts.paper ? "p" : "") + (opts.pools ? "w" : "") + (opts.beach !== false ? "b" : "") + `m${opts.slopeK ?? 0}`
+      const key = `g${(opts.gain ?? 1).toFixed(2)}d${opts.dpr ?? 1}` + (opts.contour ? `c${opts.cStep || CONTOUR.stepDef}` : "") + (opts.wrap ? "r" : "") + (opts.paper ? "p" : "") + (opts.tac ? "b" : "") + `m${opts.slopeK ?? 0}`
         + (S ? `s${S.base},${S.lat ? 1 : 0},${S.refM},${S.unitM}` : "") + (opts.clim ? `k${opts.clim.key}` : "") + (Z || (opts.clim && opts.clim.ice) ? `f${opts.floe}` : "")
-        + (Z ? `z${Z.looks.key}@${Z.wt.cols}x${Z.wt.rows},${Z.wt.pd},${Z.wt.bb.lonMin},${Z.wt.bb.latMin}` : "") + (tw > 0 ? `t${tw}` : "");   // 权重换代不进键：同几何走下面的补画
+        + (Z ? `z${Z.looks.key}@${Z.wt.cols}x${Z.wt.rows},${Z.wt.pd},${Z.wt.bb.lonMin},${Z.wt.bb.latMin}` : "") + (tw > 0 ? `t${tw}` : "") + (near > 0 ? `n${near}` : "");   // 权重换代不进键：同几何走下面的补画
       if (Z && lastZW && Z.wt !== lastZW && Z.wt.cols === lastZW.cols && Z.wt.rows === lastZW.rows && Z.wt.pd === lastZW.pd) {
         const b = changedBox(lastZW.w, Z.wt.w, Z.wt.cols, Z.wt.rows, ZONE_N), wb = Z.wt.bb, pd = Z.wt.pd;
         if (b) dirty.push({ lonMin: wb.lonMin + (b[0] - 1) * pd, lonMax: wb.lonMin + (b[2] + 2) * pd, latMin: wb.latMin + (b[1] - 1) * pd, latMax: wb.latMin + (b[3] + 2) * pd });

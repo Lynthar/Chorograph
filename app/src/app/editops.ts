@@ -1042,7 +1042,7 @@ export function removeFaction(w: World, id: string): boolean {
   return true;
 }
 
-export interface FactionFormValues { 名称?: string; color?: string; 阵营?: string; since?: string; until?: string; note?: string; link?: string }
+export interface FactionFormValues { 名称?: string; color?: string; 阵营?: string; since?: string; until?: string; note?: string; link?: string; noName?: boolean }
 export function applyFactionForm(f: Faction, v: FactionFormValues): void {
   const nm = v.名称?.trim(); if (nm) f.名称 = nm;   // 名称与颜色不能没有：清空＝留着原来的
   if (v.color) f.color = v.color;
@@ -1050,6 +1050,7 @@ export function applyFactionForm(f: Faction, v: FactionFormValues): void {
     if (v[k] === undefined) continue;
     const s = v[k].trim(); if (s) f[k] = s; else delete f[k];
   }
+  if (v.noName) f.noName = true; else if (v.noName === false) delete f.noName;
   putSpan(f, v);
 }
 

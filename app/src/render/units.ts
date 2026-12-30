@@ -4,7 +4,8 @@
 import { project, projectSeq, visibleWorldCopies, type Camera } from "../core/projection.ts";
 import { kmPerDeg, lonCos } from "../core/geo.ts";
 import { isCmd, isModern, arcDegOf, nodeVisionKm, rangeDirect, unitArrowAt, unitFacingAt, unitFillAt, unitFactionAt, unitFireDirect, unitFireKmAt, unitForce, unitLegAt, unitMainAt, unitMoraleAt, unitPos, radarKmOf, unitRadarKmAt, unitsFillAt, unitsForce, unitShape, unitStateAt, unitVisionKmAt, unitWeightAt, type Leg } from "../core/units.ts";
-import { maskCoverage, maskOutline } from "./maskraster.ts";
+import { maskCoverage, maskOutline, type Coverage } from "./maskraster.ts";
+import { unionOutline, type Reach } from "./ringunion.ts";
 import { segInView, simplifyLine, type Pt } from "../core/geometry.ts";
 import { UNIT_STATUS } from "../core/constants.ts";
 import { flamePath } from "./notemarks.ts";
@@ -470,7 +471,7 @@ export interface RangesOpts {
 
 /* 掩膜的屏幕栅格（位图 + 可达区域的轮廓环），按 (掩膜, 缩放档, 派系色) 缓存：缩放档＝每格像素数取半倍频程阶梯，
    连续缩放不逐帧重建；≥1 一档＝逐格。派系色烙进位图、覆盖率进 alpha，透明度画时给。 */
-interface MaskRaster { key: number; col: string; w: number; h: number; img: HTMLCanvasElement; rings: Pt[][]; paths: Map<number, Path2D> }
+interface MaskRaster { key: number; col: string; w: number; h: number; cv: Coverage; img: HTMLCanvasElement; rings: Pt[][]; thin: Map<number, Pt[][]>; paths: Map<Pt[][], Path2D> }
 const RASTER = new WeakMap<VisMask, MaskRaster>();
 const scaleKey = (s: number): number => s >= 1 ? 1 : Math.pow(2, Math.round(Math.log2(s) * 2) / 2);
 function maskRaster(mask: VisMask, col: string, s: number): MaskRaster | null {
@@ -489,25 +490,30 @@ function maskRaster(mask: VisMask, col: string, s: number): MaskRaster | null {
   }
   g.putImageData(id, 0, 0);
   const rings = maskOutline(cv).map(p => { const q: Pt[] = []; for (let i = 0; i < p.length; i += 2) q.push([p[i], p[i + 1]]); return q; });
-  const r = { key, col, w: cv.w, h: cv.h, img, rings, paths: new Map<number, Path2D>() };
+  const r: MaskRaster = { key, col, w: cv.w, h: cv.h, cv, img, rings, thin: new Map(), paths: new Map() };
   RASTER.set(mask, r);
   return r;
 }
 /* 轮廓按屏幕像素抽稀（容差 OUTLINE_TOL_PX，亚像素＝看不出）：顶点少了逐帧描边才跟手。逐格档（一格 ≥1 像素）的位图
    在屏上放大倍数不定，路径按放大倍数的半倍频程分档各存一份，容差折回位图像素。 */
 const OUTLINE_TOL_PX = 0.5;
-function outlinePath(ras: MaskRaster, pxPer: number): Path2D {
+function outlineRings(ras: MaskRaster, pxPer: number): Pt[][] {
   const k = pxPer > 1 ? Math.pow(2, Math.round(Math.log2(pxPer) * 2) / 2) : 1;
-  let path = ras.paths.get(k);
+  let q = ras.thin.get(k);
+  if (!q) ras.thin.set(k, q = ras.rings.map(ring => simplifyLine(ring, OUTLINE_TOL_PX / k)));
+  return q;
+}
+function outlinePath(ras: MaskRaster, pxPer: number): Path2D {
+  const rings = outlineRings(ras, pxPer);
+  let path = ras.paths.get(rings);
   if (path) return path;
   path = new Path2D();
-  for (const ring of ras.rings) {
-    const q = simplifyLine(ring, OUTLINE_TOL_PX / k);
+  for (const q of rings) {
     path.moveTo(q[0][0], q[0][1]);
     for (let i = 1; i < q.length - 1; i++) path.lineTo(q[i][0], q[i][1]);
     path.closePath();
   }
-  ras.paths.set(k, path);
+  ras.paths.set(rings, path);
   return path;
 }
 
@@ -617,9 +623,19 @@ export function drawRanges(ctx: CanvasRenderingContext2D, cam: Camera, meta: Met
   /** 焦点态才带读数 */
   const readout = (role: boolean | null, m: VisMask | undefined, 名: string): string => role && m ? ` · ${名}${pctOf(m)}` : "";
   const fireHow = (direct: boolean, arc: number): string => direct ? "直射 · 视线可达" : `曲射 ${arc}° · 弹道可达`;
+  /* 没选中的部队：同一种圈、同一个颜色的并成一条外轮廓（挨着的十几支炮队各描各的圈＝叠成一团，读不出这一方打得到哪）；要看哪一支的，点它 */
+  const crowd: Record<RingKind, Map<string, Reach[]>> = { fire: new Map(), vision: new Map(), radar: new Map() };
+  const join = (kind: RingKind, col: string, lon: number, lat: number, km: number, mask: VisMask | undefined): void => {
+    const [cx, cy, rx, ry] = ringPx(cam, meta, lon, lat, km), g = crowd[kind].get(col) || [];
+    if ((rx < 3 && ry < 3) || cx + rx < 0 || cy + ry < 0 || cx - rx > cam.w || cy - ry > cam.h) return;
+    const [x0, y0] = mask ? project(cam, mask.bb.lonMin, mask.bb.latMax) : [0, 0], [x1, y1] = mask ? project(cam, mask.bb.lonMax, mask.bb.latMin) : [0, 0];
+    const ras = mask && maskRaster(mask, col, Math.min((x1 - x0) / mask.cols, (y1 - y0) / mask.rows));
+    g.push({ cx, cy, rx, ry, mask: ras ? { cv: ras.cv, rings: outlineRings(ras, (x1 - x0) / ras.w), box: [x0, y0, x1, y1] } : undefined });
+    crowd[kind].set(col, g);
+  };
   let nFocus = 0;
   /* 斜纹只给**火力圈**（2026-09-10 用户拍板）：视野与雷达圈大得多（雷达 30 km），铺上斜纹既盖住地形又与火力圈抢眼。
-     部队的圈没选中一律按陪衬画（只留描边）：几十支部队的圈全填色带标签，图面就只剩圈。 */
+     没选中的不填不标，并成一方一条轮廓（crowd）：几十支部队的圈全画出来，图面就只剩圈。 */
   (world.units || []).forEach(u => {
     const p = unitPos(meta, u, T); if (!p) return;
     const fk = unitFireKmAt(u, T), vk = unitVisionKmAt(u, T), rk = unitRadarKmAt(u, T);
@@ -627,12 +643,23 @@ export function drawRanges(ctx: CanvasRenderingContext2D, cam: Camera, meta: Met
     const col = boxColor(world, u, T), withHandle = u.id === opts.handleUnit, mk = opts.masks && opts.masks.unit.get(u.id);
     const role = !!(focus && focus.has(u.id)), deg = role ? HATCH_DEG[nFocus++ % HATCH_DEG.length] : 0;
     if (radar && rk > 0) fillRing(p.lon, p.lat, rk, col, "radar", `雷达 ${rk}km`, false, mk && mk.radar);
-    if (fire && fk > 0) {
+    if (fire && fk > 0 && !role) join("fire", col, p.lon, p.lat, fk, mk && mk.fire && mk.fire[0]);
+    else if (fire && fk > 0) {
       const m = mk && mk.fire && mk.fire[0];
       fillRing(p.lon, p.lat, fk, col, "fire", `火力 ${fk}km${readout(role, m, fireHow(unitFireDirect(u), arcDegOf(u)))}`, withHandle, m, role, deg);
     }
-    if (vision && vk > 0) fillRing(p.lon, p.lat, vk, col, "vision", `视野 ${vk}km`, withHandle, mk && mk.vision, role ? null : false);
+    if (vision && vk > 0 && !role) join("vision", col, p.lon, p.lat, vk, mk && mk.vision);
+    else if (vision && vk > 0) fillRing(p.lon, p.lat, vk, col, "vision", `视野 ${vk}km`, withHandle, mk && mk.vision, null);
   });
+  ctx.save(); ctx.lineJoin = ctx.lineCap = "round";
+  for (const kind of ["vision", "fire"] as const) for (const [col, g] of crowd[kind]) {
+    ctx.beginPath();
+    for (const p of unionOutline(g, cam.w, cam.h)) p.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+    ctx.setLineDash(kind === "fire" ? [] : RING_DASH[kind]);
+    ctx.lineWidth = 6; ctx.strokeStyle = hexA(col, LINE[kind] * .22); ctx.stroke();   // 两侧一道同色淡带：与单线的道路分得开
+    ctx.lineWidth = 1.4; ctx.strokeStyle = hexA(col, LINE[kind] * .85); ctx.stroke();
+  }
+  ctx.restore();
   world.nodes.forEach(n => {
     const rs = n.ranges || [], vk = nodeVisionKm(n), rk = radarKmOf(n);
     if (!((fire && rs.length) || (vision && vk > 0) || (radar && rk > 0)) || !activeAt(n, T)) return;

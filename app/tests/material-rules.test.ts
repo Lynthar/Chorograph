@@ -11,6 +11,7 @@ import {
 } from "../src/render/material.ts";
 import * as Z from "../src/render/zones.ts";
 import { CLIMATE_ORDER, WATER_EPS } from "../src/core/constants.ts";
+import { quadSpline } from "../src/core/elev.ts";
 import { vnoise } from "../src/core/noise.ts";
 import type { Meta } from "../src/core/types.ts";
 import { compileGLSL } from "./fixtures/glsl.ts";
@@ -25,7 +26,7 @@ interface Rule { name: string; at: Range[]; ts: (...a: number[]) => Out; gl?: (F
 /** 两份参数表相同的规则，各参数的取值范围：照着色器里实际收到的量程、两头多给一点，每个折点都要取得到 */
 const SAME: Record<string, Range[]> = {
   slopeSoft: [[0, 20]], treeFade: [[-1, 3], [-1, 1], [0.05, 0.2], [-1, 4]], meadowK: [[0, 1], [0, 1]], tintK: [[0, 1]], sandK: [[0, 1]], beachK: [[-3, 9], [-0.2, 0.2]],
-  marshK: [[0, 1]], poolGate: [[0, 12], [0, 1], [0, 1]], iceK: [[0, 1], [0, 1]], leadK: [[0, 1], [0, 1]], albM: [[-1, 1], [0, 0.1], [0, 1]], rockK: [[0, 5], [0, 1]], rockT: [[-1, 3]], snowLine: [[0, 3], [-3, 3]],
+  marshK: [[0, 1]], woodK: [[0, 1]], poolGate: [[0, 12], [0, 1], [0, 1]], iceK: [[0, 1], [0, 1]], leadK: [[0, 1], [0, 1]], albM: [[-1, 1], [0, 0.1], [0, 1]], rockK: [[0, 5], [0, 1]], rockT: [[-1, 3]], snowLine: [[0, 3], [-3, 3]],
   snowAt: [[0, 3], [0, 4]], snowSlope: [[0, 6]], airK: [[0, 3]], shoreK: [[-0.4, 0.4], [0, 0.4], [0, 12]], waveM: [[0, 1], [0, 1]], waterT: [[-3, 1], [0, 1]],
   abyssT: [[-5, 1], [0, 1]], seaShadeK: [[-3, 1], [0, 1]], haloK: [[0, 1], [0, 1], [0, 1]], slopeRough: [[0, 60], [0, 0.3]], slopeRidge: [[0, 60], [0, 1]], texPatchK: [[0, 1]],
   macroK: [[0.0001, 0.1], [0.01, 3]], marshGate: [[0, 60], [0, 0.02]], decoGate: [[0, 6], [0, 0.3], [0, 1], [0, 1]], cavOf: [[-1, 1], [0.0001, 0.1], [0.01, 3]],
@@ -34,12 +35,16 @@ const SAME: Record<string, Range[]> = {
 /** 往数组里写结果的 TS 规则，取前 n 个 */
 const wrote = (n: number, f: (o: Float64Array) => void): number[] => { const o = new Float64Array(4); f(o); return [...o.subarray(0, n)]; };
 
+/** 近景平滑的样条权重：场里只有第 k 列是 1 时的值 */
+const quadWeights = (t: number): number[] => [0, 1, 2].map(k => quadSpline((_r, c) => +(c === k), 3, 3, 1 + t, 1));
 /** 要比的全部规则。读 uniform 的那些在交出去之前把 U 摆好，所以要取一条比一条 */
 function* rules(U: Record<string, any>): Generator<Rule> {
   U.MF0 = MICRO_F0; U.uFloe = 3;
   for (const [name, at] of Object.entries(SAME)) yield { name, at, ts: (M as unknown as Record<string, Rule["ts"]>)[name] };
   for (const eroded of [0, 1]) yield { name: "fbmRough", at: [[-1, 2]], ts: e => fbmRough(e, eroded), gl: (F, e) => F.fbmRough(e, eroded) };
   yield { name: "contourK", at: [[-0.1, 1], [0.05, 0.1], [0.002, 0.01], [0.0001, 0.001], [-40, 40], [0, 1]], ts: contourK };   // 坡缓、间曲线与助曲线都浮现的一段：上面那组量程里这两种线的虚线太少见
+  yield { name: "quadW", at: [[-0.5, 0.4999]], ts: quadWeights };
+  yield { name: "quadD", at: [[-0.49, 0.49]], ts: t => { const a = quadWeights(t + 0.005), b = quadWeights(t - 0.005); return a.map((v, i) => (v - b[i]) / 0.01); } };   // 二次式的中心差分是准的
   yield { name: "dashPos", at: [[-0.01, 0.01], [-0.01, 0.01], [-5000, 5000], [-5000, 5000]], ts: dashPos, gl: (F, gx, gy, x, y) => F.dashPos([gx, gy], [x, y]) };
   yield { name: "latShift", at: [[-90, 90], [0, 5000], [500, 4000]], ts: latShift, gl: (F, lat, ref, unit) => F.latShift(lat, 1, ref, 1 / unit) };
   yield { name: "shadeOf", at: [[-1, 1]], ts: d => wrote(4, o => shadeOf(d, o)) };
@@ -176,7 +181,14 @@ describe("两端同式的观感规则（render/material）", () => {
     iceQ(10, 72, 0, 0, true, a); iceQ(13, 72, 0, 0, true, b); assert.ok(Math.abs(Math.hypot(a[0] - b[0], a[1] - b[1]) / (3 * Math.cos(72 * Math.PI / 180)) - 1) < 0.03, "高纬处东西向按真实比例");
   });
 
-  it("水洼：只在战术图（poolsOf）、一格够几像素才显；积水与湿泥两份额互补地分在噪声两段", () => {
+  it("近景平滑：一格不到 2.5 个 CSS 像素恒 0（照旧双线性），6 个起满；带块时按块的格边算", () => {
+    assert.strictEqual(M.nearOf(0.001, 0, 0, 2500), 0); assert.strictEqual(M.nearOf(0.001, 0, 0, 6000), 1);
+    const mid = M.nearOf(0.001, 0, 0, 4000); assert.ok(mid > 0 && mid < 1);
+    assert.strictEqual(M.nearOf(0.001, 0.0001, 1, 20000), 0, "块比画面场细十倍，按它算还远着");
+    assert.ok(M.nearOf(0.001, 0.0001, 0.5, 6000) < 1 && M.nearOf(0.001, 0.0001, 0.5, 6000) > 0);
+  });
+
+  it("水洼：只在战术图（tacOf）、一格够几像素才显；积水与湿泥两份额互补地分在噪声两段", () => {
     assert.strictEqual(poolGate(100, 1, 0), 0, "战略图不画水洼");
     assert.strictEqual(poolGate(0, 1, 1), 0); assert.strictEqual(poolGate(100, 0.8, 1), 0.8);
     const o = new Float64Array(2);
