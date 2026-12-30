@@ -47,6 +47,11 @@ export interface SnapField { cols: number; rows: number; cells: string[][]; has:
   v2?: boolean; ord?: Int32Array | null; vz?: Float32Array | null; vn?: Int32Array | null; vj?: Int32Array | null; v3?: boolean; wl?: Float32Array | null; v4?: boolean; bed?: Float32Array | null }
 
 const b64ToBytes = (s: string): Uint8Array => { const bin = atob(s), o = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) o[i] = bin.charCodeAt(i); return o; };
+/** 解得开、又恰好 n 个字节才算数；坏的＝null。只看串长猜不出里头有没有杂字符 */
+const b64Exact = (s: unknown, n: number): Uint8Array | null => {
+  if (typeof s !== "string" || s.length !== 4 * Math.ceil(n / 3)) return null;
+  try { const b = b64ToBytes(s); return b.length === n ? b : null; } catch { return null; }
+};
 const bytesToB64 = (a: Uint8Array): string => { let s = ""; for (let i = 0; i < a.length; i += 0x8000) s += String.fromCharCode(...a.subarray(i, i + 0x8000)); return btoa(s); };
 /* 高程的紧凑存法：取整到 1/q 米，与西、南、西南三格的平面预测作差，正负交错成非负数再加一，按 7 位一节写成变长字节；0＝没有数据。
    没有数据的格顶着预测值往下传，水陆交错处不会来回跳。 */
@@ -92,13 +97,13 @@ const posOk = (v: unknown): v is number => typeof v === "number" && isFinite(v) 
 const rivOk = (v: unknown): v is SnapRiv => {
   if (!v || typeof v !== "object") return false;
   const t = v as Record<string, unknown>;
-  if (!Array.isArray(t.n) || t.n.length > SNAP_RIV_MAX_N || !posOk(t.cellM) || t.cellM < SNAP_RIV_MIN_CELL_M || !posOk(t.slope) || t.slope < SNAP_RIV_MIN_SLOPE || typeof t.d !== "string") return false;
+  if (!Array.isArray(t.n) || t.n.length > SNAP_RIV_MAX_N || !posOk(t.cellM) || t.cellM < SNAP_RIV_MIN_CELL_M || !posOk(t.slope) || t.slope < SNAP_RIV_MIN_SLOPE) return false;
   let tot = 0;
   for (const k of t.n) { if (!Number.isInteger(k) || k < 2) return false; tot += k; }
-  return tot <= SNAP_RIV_MAX_PTS && t.d.length === 4 * Math.ceil(tot * 16 / 3);
+  return tot <= SNAP_RIV_MAX_PTS && b64Exact(t.d, tot * 16) !== null;
 };
 
-/** 存档里的快照能不能用：形状、尺寸上限、行程总长与样点字节数都对得上才算。坏的一律当没有 */
+/** 存档里的快照能不能用：形状、尺寸上限、行程总长都对得上，样点与河道真解得出那么多字节才算。坏的一律当没有 */
 export function snapOk(s: unknown): s is TerrainSnap {
   if (!s || typeof s !== "object") return false;
   const t = s as Record<string, unknown>, bb = t.bb as Record<string, unknown> | null;
@@ -117,9 +122,8 @@ export function snapOk(s: unknown): s is TerrainSnap {
   if (t.riv != null && !rivOk(t.riv)) return false;
   if (t.v != null && t.v !== 2 && t.v !== 3 && t.v !== 4) return false;
   if (t.src != null && t.src !== "import") return false;
-  if (typeof t.h !== "string") return false;
-  if (t.q == null) return t.h.length === 4 * Math.ceil(t.hcols * t.hrows * 4 / 3);
-  return Number.isInteger(t.q) && (t.q as number) >= 1 && (t.q as number) <= SNAP_Q_MAX && packedOk(t.h, t.hcols * t.hrows);
+  if (t.q == null) return b64Exact(t.h, t.hcols * t.hrows * 4) !== null;
+  return typeof t.h === "string" && Number.isInteger(t.q) && (t.q as number) >= 1 && (t.q as number) <= SNAP_Q_MAX && packedOk(t.h, t.hcols * t.hrows);
 }
 
 /** 这份底稿存着海底与湖底：吃水与水深读数只在这种图上有数 */
@@ -291,9 +295,9 @@ export function carveChannel(m: Float32Array, cols: number, rows: number, cellM:
 
 /** 解出基底高程样点（米）：坏样点（非数、离谱的值）按 0；第四版先留成 NaN，水样点的 NaN＝没有床面 */
 export function snapHeights(s: TerrainSnap): Float32Array {
-  if (s.q) { const R = unpackH(b64ToBytes(s.h), s.hcols * s.hrows, s.hcols, s.q); if (s.v !== 4) for (let i = 0; i < R.length; i++) if (R[i] !== R[i]) R[i] = 0; return R; }
-  const b = b64ToBytes(s.h), dv = new DataView(b.buffer, b.byteOffset, b.byteLength), R = new Float32Array(s.hcols * s.hrows);
-  for (let i = 0; i < R.length; i++) { const v = dv.getFloat32(i * 4, true); R[i] = v === v && v > -1e5 && v < 1e5 ? v : s.v === 4 ? NaN : 0; }
+  const b = b64ToBytes(s.h), dv = new DataView(b.buffer, b.byteOffset, b.byteLength), R = s.q ? unpackH(b, s.hcols * s.hrows, s.hcols, s.q) : new Float32Array(s.hcols * s.hrows);
+  if (!s.q) for (let i = 0; i < R.length; i++) R[i] = dv.getFloat32(i * 4, true);
+  for (let i = 0; i < R.length; i++) if (!(R[i] > -1e5 && R[i] < 1e5)) R[i] = s.v === 4 ? NaN : 0;
   return R;
 }
 /** 展开出来的陆格高不过它（米）。R＝存着的样点（heights）。双三次两个方向的权绝对值之和各至多 1.25，过冲不出样点高差半幅的 1.25² 倍；
@@ -410,10 +414,12 @@ export function snapField(s: TerrainSnap | undefined | null, g: { bb: BBox; step
   const cls = new Uint16Array(s.cols * s.rows);
   for (let i = 0, k = 0; i < s.runs.length; i += 2) { cls.fill(s.runs[i], k, k + s.runs[i + 1]); k += s.runs[i + 1]; }
   const R = snapHeights(s), { cols, rows } = g, n = cols * rows, has = new Uint8Array(n), m = new Float32Array(n), sea = new Uint8Array(n), isW = new Uint8Array(n), lvl = new Float32Array(n).fill(NaN), cells: string[][] = [];
-  /* 样点所在的类别格（出界＝−1） */
+  /* 样点所在的类别格（出界＝−1）。格数除不尽时最后一排样点的中心伸到图幅外：紧凑存的（导入与命令行造的）那一排存的是贴边那格自己的数，
+     随那一格是水是陆——当成陆，海底就插进旁边的陆格；逐位存的（从母图切出来的）那一排写的是地面，照旧当陆 */
   const sampleId = (c: number, r: number): number => {
     if (c < 0 || r < 0 || c >= s.hcols || r >= s.hrows) return -1;
-    const x = Math.floor((c + 0.5) * s.hstep / s.step), y = Math.floor((r + 0.5) * s.hstep / s.step);
+    let x = Math.floor((c + 0.5) * s.hstep / s.step), y = Math.floor((r + 0.5) * s.hstep / s.step);
+    if (s.q) { x = Math.min(s.cols - 1, x); y = Math.min(s.rows - 1, y); }
     return x < s.cols && y < s.rows ? cls[y * s.cols + x] : -1;
   };
   /* 样点所在的类别格是不是水：水域上的样点存的是水面，给岸边的陆格当钳制的参照 */

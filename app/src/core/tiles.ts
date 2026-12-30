@@ -119,6 +119,22 @@ function cropCarve(cv: CoarseCarve, lonMin: number, latMin: number, lonMax: numb
   return { data, geo: { bb: { lonMin: lo, latMin: la, lonMax: lo + w * g.step, latMax: la + h * g.step }, step: g.step, cols: w, rows: h } };
 }
 
+/** 把单里每一张逐格的数组裁到父格窗口 [a0, a1) × [b0, b1)。按长度认、不逐张点名：漏了哪一张，窗口单就照窗宽错行去读全图那份。
+    涂改与河道造出来的三张，窗里一格都没有就不带——一笔涂改只换碰到它的块的键 */
+function cropCells<T extends Partial<ErodeInput>>(o: T, { cols, rows }: { cols: number; rows: number }, a0: number, a1: number, b0: number, b1: number): T {
+  const w = a1 - a0, out = { ...o };
+  for (const [k, v] of Object.entries(o)) {
+    if (!(v instanceof Float32Array || v instanceof Uint8Array) || v.length !== cols * rows) continue;
+    const a = v instanceof Float32Array ? new Float32Array(w * (b1 - b0)) : new Uint8Array(w * (b1 - b0));
+    for (let r = b0; r < b1; r++) a.set(v.subarray(r * cols + a0, r * cols + a1), (r - b0) * w);
+    Object.assign(out, { [k]: a });
+  }
+  if (out.lfRel && !out.lfRel.some(v => v >= 0)) delete out.lfRel;
+  if (out.hovUser && !out.hovUser.some(v => v !== 0)) delete out.hovUser;
+  if (out.chan && !out.chan.some(v => v < Infinity)) delete out.chan;
+  return out;
+}
+
 /** 块 i 的侵蚀单：父格窗口＝块心外扩 TILE_MARGIN（钳到图幅），倍率 plan.sx，四个窗口约定见 core/erode.ErodeWindow。
     carve＝erodeCarve(inp) 的全图切割量；中尺度图（inp.mesoEnv）不跑粗级，传 null。
     nest＝这份输入出自的外层解（带中尺度的图）：给了就是嵌套解的单——解的窗口外扩 NEST_MARGIN，单的裁剪再外扩 NEST_PAD、带外层裁剪（nest.work 给了再带工作档裁片），
@@ -126,23 +142,12 @@ function cropCarve(cv: CoarseCarve, lonMin: number, latMin: number, lonMax: numb
 export function tileInput(inp: ErodeInput, plan: TilePlan, carve: CoarseCarve | null, i: number, nest?: NestSrc | null, keyOnly = false): ErodeInput {
   const g = plan.geom, { c0, r0, c1, r1 } = tileCells(g, i);
   if (nest) return nestWindow(inp, nest, c0, r0, c1, r1, g.sx, plan.acrit, plan.sxW, keyOnly);
-  const M = TILE_MARGIN, X = M;
-  const a0 = Math.max(0, c0 - X), a1 = Math.min(g.cols, c1 + X), b0 = Math.max(0, r0 - X), b1 = Math.min(g.rows, r1 + X);
+  const M = TILE_MARGIN, a0 = Math.max(0, c0 - M), a1 = Math.min(g.cols, c1 + M), b0 = Math.max(0, r0 - M), b1 = Math.min(g.rows, r1 + M);
   const w = a1 - a0, h = b1 - b0;
-  const sub = <T extends Float32Array | Uint8Array>(a: T): T => {
-    const o = new (a.constructor as new (n: number) => T)(w * h);
-    for (let r = 0; r < h; r++) o.set(a.subarray((b0 + r) * g.cols + a0, (b0 + r) * g.cols + a1), r * w);
-    return o;
-  };
   const lonMin = g.lonMin + a0 * g.pstep, latMin = g.latMin + b0 * g.pstep, lonMax = g.lonMin + a1 * g.pstep, latMax = g.latMin + b1 * g.pstep;
-  /* 涂改换了地貌的格的起伏权重按窗裁；窗里一格都没有就不带——这一块的键与输出照旧（一笔地貌只换碰到它的块） */
-  const relW = inp.lfRel ? sub(inp.lfRel) : null, rel = relW && relW.some(v => v >= 0) ? { lfRel: relW } : {};
   const sc = inp.sphere ? [(inp.bb.lonMin + inp.bb.lonMax) / 2, (inp.bb.latMin + inp.bb.latMax) / 2] as const : null;
-  const { lfRel: _r, ...whole } = inp;
-  return { ...whole, ...rel, bb: { lonMin, latMin, lonMax, latMax }, cols: w, rows: h,
-    elev0: sub(inp.elev0), water: sub(inp.water), wsurf: sub(inp.wsurf), hovGrid: sub(inp.hovGrid),
-    cap: w * h * g.sx * g.sx, axisMax: g.sx, acrit: plan.acrit, bandS: g.sx / plan.sxW, ...(inp.mesoEnv ? { mesoEnv: sub(inp.mesoEnv) } : {}), ...(inp.basin ? { basin: sub(inp.basin) } : {}),
-    ...(inp.lfDelta ? { lfDelta: sub(inp.lfDelta) } : {}),
+  return { ...cropCells(inp, inp, a0, a1, b0, b1), bb: { lonMin, latMin, lonMax, latMax }, cols: w, rows: h,
+    cap: w * h * g.sx * g.sx, axisMax: g.sx, acrit: plan.acrit, bandS: g.sx / plan.sxW,
     win: { carve: carve ? cropCarve(carve, lonMin, latMin, lonMax, latMax) : null, refS: 1, sc, coast: true } };
 }
 
@@ -158,17 +163,11 @@ export function nestWindow(inp: ErodeInput, nest: NestSrc, c0: number, r0: numbe
   const M = NEST_MARGIN, X = NEST_MARGIN + NEST_PAD, { cols, rows, step } = inp;
   const a0 = Math.max(0, c0 - X), a1 = Math.min(cols, c1 + X), b0 = Math.max(0, r0 - X), b1 = Math.min(rows, r1 + X);
   const w = a1 - a0, h = b1 - b0;
-  const sub = <T extends Float32Array | Uint8Array>(a: T): T => {
-    const o = new (a.constructor as new (n: number) => T)(w * h);
-    for (let r = 0; r < h; r++) o.set(a.subarray((b0 + r) * cols + a0, (b0 + r) * cols + a1), r * w);
-    return o;
-  };
   const lonMin = inp.bb.lonMin + a0 * step, latMin = inp.bb.latMin + b0 * step, lonMax = inp.bb.lonMin + a1 * step, latMax = inp.bb.latMin + b1 * step;
-  const relW = inp.lfRel ? sub(inp.lfRel) : null, rel = relW && relW.some(v => v >= 0) ? { lfRel: relW } : {};
-  const { mesoEnv: _m, lfDelta: _l, win: _w, lfRel: _r, ...rest } = inp;
+  const { mesoEnv: _m, lfDelta: _l, win: _w, ...rest } = inp;
   const wa0 = Math.max(0, c0 - M), wa1 = Math.min(cols, c1 + M), wb0 = Math.max(0, r0 - M), wb1 = Math.min(rows, r1 + M);
-  return { ...rest, bb: { lonMin, latMin, lonMax, latMax }, cols: w, rows: h, elev0: sub(inp.elev0), water: sub(inp.water), wsurf: sub(inp.wsurf), hovGrid: sub(inp.hovGrid),
-    cap: w * h * sx * sx, axisMax: sx, acrit, bandS: sx / sxW, ...(inp.basin ? { basin: sub(inp.basin) } : {}), ...rel,
+  return { ...cropCells(rest, inp, a0, a1, b0, b1), bb: { lonMin, latMin, lonMax, latMax }, cols: w, rows: h,
+    cap: w * h * sx * sx, axisMax: sx, acrit, bandS: sx / sxW,
     nest: nestCrop(nest, wa0, wa1, wb0, wb1, a0, a1, b0, b1, sx, inp.bb.lonMin, inp.bb.latMin, step, !keyOnly) };
 }
 

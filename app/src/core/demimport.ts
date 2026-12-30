@@ -35,6 +35,8 @@ const LAKE_FLAT_M = 5, LAKE_FLAT_SHARE = 0.6;
 const DEM_DRY_MIN_M = -500;
 /** 推定的内陆水体的湖面取岸格高程的这个分位：最低那格混着水里的深样点偏低，中位数被山岸抬高（黑海实测 −93 / +88 m，取它 +5 m） */
 const INLAND_RIM_Q = 0.1;
+/** 连着图边的一片无数据，挨着它的格里最低的一成都比这高（米），就只是栅格没盖到（重投影留下的斜边）；低到它以下的是没写数的海 */
+const VOID_COAST_M = 10, VOID_RIM_Q = 0.1;
 /** 比这更高或更低的样点当无数据（−32768、−9999 这类没写进无数据标签的占位） */
 const DEM_VALID_M = 12000;
 /** 水体掩膜的格数上限（子格）：盖得住两种图自动开得出的最密的网格，否则大图上水体整个画不出、判海也退回按格 */
@@ -296,8 +298,8 @@ export function landformer(g: ReliefIn): (i: number) => Landform {
 export interface DemStats { cells: number; sea: number; lake: number; lakesSurface: number; lakesBed: number; filled: number; noBedSea: number; rivers: number }
 
 /**
- * 收尾：判海（多半样点不高于 0 或无数据、且在子格上连到图幅边的格）、湖（水体掩膜过半的格，与不连大洋又深过 DEM_DRY_MIN_M 的低洼，四邻连通成片）、陆的高程与地貌地类，
- * 没有数据的格从最近的有数据格补；湖上量的是水面的湖把湖面钉上（湖岸八邻比它低的抬到它、最低那格恰为它），湖样点存 NaN。
+ * 收尾：判海（多半样点不高于 0 或无数据、且在子格上连到有数据那一片的边上的格）、湖（水体掩膜过半的格，与不连大洋又深过 DEM_DRY_MIN_M 的低洼，四邻连通成片）、陆的高程与地貌地类。
+ * 栅格没盖到的格不自己定海陆：海从有数据那一片的边上灌起，它们最后随最近的有数据格是海是湖是陆。湖上量的是水面的湖把湖面钉上（湖岸八邻比它低的抬到它、最低那格恰为它），湖样点存 NaN。
  * @param rivers 按地势推多少条河（写进 w.edges，就是普通的河）
  * @returns 打包好的世界（在 w 上挂 terrainSnap，原地改 w）与统计
  */
@@ -312,10 +314,7 @@ export function demFinish(w: World, a: DemAcc, cover: Uint32Array | null, rivers
       lakeN[r * sc + c] = s;
     }
   }
-  /* 海：从图幅边上的候选格起四邻灌 */
   const SEA = 1, LAKE = 2, LAND = 3, kind = new Uint8Array(N), q: number[] = [];
-  const cand = (i: number): boolean => a.n[i] > 0 && (a.nd[i] + a.cN[i]) * 2 > a.n[i] && lakeN[i] < half;
-  for (let r = 0; r < sr; r++) for (let c = 0; c < sc; c++) if ((r === 0 || c === 0 || r === sr - 1 || c === sc - 1) && cand(r * sc + c) && !kind[r * sc + c]) { kind[r * sc + c] = SEA; q.push(r * sc + c); }
   const n4 = (i: number, fn: (j: number) => void): void => {
     const r = (i / sc) | 0, c = i - r * sc;
     if (c > 0) fn(i - 1); if (c < sc - 1) fn(i + 1); if (r > 0) fn(i - sc); if (r < sr - 1) fn(i + sc);
@@ -327,9 +326,28 @@ export function demFinish(w: World, a: DemAcc, cover: Uint32Array | null, rivers
       if ((dr || dc) && rr >= 0 && cc >= 0 && rr < sr && cc < sc) fn(rr * sc + cc);
     }
   };
+  /* 栅格没盖到的格（out）：一个像素都没有的，与连着图边、又看得出不是海的无数据 */
+  const out = new Uint8Array(N), rim = (i: number): boolean => { let e = i < sc || i >= N - sc || i % sc === 0 || i % sc === sc - 1; if (!e) n4(i, j => { if (out[j]) e = true; }); return e; };
+  for (let i = 0; i < N; i++) if (!a.n[i]) out[i] = 1;
+  const isVoid = (i: number): boolean => a.n[i] > 0 && a.nd[i] * 2 > a.n[i], met = new Uint8Array(N), gaps: number[][] = [];
+  for (let s0 = 0; s0 < N; s0++) {
+    if (met[s0] || !isVoid(s0)) continue;
+    const comp = [s0], low: number[] = [];
+    let open = false;
+    met[s0] = 1;
+    for (let k = 0; k < comp.length; k++) {
+      if (rim(comp[k])) open = true;
+      n4(comp[k], j => { if (isVoid(j)) { if (!met[j]) { met[j] = 1; comp.push(j); } } else if (a.n[j]) low.push(a.loA[j]); });
+    }
+    low.sort((x, y) => x - y);
+    if (open && low.length && low[Math.floor(low.length * VOID_RIM_Q)] > VOID_COAST_M) gaps.push(comp);
+  }
+  for (const g of gaps) for (const i of g) out[i] = 1;
+  /* 海：从有数据那一片的边上（图幅边，或挨着没盖到的格）的候选格起四邻灌 */
+  const cand = (i: number): boolean => !out[i] && (a.nd[i] + a.cN[i]) * 2 > a.n[i] && lakeN[i] < half;
+  if (!a.wet) for (let i = 0; i < N; i++) if (cand(i) && rim(i)) { kind[i] = SEA; q.push(i); }
   if (!a.wet) for (let k = 0; k < q.length; k++) n4(q[k], j => { if (!kind[j] && cand(j)) { kind[j] = SEA; q.push(j); } });
-  else {   // 在子格上从图幅边灌：子格没有样点就随它所在的格；被灌到的子格所在的候选格是海
-    kind.fill(0);
+  else {   // 在子格上灌：子格没有样点就随它所在的格；被灌到的子格所在的候选格是海
     const lw = sc * DEM_SUB, lh = sr * DEM_SUB, wet = a.wet, lake = a.lake, flood = new Uint8Array(lw * lh), sq: number[] = [];
     const ok = (j: number): boolean => {
       if (flood[j] || (lake && lake[j])) return false;
@@ -339,6 +357,11 @@ export function demFinish(w: World, a: DemAcc, cover: Uint32Array | null, rivers
     const seed = (j: number): void => { if (ok(j)) { flood[j] = 1; sq.push(j); } };
     for (let x = 0; x < lw; x++) { seed(x); seed((lh - 1) * lw + x); }
     for (let y = 0; y < lh; y++) { seed(y * lw); seed(y * lw + lw - 1); }
+    for (let i = 0; i < N; i++) if (out[i]) n4(i, j => {   // 没盖到的格挨着的那一排子格
+      if (out[j]) return;
+      const r = (j / sc) | 0, c = j - r * sc, y0 = r * DEM_SUB, x0 = c * DEM_SUB, d = j - i;
+      for (let t = 0; t < DEM_SUB; t++) seed(d === 1 ? (y0 + t) * lw + x0 : d === -1 ? (y0 + t) * lw + x0 + DEM_SUB - 1 : (d > 0 ? y0 : y0 + DEM_SUB - 1) * lw + x0 + t);
+    });
     for (let k = 0; k < sq.length; k++) {
       const j = sq[k], y = (j / lw) | 0, x = j - y * lw;
       if (x > 0) seed(j - 1); if (x < lw - 1) seed(j + 1); if (y > 0) seed(j - lw); if (y < lh - 1) seed(j + lw);
@@ -363,13 +386,20 @@ export function demFinish(w: World, a: DemAcc, cover: Uint32Array | null, rivers
     }
     if (lo < DEM_DRY_MIN_M) for (const i of comp) { kind[i] = LAKE; inland[i] = 1; }
   }
+  /* 没盖到的格随最近的有数据格；src＝每格的数取自哪一格 */
+  const src = Int32Array.from({ length: N }, (_, i) => i), fill = (i: number): boolean => !!out[i] && !kind[i];   // 水体掩膜盖得到的已经是湖
+  q.length = 0;
+  for (let i = 0; i < N; i++) if (!kind[i] && !out[i]) kind[i] = LAND;
+  for (let i = 0; i < N; i++) if (kind[i]) { let e = false; n4(i, j => { if (fill(j)) e = true; }); if (e) q.push(i); }
+  for (let k = 0; k < q.length; k++) { const i = q[k]; n4(i, j => { if (fill(j)) { kind[j] = kind[i]; src[j] = src[i]; q.push(j); } }); }
+  for (let i = 0; i < N; i++) if (!kind[i]) kind[i] = LAND;   // 整幅没有一格有数据
   /* 陆：高程与起伏；挨着海的格只算 ≥0 的样点（海里的样点不拉低海岸） */
   const hm = new Float32Array(N).fill(NaN), lo = new Float32Array(N), hi = new Float32Array(N), lf: Landform[] = new Array(N), eco: Ecotype[] = new Array(N);
-  let noBedSea = 0;
+  let noBedSea = 0, filled = 0;
   for (let i = 0; i < N; i++) {
+    if (src[i] !== i) { filled++; continue; }
     if (kind[i] === SEA) { const neg = a.cN[i] - a.cZ[i]; if (neg) hm[i] = a.sN[i] / neg; else noBedSea++; continue; }
     if (kind[i] === LAKE) continue;
-    kind[i] = LAND;
     let coast = false;
     n8(i, j => { if (kind[j] === SEA) coast = true; });
     const useP = coast && a.cP[i] > 0, cnt = useP ? a.cP[i] : a.cP[i] + a.cN[i];
@@ -380,12 +410,12 @@ export function demFinish(w: World, a: DemAcc, cover: Uint32Array | null, rivers
     eco[i] = e;
   }
   const kmy = d.sstep * kmPerDeg(w.meta), formOf = landformer({ cols: sc, rows: sr, z: hm, kmy, kmx: r => kmy * lonCos(w.meta, d.bb.latMin + (r + 0.5) * d.sstep), skip: i => kind[i] !== LAND, lo, hi, px: a.px });
-  /* 没有数据的陆格：从最近的有数据陆格补高程、地貌与地类 */
-  let filled = 0;
+  /* 没有数据的陆格（四面有数据的空洞）：从最近的有数据陆格补高程、地貌与地类 */
   q.length = 0;
   for (let i = 0; i < N; i++) if (kind[i] === LAND && hm[i] === hm[i]) { lf[i] = formOf(i); q.push(i); }
-  for (let k = 0; k < q.length; k++) { const i = q[k]; n4(i, j => { if (kind[j] === LAND && !(hm[j] === hm[j])) { hm[j] = hm[i]; lf[j] = lf[i]; eco[j] = eco[i]; filled++; q.push(j); } }); }
-  for (let i = 0; i < N; i++) if (kind[i] === LAND && !(hm[i] === hm[i])) { hm[i] = 0; lf[i] = "plain"; eco[i] = "none"; filled++; }   // 整幅没有一个陆样点
+  for (let k = 0; k < q.length; k++) { const i = q[k]; n4(i, j => { if (kind[j] === LAND && src[j] === j && !(hm[j] === hm[j])) { hm[j] = hm[i]; lf[j] = lf[i]; eco[j] = eco[i]; filled++; q.push(j); } }); }
+  for (let i = 0; i < N; i++) if (kind[i] === LAND && src[i] === i && !(hm[i] === hm[i])) { hm[i] = 0; lf[i] = "plain"; eco[i] = "none"; filled++; }   // 整幅没有一个陆样点
+  for (let i = 0; i < N; i++) if (src[i] !== i) { const s = src[i]; hm[i] = hm[s]; lf[i] = lf[s]; eco[i] = eco[s]; }
   /* 湖：成片判湖上量的是水面还是湖底 */
   const seen = new Uint8Array(N);
   let lakesSurface = 0, lakesBed = 0, lakeCells = 0;
@@ -396,7 +426,7 @@ export function demFinish(w: World, a: DemAcc, cover: Uint32Array | null, rivers
     for (let k = 0; k < comp.length; k++) n4(comp[k], j => { if (kind[j] === LAKE && !seen[j]) { seen[j] = 1; comp.push(j); } });
     lakeCells += comp.length;
     const means: number[] = [];
-    for (const i of comp) if (a.cL[i]) means.push(a.sL[i] / a.cL[i]);
+    for (const i of comp) if (src[i] === i && a.cL[i]) means.push(a.sL[i] / a.cL[i]);
     means.sort((x, y) => x - y);
     const med = means[means.length >> 1];
     let near = 0;
@@ -414,8 +444,9 @@ export function demFinish(w: World, a: DemAcc, cover: Uint32Array | null, rivers
     };
     if (!flat) {   // 湖底数据（或湖上没有样点）：床面照存，湖面由读端按岸定
       let inl = false;
-      for (const i of comp) {
-        hm[i] = a.cL[i] ? a.sL[i] / a.cL[i] : inland[i] === 1 && a.cP[i] + a.cN[i] ? (a.sP[i] + a.sN[i]) / (a.cP[i] + a.cN[i]) : NaN;
+      for (const j of comp) {
+        const i = src[j];
+        hm[j] = a.cL[i] ? a.sL[i] / a.cL[i] : inland[i] === 1 && a.cP[i] + a.cN[i] ? (a.sP[i] + a.sN[i]) / (a.cP[i] + a.cN[i]) : NaN;
         if (inland[i] === 1) inl = true;
       }
       if (inl) {   // 推定的内陆水体：岸格混着水里的深样点，湖面改取岸格里不低于 0 的样点的均值、再取低分位（这类盆地都低于海面）

@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { buildGridCells } from "../src/core/grid.ts";
 import { erodeCarve, erodeField, erodeInput, erodeKey, type ErodeInput } from "../src/core/erode.ts";
 import { applyDelta, deltaOf, elevBilinear } from "../src/core/elev.ts";
+import { packSnap, snapField } from "../src/core/snap.ts";
 import { TILE_MAX_X, TILE_P, TILE_SLOTS, TILE_VRAM, tileCells, tileCore, tileElevAt, tileField, tileInput, tilePlan, tileResidency, tilesInView, tileSlotsFor, tileWeight, type TileGeom, type TileLayer } from "../src/core/tiles.ts";
 import type { HeightOverride, Meta, TerrainOverride } from "../src/core/types.ts";
 
@@ -60,6 +61,22 @@ describe("分块精修（core/tiles）", () => {
       assert.strictEqual(ti.lfDelta!.length, ti.cols * ti.rows);
       for (let r = 0; r < ti.rows; r++) for (let c = 0; c < ti.cols; c++) assert.strictEqual(ti.lfDelta![r * ti.cols + c], INP.lfDelta![(r0 + r) * GRID.cols + c0 + c]);
     }
+  });
+
+  it("快照图（导入的高程）：每一张逐格的数组都裁到窗口；块与全图同档对得上，一处涂改只换碰得到它的块", () => {
+    const n = 140, step = 0.05, bb = { lonMin: 0, lonMax: 7, latMin: 20, latMax: 27 }, cls = new Uint16Array(n * n), hm = new Float32Array(n * n);
+    const meta: Meta = { worldModel: "flat", kmPerDeg: 100, bbox: bb, gridN: n, terrain: "snapshot", relief: 0.5, elevUnitM: 2000, erodeVer: 2 };
+    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) { const m = r > 70 && c > 70; cls[r * n + c] = m ? 1 : 0; hm[r * n + c] = m ? 2200 : 100; }
+    const g = buildGridCells(meta, [], 0, undefined, snapField({ ...packSnap(bb, step, n, n, ["plain", "mountain"], -1, cls, step, n, n, hm, 20), v: 4, src: "import" }, { bb, step, cols: n, rows: n }));
+    const one = [{ lon: 5.5 * step, lat: 20 + 1.5 * step, dh: 0.2, step: step * 3 }], a = erodeInput(meta, [], g, 0)!, b = erodeInput(meta, one, g, 0)!, plan = tilePlan(b, n * n * 9.5, 0)!, last = plan.tiles.at(-1)!;
+    const cv = erodeCarve(b), t = tileInput(b, plan, cv, last), near = tileInput(b, plan, cv, plan.tiles[0]);
+    for (const [k, v] of Object.entries(t)) if (ArrayBuffer.isView(v)) assert.strictEqual((v as Float32Array).length, t.cols * t.rows, k);
+    assert.ok(t.hovUser === undefined && near.hovUser?.some(v => v !== 0), "涂改只进碰得到它的那块");
+    assert.strictEqual(erodeKey(t), erodeKey(tileInput(a, plan, cv, last)));
+    const mid = 4, q = tileCells(plan.geom, mid), full = erodeField({ ...b, cap: n * n * 9, axisMax: 3, acrit: plan.acrit, bandS: 3 / plan.sxW, win: { carve: cv, refS: 1, sc: null, coast: true } }), core = tileField(plan.geom, mid, tileCore(erodeField(tileInput(b, plan, cv, mid)), plan, mid));
+    let worst = 0;
+    for (let r = q.r0 + 1; r < q.r1 - 1; r++) for (let c = q.c0 + 1; c < q.c1 - 1; c++) { const lon = c * step, lat = 20 + r * step; worst = Math.max(worst, Math.abs(elevBilinear(full.data, full, lon, lat) - elevBilinear(core.data, core, lon, lat)) * 2000); }
+    assert.ok(worst < 25, `块与全图最多差 ${worst.toFixed(1)} m`);
   });
 
   it("子格海岸线：水陆交界的父格里细格有水有陆（不照搬父格＝不再是方台阶）；不开时整格一致", () => {

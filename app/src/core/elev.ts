@@ -900,9 +900,11 @@ export function buildSurface(meta: Meta | undefined, hov: HeightOverride[] | und
     around(rim[k], b => { if (sea[b]) bySea = true; });
     if (bySea) f[rim[k]] = 0;
   }
+  /* 导入的高程：岸有多高由数据定，恰好等于类型高度的也是，不算「没涂过」 */
+  const given = grid.snap && grid.snap.v4 ? grid.snap.has : null;
   const minT = new Float64Array(nb).fill(Infinity), minU = new Float64Array(nb).fill(Infinity), all4 = new Uint8Array(nb).fill(1);
   for (let k = 0; k < rim.length; k++) {
-    const i = rim[k], v = f[i], touched = Math.abs(dRim![k]) > DH_EPS;
+    const i = rim[k], v = f[i], touched = Math.abs(dRim![k]) > DH_EPS || !!(given && given[i]);
     around(i, (b, side) => {
       if (sea[b]) return;
       if (touched) { if (v < minT[b]) minT[b] = v; }
