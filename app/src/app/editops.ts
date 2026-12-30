@@ -4,7 +4,8 @@
 import { frameLonRef, geoLon, lonRefOf, wrapLon } from "../core/geo.ts";
 import { lonRefLock } from "../core/tactical.ts";
 import { clampToFrame, inFrame, mapFrame } from "../core/frame.ts";
-import { DH_MAX_M, buildSurface, elevSmooth, elevUnitM, upliftCells, waterMask, type RuleField } from "../core/elev.ts";
+import { DH_MAX_M, buildSurface, elevSmooth, elevUnitM, upliftCells, type RuleField } from "../core/elev.ts";
+import { bodyAt, waterMask, waterTopo, type WaterHit } from "../core/waters.ts";
 import { landformer } from "../core/demimport.ts";
 import { kmPerDeg, lonCos } from "../core/geo.ts";
 import type { RaiseIn } from "../core/raise.ts";
@@ -18,7 +19,7 @@ import { genRiverEdges, riverCells } from "../core/world.ts";
 import { TRACK_OK, arrowMul, isModern, setUnitPoint, idxAt, type TrackKey, trackDeclAt, type TrackText } from "../core/units.ts";
 import { ALL_KINDS, ARR_L, ARR_W, armOptional, canonComposite, CERTAINTY, LANDFORM_ORDER, MZ_MAX, NOTE_MARKS, parseComposite } from "../core/constants.ts";
 import { baseCells, buildGridCells, gridGeom, stampRect, type Grid } from "../core/grid.ts";
-import type { Arm, Asset, BaseOverrides, BBox, Certainty, Decor, Edge, Faction, HeightOverride, Meta, NodeRange, NoteMark, Op, Owner, Phase, TerrainId, TerrainOverride, Timed, TrackPt, Unit, UpliftOverride, World, WorldNode } from "../core/types.ts";
+import type { Arm, Asset, BaseOverrides, BBox, Certainty, Decor, Edge, Faction, HeightOverride, Meta, NodeRange, NoteMark, Op, Owner, Phase, TerrainId, TerrainOverride, Timed, TrackPt, Unit, UpliftOverride, World, WorldNode, WaterMark } from "../core/types.ts";
 
 export const newNodeId = (): string => newId("n");
 export const newEventId = (): string => newId("ev");
@@ -574,6 +575,31 @@ export function paintTerrainAt(w: World, grid: Grid, yearNow: number, lon: numbe
   return paintTerrainPath(w, grid, yearNow, [[lon, lat]], t, size, erase, era, axis);
 }
 
+/** 指定一片水是海是湖（auto＝撤掉指定）、改它的名字。一片里有好几条记录时一起改：各条说法不一，改一条看不出变化 */
+export function setWater(w: World, q: WaterHit, p: { kind?: "sea" | "lake" | "auto"; name?: string }): boolean {
+  const all = (w.meta.waters || []).map(x => ({ ...x })), mine = q.marks.map(k => all[k]);
+  if (!mine.length) { const x: WaterMark = { lon: +q.lon.toFixed(6), lat: +q.lat.toFixed(6) }; all.push(x); mine.push(x); }
+  if (p.kind) for (const x of mine) if (p.kind === "auto") delete x.kind; else x.kind = p.kind;
+  if (p.name !== undefined) { const x = mine.find(y => y.名称) || mine[0]; if (p.name) x.名称 = p.name; else delete x.名称; }
+  const left = all.filter(x => x.kind || x.名称);
+  if (JSON.stringify(left) === JSON.stringify(w.meta.waters || [])) return false;
+  if (left.length) w.meta.waters = left; else delete w.meta.waters;
+  return true;
+}
+/** 地貌改过之后（grid＝改之前的网格，keys＝改过的格）：记着水的那一点成了陆地，而那片水还有剩的，就挪到剩下的里最近的一格——在湖心涂个岛，湖名与指定不该跟着没 */
+function keepWaterMarks(w: World, grid: Grid, yearNow: number, keys: Set<number>): void {
+  const { bb, step, cols, rows } = grid, at = (q: WaterMark): [number, number] => [Math.floor((q.lat - bb.latMin) / step), Math.floor((q.lon - bb.lonMin) / step)];
+  if (!(w.meta.waters || []).some(q => { const [r, c] = at(q); return keys.has(r * 4096 + c); })) return;
+  const now = waterMask(buildGridCells(w.meta, w.terrainOverrides, yearNow, grid.meso, grid.snap)), { lab } = waterTopo(waterMask(grid), cols, rows);
+  w.meta.waters = w.meta.waters!.map(q => {
+    const [r, c] = at(q), b = bodyAt(lab, grid, q.lon, q.lat);
+    if (b < 0 || now[r * cols + c]) return q;
+    let best = -1, bd = Infinity;
+    for (let i = 0; i < lab.length; i++) if (lab[i] === b && now[i]) { const y = Math.floor(i / cols) - r, x = i % cols - c, d = x * x + y * y; if (d < bd) { bd = d; best = i; } }
+    return best < 0 ? q : { ...q, lon: +(bb.lonMin + (best % cols + 0.5) * step).toFixed(6), lat: +(bb.latMin + (Math.floor(best / cols) + 0.5) * step).toFixed(6) };
+  });
+}
+
 /* 一次落一串盘心（2026-08-19 笔画连续批：一次 pointermove 的插值路径）。逐点各调一次
    paintTerrainAt 也能画出连续笔迹，但有两处代价：① 每点重建一次 O(涂改数) 的桶；② **同一格被
    相邻两盘覆盖时会重复入库**（新写的涂改不在桶里，后一盘看不见它）——一笔下来能把同一格涂改
@@ -586,7 +612,11 @@ export function paintTerrainPath(w: World, grid: Grid, yearNow: number,
   const { bb, step, cells } = grid, span = eraSpan(era);
   if (span && !(span[0] < span[1])) return false;   // 倒置的时段：哪一年都不出现
   if (erase && stroke) stroke.at = undefined;   // 橡皮不复位手雕高程：半途切回画笔，从那时的位置起
-  if (erase) return eraseTerrain(w, grid, yearNow, eraseCells(grid, path, size, span, stroke), axis, span);
+  if (erase) {
+    const keys = eraseCells(grid, path, size, span, stroke), hit = eraseTerrain(w, grid, yearNow, keys, axis, span);
+    if (hit) keepWaterMarks(w, grid, yearNow, keys);
+    return hit;
+  }
   const recStep = recordBlockStep(w, step);
   const prec = step >= 0.05 ? 2 : 4;
   const [brLf, brEco] = parseComposite(t);   // 笔刷复合的两轴分量（单轴模式各取其一并入现格）
@@ -634,7 +664,7 @@ export function paintTerrainPath(w: World, grid: Grid, yearNow: number,
     for (const [o, left] of cut(hbkt.get(k), bb.lonMin + (k % 4096 + 0.5) * step, bb.latMin + (Math.floor(k / 4096) + 0.5) * step)) if (left[0] !== o) cutH.set(o, left);
   // 与旧逐格 filter+push 的产物同序：存活者按原序 + 新涂按盘序追加（新涂中心互异＝不会互相命中）
   if (!added.length && !cutH.size) return false;   // 整笔在图外
-  if (added.length) { pinBase(w, "terrain"); w.terrainOverrides = (deadT.size ? ovs.filter(o => !deadT.has(o)) : ovs).concat(added); }
+  if (added.length) { pinBase(w, "terrain"); w.terrainOverrides = (deadT.size ? ovs.filter(o => !deadT.has(o)) : ovs).concat(added); keepWaterMarks(w, grid, yearNow, keys); }
   if (cutH.size) { pinBase(w, "height"); w.heightOverrides = hovs!.flatMap(o => cutH.get(o) ?? [o]); }   // 只在真有改动时赋回（缺键不落盘之约）
   if (stroke) stroke.n += cutH.size;
   return true;

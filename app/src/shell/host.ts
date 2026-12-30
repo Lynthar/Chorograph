@@ -6,7 +6,7 @@ import { isGen2, mesoKey, riverParams, type Gen2MesoField, type GenRiver, type U
 import { snapField } from "../core/snap.ts";
 import { snapInput, type SnapSource } from "../core/tactical.ts";
 import { genRiverEdgesOf } from "../core/world.ts";
-import { buildSurface, coarseField, edgeSeaCells, upliftCells, type ElevField, type RuleField, type Surface } from "../core/elev.ts";
+import { buildSurface, coarseField, upliftCells, type ElevField, type RuleField, type Surface } from "../core/elev.ts";
 import { erodeBasis, erodeGate, erodeInput, erodeKey, hovSig, ultraInput, upscaleOf, workNest, type ErodeInput, erodeMode } from "../core/erode.ts";
 import { tilePlan, type TilePlan } from "../core/tiles.ts";
 import type { NestBase, NestSrc } from "../core/nested.ts";
@@ -15,7 +15,7 @@ import { tileCacheGet, tileCachePut } from "../data/tilecache.ts";
 import { mesoCacheGet, mesoCachePut } from "../data/mesocache.ts";
 import { createFace, type Face, type Origin } from "./onscreen.ts";
 import { createTileManager } from "./tiles.ts";
-import { worldSig, yearSig, gridVerSig, edgeSeaSig, erodePhaseSig, erodeProgSig, rendererSig, ruleFieldSig, tilesDownSig, erodeDownSig, cellsVerSig, drawerOpenSig, inspOpenSig, inStroke, loadStageSig, mutateWorldLive, readOnlySig, reindexEdge, selDecor, selNode, selSig, selUnit, subDaySig } from "../app/state.ts";
+import { worldSig, yearSig, gridVerSig, watersSig, erodePhaseSig, erodeProgSig, rendererSig, ruleFieldSig, tilesDownSig, erodeDownSig, cellsVerSig, drawerOpenSig, inspOpenSig, inStroke, loadStageSig, mutateWorldLive, readOnlySig, reindexEdge, selDecor, selNode, selSig, selUnit, subDaySig } from "../app/state.ts";
 import { syncGenRivers } from "../app/editops.ts";
 import { terrMetaKey } from "../app/history.ts";
 import { $ } from "./dom.ts";
@@ -610,10 +610,10 @@ export function createHost(ctx: ShellCtx): Host {
     r.mf = goal;
     /* 屏上的粗格面：侵蚀看到的就是现状（自动档）时与侵蚀基座是同一份——同一个数组，解不必叠增量 */
     dress = f => {
-      const g = gridOf(ov, f), sf = g === r.o.eg && hovs === r.hovs ? r.sf : buildSurface(meta, hovs, g, year), n = edgeSeaCells(meta, g, sf.wsurf);
+      const g = gridOf(ov, f), sf = g === r.o.eg && hovs === r.hovs ? r.sf : buildSurface(meta, hovs, g, year);
       face = createFace(meta, g, ov, sf, year);
       ctx.grid = g; ctx.wsurf = sf.wsurf;
-      if (n !== edgeSeaSig.peek()) edgeSeaSig.value = n;
+      watersSig.value = { grid: g, bodies: sf.bodies, wsurf: sf.wsurf };
     };
     /* 中尺度场换了（应用、撤销造山造盆地）而侵蚀的解还没跟上：屏上照旧带着换之前的那份，等 commit 与解同一帧换——先换场再换解就是一次命令变两回画面 */
     const wait = goal !== held && !!held && !!work && r.gate && !workHere;

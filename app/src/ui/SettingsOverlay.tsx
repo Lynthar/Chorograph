@@ -25,7 +25,8 @@ import { shiftText } from "./marchread.ts";
 import { gridGeom, gridStepDeg } from "../core/grid.ts";
 import { frameLonRef, kmPerDeg, flatKmPerDeg, lonRefOf } from "../core/geo.ts";
 import { fmtBrushKm } from "../core/brush.ts";
-import { calOverlaySig, calSavedSig, calTemplatesSig, closeSettings, edgeSeaSig, isTacSig, libActionsSig, marchMoveReqSig, marchMoveSig, prefsOpenSig, rendererSig, setUiPrefs, settingsSig, showToast, uiPrefsSig, worldSig, readOnlySig, type SettingsMode } from "../app/state.ts";
+import { calOverlaySig, calSavedSig, calTemplatesSig, closeSettings, isTacSig, libActionsSig, marchMoveReqSig, marchMoveSig, prefsOpenSig, rendererSig, setUiPrefs, settingsSig, showToast, uiPrefsSig, worldSig, readOnlySig, type SettingsMode, watersSig } from "../app/state.ts";
+import { guessedSeaCells } from "../core/waters.ts";
 import { pickCalendarCfg } from "../data/calstore.ts";
 import { fmtBytes, requestPersist, storageState, type StorageState } from "../data/persist.ts";
 import { scrimProps, useModalFocus } from "./modal.ts";
@@ -142,7 +143,7 @@ function LonRefRow({ on, lock, kmLon, create }: { on: boolean; lock: boolean; km
 function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
   const create = mode === "create";
   const world = worldSig.value;
-  const m = (!create && world && world.meta) || {};
+  const m = (!create && world && world.meta) || {}, guessed = !create && watersSig.value ? guessedSeaCells(watersSig.value) : 0;
   /* 预填源：app=当前图 meta;create=「以此参数新建」带来的 meta（普通新建为空） */
   const base: Meta | null = create ? (from || null) : m;
   const acts = libActionsSig.value;
@@ -464,11 +465,11 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
         <div class="setrow" role="group" aria-labelledby="sw_out_lab"><label id="sw_out_lab">图幅外</label>
           <label><input type="radio" name="sw_out" value="sea" defaultChecked={shown.outside !== "land"} /> 海</label>
           <label><input type="radio" name="sw_out" value="land" defaultChecked={shown.outside === "land"} /> 陆地</label>
-          <span class="sub" title="选「海」：碰到图廓的水体水面按 0 米。选「陆地」：按内陆湖、水面取湖岸最低处——从内陆剪出来、湖被图廓切开的图选它。自动生成的海不受此项影响">碰到图廓的水算海还是湖；与图廓外画纸无关</span>
+          <span class="sub" title="选「海」：碰到图廓的水体水面按 0 米。选「陆地」：按内陆湖、水面取湖岸最低处——从内陆剪出来、湖被图廓切开的图选它。自动生成的海、在图上单独指定过的水不受此项影响">碰到图廓的水算海还是湖；与图廓外画纸无关</span>
         </div>
       )}
-      {!create && m.outside !== "land" && edgeSeaSig.value > 0 && (
-        <div class="hint">图廓上有 {edgeSeaSig.value} 格水按海算（水面 0 m）。如果它们是被图廓切开的湖，把「图幅外」改成陆地。</div>
+      {!create && guessed > 0 && (
+        <div class="hint">图廓上有 {guessed} 格水按海算（水面 0 m）。其中有被图廓切开的湖，就在编辑的「选择」工具下点它、改成湖；全是湖，把「图幅外」改成陆地。</div>
       )}
       {!create && <ErodeRow cur={erodeMode(m)} />}
 

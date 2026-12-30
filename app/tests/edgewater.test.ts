@@ -3,6 +3,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { demAcc, demAdd, demBlankWorld, demFinish, demGrid } from "../src/core/demimport.ts";
+import { createTacticalWorld } from "../src/core/tactical.ts";
 import { buildGridCells, gridGeom } from "../src/core/grid.ts";
 import { bedDepth, buildSurface, elevUnitM } from "../src/core/elev.ts";
 import { packSnap, snapField } from "../src/core/snap.ts";
@@ -74,5 +75,28 @@ describe("导入的高程：图边是水", () => {
       const p = look(w).at(20.5 / g.cols, 20.5 / g.rows);
       assert.ok(p.wet && Math.abs(p.ws - 1800) < 0.1, `${names[2]}：湖面 ${p.ws} m`);
     }
+  });
+});
+
+describe("从战略图切战术图：图框压在湖上", () => {
+  /** 平原上一个湖（岸 320 m），图西一片海 */
+  const w = blankWorld({ 名称: "母", worldModel: "flat", kmPerDeg: KPD, terrain: "plain", bbox: { lonMin: 0, lonMax: 6, latMin: 0, latMax: 6 } }, ""), g = gridGeom(w.meta);
+  for (let r = 0; r < g.rows; r++) for (let c = 0; c < g.cols; c++) {
+    const lon = (c + 0.5) * g.step, lat = (r + 0.5) * g.step;
+    if (lon < 1 || (Math.abs(lon - 3) < 0.6 && Math.abs(lat - 3) < 0.6)) w.terrainOverrides.push({ lon, lat, t: "water", step: +g.step.toFixed(7) });
+  }
+  const cut = (lon: number, lat: number) => createTacticalWorld(w, { id: "e", type: "event", 名称: "役", lon, lat, year: 0 } as WorldNode, 60);
+  it("切到的全是湖：水面留在母图那个高度，不沉到 0；那片水记成湖", () => {
+    const sea = look(w).at(3 / 6, 3 / 6).ws;
+    assert.ok(Math.abs(sea - 320) < 1);
+    for (const [lon, lat, x, y] of [[2.4, 3, 0.95, 0.5], [3.6, 3, 0.05, 0.5], [3, 2.4, 0.5, 0.95], [3, 3.6, 0.5, 0.05]]) {
+      const k = cut(lon, lat), p = look(k).at(x, y);
+      assert.ok(k.meta.waters!.length === 1 && k.meta.waters![0].kind === "lake" && p.wet && Math.abs(p.ws - sea) < 1, `${lon},${lat}：${JSON.stringify(p)}`);
+    }
+  });
+  it("切到海、或没切到水：自己推得对，不用记，海面照旧是 0", () => {
+    const k = cut(1, 5), p = look(k).at(0.05, 0.5);
+    assert.ok(k.meta.waters === undefined && p.wet && p.ws === 0);
+    assert.strictEqual(cut(5, 5).meta.waters, undefined);
   });
 });

@@ -10,7 +10,7 @@ import { meander, segInView, strideTo } from "../core/geometry.ts";
 import { RIVER_WATER_PX, riverGeom, riverSD, riverWidest, type RiverGeom, type TerrainRivers } from "./rivers.ts";
 import { MEANDER_LAM_MAX, meanderFade, meanderLamM } from "./meander.ts";
 import { FP_CORE, FP_KW, OP_W, RIV_WIDTH } from "../core/constants.ts";
-import { waterMask } from "../core/elev.ts";
+import { waterMask } from "../core/waters.ts";
 import type { Grid } from "../core/grid.ts";
 import { drawFireLine, drawFireShot } from "./fire.ts";
 import type { LabelField } from "./labels.ts";

@@ -3,7 +3,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { buildGridCells, gridGeom } from "../src/core/grid.ts";
-import { buildSurface, elevBilinear, elevUnitM, waterMask } from "../src/core/elev.ts";
+import { buildSurface, elevBilinear, elevUnitM } from "../src/core/elev.ts";
+import { waterMask } from "../src/core/waters.ts";
 import { erodeGate, erodeInput } from "../src/core/erode.ts";
 import { gen2Meso } from "../src/core/gen2.ts";
 import { kmPerDeg, lonCos } from "../src/core/geo.ts";
@@ -101,6 +102,11 @@ describe("母图快照：生成战术图时的那一单与产出", () => {
       const lf = terrainProps(g1.cells[(i / cg.cols) | 0][i % cg.cols]).lf, e = sf.field[i] * U;
       if (e >= 1600) assert.ok(lf === "mountain" || lf === "alpine", `${e.toFixed(0)} m 判成 ${lf}`);
     }
+  });
+  it("母图上水面不是 0 的都写成湖：海面以下的咸湖写成海，子图里湖面就抬到 0", () => {
+    const seaAt = (ws: Float32Array): number => snapField(createTacticalWorld(src, ev, DIA, { today: "", snap: { field, grid, wsurf: ws } }).terrainSnap, cg)!.sea.reduce((a, v) => a + v, 0);
+    assert.ok(seaAt(wsurf) > 0);
+    assert.strictEqual(seaAt(wsurf.map((v, i) => (pw[i] ? -40 / U : v))), 0);
   });
   it("用地貌笔换过地貌的格照作者涂的那一种，不按高程与起伏重判", () => {
     /* 周围 ±7 格全是陆的地方里，起伏最大的一处涂成平原（底稿的高低差还在，按它量起伏会判成丘陵）、最小的一处涂成山地 */

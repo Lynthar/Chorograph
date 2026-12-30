@@ -16,6 +16,7 @@ import type { RuleField } from "../src/core/elev.ts";
 /** 画了不进指纹、按设计由别的指纹项兜住的来源；新加一项必须写明由谁兜 */
 const DERIVED: Record<string, string> = {
   "sig:isTacSig": "computed，只读 worldSig",
+  "sig:selWaterSig": "computed，只读 selSig、worldSig 与 watersSig",
   "ctx:meta": "就是 worldSig 那张图的 meta（开图与撤销由 boot 同步引用），换引用随 worldSig、原地改随 editVerSig",
 };
 
@@ -141,6 +142,7 @@ function reset(): void {
 const STATES: [string, () => void][] = [
   ["浏览", () => {}],
   ["选中地点、悬停另一个", () => { S.selSig.value = { kind: "node", id: "a" }; S.hoverSig.value = W0.nodes[1]; }],
+  ["选中一片水", () => { S.selSig.value = { kind: "water", lon: 100.05, lat: 30.05 }; }],
   ["选中连线位与部队位（hud 的三个分支）", () => { S.selSig.value = { kind: "unit", id: "none" }; }],
   ["播放中、有开火线在打", () => { S.yearSig.value = 5.5; S.playingSig.value = true; S.playClockSig.value = clock; }],
   ["量距", () => { S.modeSig.value = "measure"; }],

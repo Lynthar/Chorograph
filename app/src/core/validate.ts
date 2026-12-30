@@ -346,6 +346,15 @@ export function validateWorld(w: unknown): ValidateResult {
     else if (typeof t === "string") W(`${p}.t`, `相位的时刻存成了文本（现为 ${JSON.stringify(t)}），打开时转成数`);
   });
 
+  if (meta.waters != null && !Array.isArray(meta.waters)) W("meta.waters", "记着的水不是数组，打开时将被丢弃");
+  else ((meta.waters as unknown[]) || []).forEach((q, i) => {
+    const p = `meta.waters[${i}]`;
+    if (!isObj(q) || !isNum(q.lon) || !isNum(q.lat)) { W(p, "没有数字的经纬度，认不出是哪片水，打开时将被剔除"); return; }
+    if (POS_KEYS.some(k => overMag(q[k], COORD_ABS))) W(p, FAR);
+    if (q.名称 != null && typeof q.名称 !== "string") W(`${p}.名称`, `名称不是文本（现为 ${JSON.stringify(q.名称)}），打开时${typeof q.名称 === "number" ? "转成文本" : "将被丢弃"}`);
+    if (q.kind != null && q.kind !== "sea" && q.kind !== "lake") W(`${p}.kind`, `只认 "sea" 与 "lake"（现为 ${JSON.stringify(q.kind)}），将按没写处理`);
+  });
+
   if (o.terrainSnap != null && !snapOk(o.terrainSnap)) {
     if (meta.terrain === "snapshot") F("terrainSnap", "地形底稿的数据坏了，读不出来：照开就是一整幅平原");
     else W("terrainSnap", "地形底稿的数据坏了（这张图没有用它，按没有处理）");

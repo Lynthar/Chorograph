@@ -10,7 +10,8 @@
      近似一致（侵蚀依赖网格分辨率，噪声输入仍同锚）。 */
 import { hash2 as sinHash2 } from "./noise.ts";
 import { ERODE_STAMP } from "./constants.ts";
-import { baseElev, baseMountainness, buildSurface, dhOf, DH_EPS, elevBilinear, elevUnitM, floorPaint, landformRel, snapChan, snapDh, waterMask, waterSurface, LAND_FLOOR, SHORE_E, SHORE_LAND, WATER_CEIL, WATER_EPS, type ElevField, type FieldGeom } from "./elev.ts";
+import { baseElev, baseMountainness, buildSurface, dhOf, DH_EPS, elevBilinear, elevUnitM, floorPaint, landformRel, snapChan, snapDh, waterSurface, LAND_FLOOR, SHORE_E, SHORE_LAND, WATER_CEIL, WATER_EPS, type ElevField, type FieldGeom } from "./elev.ts";
+import { waterMask } from "./waters.ts";
 import { gnoise, makeRelief, mountainness, type ReliefSampler, RELIEF_CARVE_K, RELIEF_MESO_CELLS, RELIEF_GATE_HI, RELIEF_GATE_LO, RELIEF_LAMBDA_KM, RELIEF_M,
   RELIEF_ROUGH_HI, RELIEF_ROUGH_LO, RELIEF_STRIKE, RELIEF_W, RELIEF_E0, RELIEF_E1, RIDGED_MEAN, RIDGED_MEAN3, reliefSeedOf } from "./relief.ts";
 import { kmPerDegXY } from "./geo.ts";

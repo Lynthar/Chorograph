@@ -1,6 +1,6 @@
 /* 顶栏搜索：下拉至多九项，上下键选、回车跳过去；搜得到什么、落在哪见 ./search。 */
 import { signal } from "@preact/signals";
-import { flyReqSig, selSig, worldSig, yearSig } from "../app/state.ts";
+import { flyReqSig, selSig, watersSig, worldSig, yearSig } from "../app/state.ts";
 import { landing, searchAll, type Hit } from "./search.ts";
 import type { World } from "../core/types.ts";
 
@@ -17,7 +17,7 @@ function gotoResult(w: World, r: Hit): void {
   if (year != null) yearSig.value = year;
 }
 
-const ICO: Record<string, string> = { node: "●", faction: "⬢", edge: "〰" };
+const ICO: Record<string, string> = { node: "●", faction: "⬢", edge: "〰", water: "≈" };
 
 export function SearchBox() {
   const items = itemsSig.value, active = activeSig.value;
@@ -31,11 +31,11 @@ export function SearchBox() {
   };
   return (
     <>
-      <input id="searchBox" type="text" placeholder="🔎 搜地点/派系/战役/河流" aria-label="搜地点、派系、战役、河流" autocomplete="off"
+      <input id="searchBox" type="text" placeholder="🔎 搜地点/派系/战役/河湖" aria-label="搜地点、派系、战役、河湖" autocomplete="off"
         role="combobox" aria-expanded={items.length > 0} aria-controls="searchDrop" aria-autocomplete="list"
         aria-activedescendant={items.length ? `sd-${active}` : undefined}
         onInput={e => {
-          const q = (e.currentTarget as HTMLInputElement).value, got = searchAll(worldSig.peek(), q);
+          const q = (e.currentTarget as HTMLInputElement).value, got = searchAll(worldSig.peek(), q, watersSig.peek());
           itemsSig.value = got;
           missSig.value = got.length || !worldSig.peek() ? "" : q.trim();
           activeSig.value = 0;

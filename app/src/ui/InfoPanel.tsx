@@ -14,10 +14,12 @@ import type { Decor, Edge, Faction, TrackPt, Unit, World, WorldNode } from "../c
 import { detectedBy, type VisMask } from "../core/viewshed.ts";
 import { rangeNodes } from "../render/factions.ts";
 import type { SightRes } from "../worker/routeProto.ts";
-import { clearOpSel, commitEdit, parseWhenInput, pickFaction, readOnlySig, deleteDecorAt, deleteEdgeIdx, deleteFactionAt, deleteNodeAt, deleteUnitAt, inspEditSig, isTacSig, modeSig, mutateWorld, routePtsSig, routeResSig, selectOp, selDecor, selEdge, selFaction, selMulti, selMultiDecor, selNode, selSig, selTurnSig, selUnit, setMode, showToast, noteFormWarn, tacReqSig, unitLegsSig, visMaskSig, detectSig, visFailSig, worldSig, yearSig } from "../app/state.ts";
+import { clearOpSel, commitEdit, parseWhenInput, pickFaction, readOnlySig, deleteDecorAt, deleteEdgeIdx, deleteFactionAt, deleteNodeAt, deleteUnitAt, inspEditSig, isTacSig, modeSig, mutateWorld, routePtsSig, routeResSig, selectOp, selDecor, selEdge, selFaction, selMulti, selMultiDecor, selNode, selSig, selTurnSig, selUnit, setMode, showToast, noteFormWarn, tacReqSig, unitLegsSig, visMaskSig, detectSig, visFailSig, worldSig, yearSig, selWaterSig, watersSig } from "../app/state.ts";
+import { elevUnitM } from "../core/elev.ts";
 import { inFrame, mapFrame } from "../core/frame.ts";
+import { waterKm2, type WaterHit } from "../core/waters.ts";
 import { geoLon, mapLon } from "../core/geo.ts";
-import { deleteUnitWaypoint, removeDecor, removeNode, removeUnit, setUnitWaypointAt, shownLon, setUnitWaypointArrow, setUnitWaypointFacing, setUnitWaypointNum, setUnitWaypointStatus, setUnitWaypointText, setUnitWaypointTime } from "../app/editops.ts";
+import { setWater, deleteUnitWaypoint, removeDecor, removeNode, removeUnit, setUnitWaypointAt, shownLon, setUnitWaypointArrow, setUnitWaypointFacing, setUnitWaypointNum, setUnitWaypointStatus, setUnitWaypointText, setUnitWaypointTime } from "../app/editops.ts";
 import { NodeForm, TacErodeSelect, readTacErode } from "./NodeForm.tsx";
 import { EdgeForm } from "./EdgeForm.tsx";
 import { FactionForm } from "./FactionForm.tsx";
@@ -580,6 +582,35 @@ function DecorCard({ d, world }: { d: Decor; world: World }) {
   );
 }
 
+/** 水的卡：这片水是海是湖、水面多高、叫什么。两样都当场改，记在图上（meta.waters） */
+function WaterCard({ q, world }: { q: WaterHit; world: World }) {
+  const m = world.meta, kind = q.by === 2 ? (q.sea ? "sea" : "lake") : "auto", 名 = q.sea ? "海" : "湖";
+  const put = (p: Parameters<typeof setWater>[2]): boolean => mutateWorld(w => setWater(w, q, p), { grid: "ifChanged" });
+  const { form } = useLiveForm(r => { const v = r.val("wf_name"); return v !== undefined && put({ name: v.trim() }); });
+  const why = q.by === 2 ? "图上指定的" : q.by === 1 ? "地形数据里记着" : q.sea ? "碰到图廓，或整幅都是水" : m.outside === "land" ? "图幅外是陆地" : "没碰到图廓";
+  return (
+    <>
+      <CardHead title={q.name || 名} />
+      <div class="tags"><span class="tg" style={chip(EDGE_STYLE.river.color)}>{名}</span></div>
+      <div class="kv2">
+        <b>水面</b><span class="num">{Math.round(q.level * elevUnitM(m))} m</span>
+        <b>面积</b><span class="num">{Math.round(waterKm2(m, watersSig.value!, q.b))} km²</span>
+        <b>依据</b><span>{why}</span>
+      </div>
+      {canWrite() && (
+        <div {...form}>
+          <div class="frow"><label for="wf_name">名字</label><input class="fld" id="wf_name" defaultValue={q.name} placeholder="写在水面上" /></div>
+          <div class="sec" style={{ marginTop: "8px" }}>算作</div>
+          <div class="chips" role="group" aria-label="算作海还是湖">
+            {([["auto", "自动"], ["sea", "海"], ["lake", "湖"]] as const).map(([k, t]) => <button key={k} class="ch tr" aria-pressed={kind === k} onClick={() => put({ kind: k })}>{t}</button>)}
+          </div>
+          <div class="hint">海的水面是 0 m，湖的水面取岸上最低处。只管连在一起的这一片。</div>
+        </div>
+      )}
+    </>
+  );
+}
+
 /** 框选多对象（地点/部队/布景，对齐旧 renderMultiInfo） */
 function MultiCard({ nodes, units, decors, world }: { nodes: WorldNode[]; units: Unit[]; decors: Decor[]; world: World }) {
   const y = yearSig.value;
@@ -647,15 +678,17 @@ export function InfoPanel() {
   const f = world ? selFaction(world, sel) : null;
   const u = world ? selUnit(world, sel) : null;
   const d = world ? selDecor(world, sel) : null;
+  const q = selWaterSig.value;
   const multi = world ? selMulti(world, sel) : [];
   const multiUnits = (world && sel && sel.kind === "multi" ? sel.unitIds || [] : [])
     .map(id => (world!.units || []).find(x => x.id === id)).filter((x): x is Unit => !!x);
   const multiDecors = world ? selMultiDecor(world, sel) : [];
-  if (!world || (!n && !e && !f && !u && !d && !multi.length && !multiUnits.length && !multiDecors.length)) return null;   // 无选中＝检查器收起（Inspector 壳控制）
+  if (!world || (!n && !e && !f && !u && !d && !q && !multi.length && !multiUnits.length && !multiDecors.length)) return null;   // 无选中＝检查器收起（Inspector 壳控制）
   return n ? <NodeCard n={n} world={world} />
     : e ? <EdgeCard e={e} idx={(sel as { idx: number }).idx} world={world} />
     : f ? <FactionCard f={f} world={world} />
     : u ? <UnitCard u={u} world={world} />
     : d ? <DecorCard d={d} world={world} />
+    : q ? <WaterCard key={`${q.lon},${q.lat}`} q={q} world={world} />
     : <MultiCard nodes={multi} units={multiUnits} decors={multiDecors} world={world} />;
 }

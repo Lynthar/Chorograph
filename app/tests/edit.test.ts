@@ -17,7 +17,7 @@ import { applyPreset, canRedoSig, canUndoSig, clearOpSel, deleteEdgeIdx, editObj
   modeSig, paintFactionSig, paintLayerSig, pickEditSub, pickLinkType, pushHistoryOnce, railToolOf, readOnlySig, redoWorld, revealLayersFor, selMembers, selSig, setRailTool, setWorldState, toastSig, undoWorld, worldSig, yearSig } from "../src/app/state.ts";
 import { EVENT_TYPES, LAYERS, PRESETS } from "../src/core/constants.ts";
 import { calOf, parseYMD } from "../src/core/calendar.ts";
-import type { Edge, Faction, Meta, World, WorldNode } from "../src/core/types.ts";
+import type { Edge, Faction, Meta, World, WorldNode, WaterMark } from "../src/core/types.ts";
 
 /** 满经跨球面图幅：经度只折回不钳，测折回与舍入时用它（缺 bbox 的夹具落在 DEFAULT_BBOX 里） */
 const GLOBE = { 名称: "测试", bbox: { lonMin: -180, lonMax: 180, latMin: -90, latMax: 90 } };
@@ -75,7 +75,7 @@ describe("撤销栈", () => {
     assert.notStrictEqual(terrKey(a), terrKey(withSnap), "地形底稿进地形键（换掉或撤回它要重建）");
     assert.notStrictEqual(terrKey(withSnap), terrKey(mkWorld({ ...a, terrainSnap: snap("AAAB") })));
     assert.strictEqual(terrKey(withSnap), terrKey(mkWorld({ ...a, terrainSnap: s1 })), "同一份底稿＝地形没变");
-    for (const m of [{ outside: "land" }, { gridN: 300 }, { relief: 0.5 }, { worldModel: "flat" }, { kmPerDeg: 50 }, { elevUnitM: 1000 }, { genSeed: 7 }, { reliefSeed: 9 }, { erode: "base" }, { erodeVer: 2 }] as const)
+    for (const m of [{ outside: "land" }, { waters: [{ lon: 1, lat: 1, kind: "lake" }] as WaterMark[] }, { gridN: 300 }, { relief: 0.5 }, { worldModel: "flat" }, { kmPerDeg: 50 }, { elevUnitM: 1000 }, { genSeed: 7 }, { reliefSeed: 9 }, { erode: "base" }, { erodeVer: 2 }] as const)
       assert.notStrictEqual(terrKey(a), terrKey(mkWorld({ ...a, meta: { ...a.meta, ...m } })), JSON.stringify(m));
   });
   it("分域快照：同地形连续步共享地形串——驻留≈1×地形+N×对象，而非 N×整档", () => {

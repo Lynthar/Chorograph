@@ -53,7 +53,7 @@ describe("键表与说明", () => {
       const d = decl.get(name)!, up = (d.heritageClauses || []).flatMap(h => h.types.map(t => t.expression.getText()));
       return [...up.flatMap(keysOf), ...d.members.filter(ts.isPropertySignature).map(m => (m.name as ts.Identifier).text)];
     };
-    const TYPE: Record<Kind, string> = { world: "World", meta: "Meta", bbox: "BBox", calendar: "CalendarCfg", phase: "Phase", faction: "Faction", paint: "PaintLayer", runs: "PaintRuns", node: "WorldNode", owner: "Owner", range: "NodeRange", edge: "Edge",
+    const TYPE: Record<Kind, string> = { world: "World", meta: "Meta", bbox: "BBox", calendar: "CalendarCfg", phase: "Phase", water: "WaterMark", faction: "Faction", paint: "PaintLayer", runs: "PaintRuns", node: "WorldNode", owner: "Owner", range: "NodeRange", edge: "Edge",
       op: "Op", unit: "Unit", track: "TrackPt", terrain: "TerrainOverride", height: "HeightOverride", zone: "ClimateZone", decor: "Decor", asset: "Asset" };
     for (const [k, name] of Object.entries(TYPE)) assert.deepStrictEqual(Object.keys(KEYS[k as Kind]).sort(), keysOf(name).sort(), name);
   });

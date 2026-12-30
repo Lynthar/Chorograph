@@ -7,7 +7,8 @@ import { gen2Fine, gen2Meso } from "../src/core/gen2.ts";
 import { buildGridCells, gridGeom, type Grid } from "../src/core/grid.ts";
 import { erodeField, erodeInput, upscaleOf, workNest, type ErodeInput } from "../src/core/erode.ts";
 import { nestBaseOf, nestSolOf, nestedField } from "../src/core/nested.ts";
-import { elevBilinear, elevSmooth, waterMask, waterSurface, type ElevField } from "../src/core/elev.ts";
+import { elevBilinear, elevSmooth, waterSurface, type ElevField } from "../src/core/elev.ts";
+import { waterMask } from "../src/core/waters.ts";
 import type { Meta } from "../src/core/types.ts";
 
 const KMD = 2 * Math.PI * 10000 / 360;

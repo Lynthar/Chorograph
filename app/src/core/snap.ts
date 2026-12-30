@@ -1,6 +1,7 @@
 /* 母图快照（World.terrainSnap）：从战略图生成的战术图带着的地形底稿——类别栅格（行程编码）、基底高程样点（Float32 米）与河道。
    这里管存档形态与网格分辨率的展开；写端在 core/tactical，读端在 core/grid（底稿地类）与 core/elev（高程）。 */
 import { canonComposite, terrainProps } from "./constants.ts";
+import { labelBodies } from "./waters.ts";
 import type { BBox, SnapRiv, TerrainSnap } from "./types.ts";
 
 /** 基底高程样点的间距（图上的格）：母图的嵌套解约 0.8 km 一个样点，四格一个不丢东西；战场模板照同一个间距求解 */
@@ -176,20 +177,7 @@ export function unpackRiv(v: SnapRiv): Float32Array[] {
  * @param m 陆格的高程（米）  @param wat 1＝水格
  */
 export function rimFloor(m: Float32Array, wat: Uint8Array, cols: number, rows: number): Float32Array | null {
-  const n = cols * rows, lab = new Int32Array(n).fill(-1), st: number[] = [];
-  let nb = 0;
-  for (let s0 = 0; s0 < n; s0++) {
-    if (!wat[s0] || lab[s0] >= 0) continue;
-    lab[s0] = nb; st.push(s0);
-    while (st.length) {
-      const i = st.pop()!, r = (i / cols) | 0, c = i - r * cols;
-      for (let k = 0; k < 4; k++) {
-        const j = k === 0 ? (c > 0 ? i - 1 : -1) : k === 1 ? (c < cols - 1 ? i + 1 : -1) : k === 2 ? (r > 0 ? i - cols : -1) : (r < rows - 1 ? i + cols : -1);
-        if (j >= 0 && wat[j] && lab[j] < 0) { lab[j] = nb; st.push(j); }
-      }
-    }
-    nb++;
-  }
+  const n = cols * rows, { lab, edge } = labelBodies(wat, cols, rows), nb = edge.length;
   if (!nb) return null;
   const lo = new Float32Array(nb).fill(Infinity), out = new Float32Array(n).fill(-Infinity);
   const around = (i: number, fn: (b: number) => void): void => {
@@ -366,25 +354,17 @@ export const snapFillBase = (f: SnapField, need?: Uint8Array): Float32Array | nu
  * R 里水样点的 NaN＝没有床面数据（陆样点的 NaN 调用方已换成 0）。
  */
 function waterTop(R: Float32Array, hc: number, hr: number, kind: Uint8Array): Float32Array {
-  const H = R.slice(), seen = new Uint8Array(R.length), q: number[] = [];
-  for (let i = 0; i < R.length; i++) if (kind[i] === 1) H[i] = 0;
-  for (let i0 = 0; i0 < R.length; i0++) {
-    if (kind[i0] !== 2 || seen[i0]) continue;
-    let lo = Infinity, top = -Infinity;
-    q.length = 0; q.push(i0); seen[i0] = 1;
-    for (let k = 0; k < q.length; k++) {
-      const i = q[k], r = (i / hc) | 0, c = i - r * hc;
-      if (R[i] > top) top = R[i];
-      for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
-        const nr = r + dr, nc = c + dc, j = nr * hc + nc;
-        if ((!dr && !dc) || nr < 0 || nc < 0 || nr >= hr || nc >= hc) continue;
-        if (kind[j] === 0) { if (R[j] < lo) lo = R[j]; }
-        else if (kind[j] === 2 && !seen[j] && (!dr || !dc)) { seen[j] = 1; q.push(j); }
-      }
-    }
-    const lv = lo < Infinity ? lo : top > -Infinity ? top : 0;   // 床面也全是 NaN（没有数据）就按 0
-    for (const i of q) H[i] = lv;
+  const H = R.slice(), { lab, edge } = labelBodies(Uint8Array.from(kind, k => (k === 2 ? 1 : 0)), hc, hr), nb = edge.length;
+  const lo = new Float64Array(nb).fill(Infinity), top = new Float64Array(nb).fill(-Infinity);
+  for (let i = 0; i < R.length; i++) {
+    if (kind[i] === 1) H[i] = 0;
+    const b = lab[i];
+    if (b < 0) continue;
+    if (R[i] > top[b]) top[b] = R[i];
+    const r = (i / hc) | 0, c = i - r * hc;
+    for (let y = Math.max(0, r - 1); y <= Math.min(hr - 1, r + 1); y++) for (let x = Math.max(0, c - 1); x <= Math.min(hc - 1, c + 1); x++) { const j = y * hc + x; if (kind[j] === 0 && R[j] < lo[b]) lo[b] = R[j]; }
   }
+  for (let i = 0; i < R.length; i++) { const b = lab[i]; if (b >= 0) H[i] = lo[b] < Infinity ? lo[b] : top[b] > -Infinity ? top[b] : 0; }   // 床面也全是 NaN（没有数据）就按 0
   return H;
 }
 /* 样点栅格上隔 SNAP_BASE_STRIDE 取一个，各取窗口里的低分位。用到哪个算哪个：整张算在百万样点的图上要两三秒，换掉地貌的往往只有一小片 */

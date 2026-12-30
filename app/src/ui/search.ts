@@ -2,16 +2,18 @@
 import { EDGE_STYLE, NODE_STYLE, nodeTitle } from "../core/constants.ts";
 import { activeAt } from "../core/time.ts";
 import { tget } from "../core/util.ts";
+import { namedWaters, type Waters } from "../core/waters.ts";
 import type { Sel } from "../app/state.ts";
 import type { Edge, Faction, World, WorldNode } from "../core/types.ts";
 
 export type Hit =
   | { kind: "node"; ref: WorldNode; label: string; sub: string }
   | { kind: "faction"; ref: Faction; label: string; sub: string }
-  | { kind: "edge"; ref: Edge; idx: number; label: string; sub: string };
+  | { kind: "edge"; ref: Edge; idx: number; label: string; sub: string }
+  | { kind: "water"; ref: { lon: number; lat: number }; label: string; sub: string };
 
 /** 按名字（地点另按双链）搜，至多九项 */
-export function searchAll(w: World | null, q: string): Hit[] {
+export function searchAll(w: World | null, q: string, waters: Waters | null = null): Hit[] {
   q = (q || "").trim().toLowerCase();
   if (!w || !q) return [];
   const R: Hit[] = [];
@@ -27,6 +29,8 @@ export function searchAll(w: World | null, q: string): Hit[] {
     if (e.名称 && e.名称.toLowerCase().includes(q))
       R.push({ kind: "edge", ref: e, idx: i, label: e.名称, sub: (tget(EDGE_STYLE, e.type) || {}).名 || "" });
   });
+  if (waters) for (const x of namedWaters(w.meta, waters))
+    if (x.name.toLowerCase().includes(q)) R.push({ kind: "water", ref: x, label: x.name, sub: waters.bodies.sea[x.b] ? "海" : "湖" });
   return R.slice(0, 9);
 }
 
@@ -41,6 +45,7 @@ function midOf(pts: [number, number][]): { lon: number; lat: number } {
 
 /** 选中一项之后：飞到哪（没有位置的不飞）、选中什么、时间轴拨到哪一刻（这一刻就在场的不拨） */
 export function landing(w: World, r: Hit, T: number): { fly?: { lon: number; lat: number }; sel: NonNullable<Sel>; year?: number } {
+  if (r.kind === "water") return { fly: { lon: r.ref.lon, lat: r.ref.lat }, sel: { kind: "water", lon: r.ref.lon, lat: r.ref.lat } };
   const o = r.ref;
   /* 这一刻不在场的拨到它在的时候；只写了止的退一刻（[起, 止) 半开，止那一刻已经不在了） */
   let year = activeAt(o, T) ? undefined : o.since ?? (o.until != null ? o.until - 1 : undefined);

@@ -11,6 +11,7 @@ import { climateAt, zoneIndex, zoneStep } from "../core/climzone.ts";
 import { BRUSH_NOTCHES, brushRadiusCells, brushDabStepDeg, interpolatePath } from "../core/brush.ts";
 import { activeAt, adjacentPhaseT, ownerAt, phasesIn } from "../core/time.ts";
 import { calOf, fmtWhen } from "../core/calendar.ts";
+import { waterAt } from "../core/waters.ts";
 import { bedDepth, elevUnitM, elevSmooth, heightStepM, hovCover } from "../core/elev.ts";
 import { isGen2 } from "../core/gen2.ts";
 import { distKm, geoLon } from "../core/geo.ts";
@@ -29,7 +30,7 @@ import { worldSig, yearSig, selSig, hoverSig, layersSig, selNode, selEdge, selUn
   brushSizeSig, brushEraseSig, decorEraseSig, decorEraseRadiusPx, eraNewSig, heightStepMSig, heightWiping, upliftPeakMSig, upliftModeSig, upliftModeOf, basinFloorMSig,
   mutateWorld, mutateWorldLive, pushHistoryOnce, beginStroke, endStroke, cancelStep, undoWorld, redoWorld,
   deleteNodeAt, deleteUnitAt, deleteEdgeIdx, deleteDecorAt, deleteSelOp, rangeSig,
-  type EditSub, type Sel }
+  type EditSub, type Sel, watersSig }
   from "../app/state.ts";
 import { addNode, addEdge, addEvent, addFreeEdge, addLabel, addOp, addDecor, addAsset, applyEra, eraSpan, hideDecor, opsOf, removeNode,
   removeDecor, removeUnit, setUnitWaypoint, setUnitRing, setUnitFacing, setNodeRangeKm, setNodeVision, moveNode, moveDecor, dataLon, paintTerrainPath, paintHeightPath, wipeHeightPath, paintUpliftPath, paintClimatePath, type TerrainStroke }
@@ -139,6 +140,8 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
         : (a && b ? edgeLenKm(ctx.meta, a, b, ed.edge.type, (ed.edge.from || "") + (ed.edge.to || "")) : 0);
       html = `<b>${esc(ed.edge.名称 || st.名)}</b> · ${esc(st.名)} ≈${esc(fmtKm(elen))}${certSuf(ed.edge.certainty)}`;
     }
+    const wq = html || !inside ? null : waterHit(x, y), q = wq && waterAt(ctx.meta, watersSig.peek()!, wq.lon, wq.lat);
+    if (q && !q.sea) html = `<b>${esc(q.name || "湖")}</b>${q.name && " · 湖"} · 水面 ${Math.round(q.level * elevUnitM(ctx.meta))} m`;
     if (html) {
       tip.innerHTML = html;
       tip.style.left = Math.min(x + 14, cssSize()[0] - 200) + "px";
@@ -201,7 +204,12 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
   };
   /* 点到的部队：层关着＝点不到 */
   const unitAt = (world: World, x: number, y: number): UnitHit | null => unitPickable() ? pickUnit(cam(), ctx.meta, world, yearSig.peek(), x, y, unitSel()) : null;
-  /** 点下去会选中谁：画在最上层的先答（部队 > 地点 > 布景 > 作战线 > 连线），空处与图廓外＝null。布景只有「选择」工具点得中 */
+  /** 点到的那片水。湖随时点得中；海铺满半张图，只有「选择」工具、又没选着别的时才点得中——否则点空处清选变成了选海 */
+  const waterHit = (x: number, y: number): Extract<Sel, { kind: "water" }> | null => {
+    const w = watersSig.peek(), [px, lat] = unproject(cam(), x, y), q = w && layersSig.peek().terrain !== false ? waterAt(ctx.meta, w, dataLon(ctx.meta, px), lat) : null;
+    return q && (!q.sea || (modeSig.peek() === "edit" && editSubSig.peek() === "select" && !selSig.peek())) ? { kind: "water", lon: q.lon, lat: q.lat } : null;
+  };
+  /** 点下去会选中谁：画在最上层的先答（部队 > 地点 > 布景 > 作战线 > 连线 > 水），空处与图廓外＝null。布景只有「选择」工具点得中 */
   const hitAt = (world: World, x: number, y: number): Exclude<Sel, null> | { kind: "op"; evId: string | null; i: number } | null => {
     if (!onMap(x, y)) return null;
     const un = unitAt(world, x, y);   // 点在一摞上＝轮到的那一支
@@ -213,7 +221,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     const op = opAt(world, x, y);
     if (op) return { kind: "op", ...op };
     const ed = pickEdge(cam(), ctx.meta, world, yearSig.peek(), x, y, layersSig.peek());
-    return ed && { kind: "edge", idx: ed.idx };
+    return ed ? { kind: "edge", idx: ed.idx } : waterHit(x, y);
   };
   const selectHit = (h: ReturnType<typeof hitAt>): void => {
     if (h && h.kind === "op") selectOp(h.evId, h.i); else { clearOpSel(); selSig.value = h; }
@@ -956,7 +964,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
       const mode = modeSig.value;
       if (mode === "browse" || (mode === "edit" && (editSubSig.value === "select" || editSubSig.value === "unit"))) {   // 军工具点击＝选择；新增部队走军面板，按住列表项拖入地图
         const h = hitAt(world, e.offsetX, e.offsetY);
-        struck[1] = !!h;
+        struck[1] = !!h && h.kind !== "water";   // 水面上双击照样放大
         selectHit(h);
         return;
       }

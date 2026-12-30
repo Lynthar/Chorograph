@@ -68,7 +68,8 @@ export interface Meta {
   tpl?: TplKind;              // 战场模板：这张战术图的地形底稿建图时按它生成（存在 terrainSnap 里，之后不重算）；缺键＝不是模板图
   tplSeed?: number;           // 战场模板的种子（同上；「以此参数新建」照它预填）
   mapKind?: "tactical";
-  outside?: "land";           // 图幅外是陆地：碰到图幅边的水体也按内陆湖定水面，图幅外铺纸色（缺键=海）
+  outside?: "land";           // 图幅外是陆地：碰到图幅边、没指定过的水按内陆湖定水面，图幅外铺纸色（缺键=海）
+  waters?: WaterMark[];       // 图上指定过海湖、或起过名的水，一片一条（core/waters.seaOf）
   period?: "modern";          // 时代（战术图）：现代解锁雷达等近现代账目；缺键＝古代＝既有图一字不变。⚠ 与 calendar.era（纪元前缀）无关
   climate?: Climate;          // 气候档：陆地配色、林线与雪线，球面图再随纬度在图幅内变化（缺键=出厂配色、2050 m 雪线、无林线，旧图观感不变）
   erode?: "base" | "none";    // 侵蚀计算档（core/erode.erodeMode）：缺键＝自动（涂改后自动重算，旧图逐位不变）；base＝手动（只侵蚀 world.baseOverrides 记的那份，之后的涂改叠在其上）；none＝不侵蚀
@@ -192,6 +193,9 @@ export interface TerrainOverride extends Timed {
   step?: number;              // 涂改块尺寸（战术图继承的战略图涂改=1°粗块）
   up?: true;                  // 造山顺带改的地貌：「擦回原样」擦掉这一格的手雕高程时一起退回去
 }
+
+/** 记着的一片水：lon / lat 落在哪片水里就管哪片，落在陆上的不起作用。kind 缺键＝没指定，照地形数据或图廓推；两样都没有的不存 */
+export interface WaterMark { lon: number; lat: number; kind?: "sea" | "lake"; 名称?: string }
 
 /** 高程涂改（渲染层专用；不影响地形类型/寻路）：图章盒内加性叠加 dh（抽象单位，elevUnitM 换算米） */
 export interface HeightOverride extends Timed {

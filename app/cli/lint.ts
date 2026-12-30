@@ -54,6 +54,7 @@ export function lintShape(raw: unknown): Finding[] {
   if (meta.terrain === "snapshot" && raw.terrainSnap == null) say("error", "terrainSnap", "meta.terrain 是 snapshot，却没有地形底稿：整幅会是一片平原。用 new --heights 生成，或把 meta.terrain 改成 plain");
   if (meta.marchVer == null) say("note", "meta.marchVer", "没写：行军按旧口径算，难走的地不多算时间。新图写 3");
   list(meta.phases).forEach((p, i) => keys(`meta.phases[${i}]`, p, "phase"));
+  list(meta.waters).forEach((q, i) => keys(`meta.waters[${i}]`, q, "water"));
   list(raw.factions).forEach((f, i) => {
     const p = `factions[${i}]`;
     keys(p, f, "faction");
@@ -133,6 +134,10 @@ export function lintScene(s: Scene, raw?: unknown): Finding[] {
   const timed = (path: string, o: object, ks: readonly string[]): void => { for (const k of ks) { const b = badTime((o as Rec)[k]); if (b) say("error", `${path}.${k}`, b); } };
   if (tac && !isNum(year)) say("warn", "meta.battleYear", "战术图没写年份：时间轴的缺省范围定不下来");
   phasesOf(meta).forEach((p, i) => { const b = badTime(p.t); if (b) say("error", `meta.phases[${i}].t`, b); else if (p.t < s.range.min || p.t > s.range.max) say("warn", `meta.phases[${i}].t`, `相位「${p.名称 || ""}」在时间轴外（${sayWhen(s, s.range.min)}–${sayWhen(s, s.range.max)}），跳不过去`); });
+  (meta.waters || []).forEach((q, i) => {
+    const p = `meta.waters[${i}]`, who = `水${q.名称 ? `「${q.名称}」` : ""}`;
+    if (!outside(p, who, q.lon, q.lat) && !wet(q.lon, q.lat)) say("warn", p, `${who}的位置（${q.lon}, ${q.lat}）不在水上，不起作用`);
+  });
 
   w.nodes.forEach((n, i) => {
     const p = `nodes[${i}]`, who = `${n.type === "label" ? "标注" : n.type === "event" ? "事件点" : "地点"}「${(n.名称 || n.id || "").split("\n")[0]}」`;

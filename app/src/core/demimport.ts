@@ -7,6 +7,7 @@ import { GEO_NEW, rasterizeMask, type GeoCaps } from "./geojson.ts";
 import { SCALE_PROFILES, scaleProfile } from "./scale.ts";
 import { packSnap } from "./snap.ts";
 import { blankTacticalWorld, TAC_DIA_KM, TAC_KM_PER_DEG } from "./tactical.ts";
+import { labelBodies } from "./waters.ts";
 import { blankWorld } from "./world.ts";
 import type { BBox, Ecotype, Landform, Meta, World } from "./types.ts";
 import type { GeoTiff, TiffImage } from "./tiff.ts";
@@ -417,13 +418,10 @@ export function demFinish(w: World, a: DemAcc, cover: Uint32Array | null, rivers
   for (let i = 0; i < N; i++) if (kind[i] === LAND && src[i] === i && !(hm[i] === hm[i])) { hm[i] = 0; lf[i] = "plain"; eco[i] = "none"; filled++; }   // 整幅没有一个陆样点
   for (let i = 0; i < N; i++) if (src[i] !== i) { const s = src[i]; hm[i] = hm[s]; lf[i] = lf[s]; eco[i] = eco[s]; }
   /* 湖：成片判湖上量的是水面还是湖底 */
-  const seen = new Uint8Array(N);
+  const lakes = labelBodies(Uint8Array.from(kind, k => (k === LAKE ? 1 : 0)), sc, sr), comps = Array.from(lakes.edge, (): number[] => []);
+  for (let i = 0; i < N; i++) if (lakes.lab[i] >= 0) comps[lakes.lab[i]].push(i);
   let lakesSurface = 0, lakesBed = 0, lakeCells = 0;
-  for (let s0 = 0; s0 < N; s0++) {
-    if (kind[s0] !== LAKE || seen[s0]) continue;
-    const comp = [s0];
-    seen[s0] = 1;
-    for (let k = 0; k < comp.length; k++) n4(comp[k], j => { if (kind[j] === LAKE && !seen[j]) { seen[j] = 1; comp.push(j); } });
+  for (const comp of comps) {
     lakeCells += comp.length;
     const means: number[] = [];
     for (const i of comp) if (src[i] === i && a.cL[i]) means.push(a.sL[i] / a.cL[i]);

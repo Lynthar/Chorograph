@@ -4,7 +4,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { buildGridCells, gridGeom, type Grid } from "../src/core/grid.ts";
-import { buildSurface, elevUnitM, snapChan, snapDh, waterMask } from "../src/core/elev.ts";
+import { buildSurface, elevUnitM, snapChan, snapDh } from "../src/core/elev.ts";
+import { waterMask } from "../src/core/waters.ts";
 import { erodeField, erodeGate, erodeInput, erodeKey, upscaleOf } from "../src/core/erode.ts";
 import { routeRivers } from "../src/core/rivroute.ts";
 import { carveChannel, chanCells, packRiv, packSnap, snapBase, snapField, snapOk, snapRivOk } from "../src/core/snap.ts";

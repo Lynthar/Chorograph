@@ -18,6 +18,7 @@ import { blankTacticalWorld, TAC_DIA_KM } from "../src/core/tactical.ts";
 import { activeAt, ownerAt, paintLayersAt } from "../src/core/time.ts";
 import { tget } from "../src/core/util.ts";
 import { marchLegs, unitFactionAt, unitKind, unitLegs, unitPos, unitStateAt, unitStrengthAt } from "../src/core/units.ts";
+import { waterName } from "../src/core/waters.ts";
 import { blankWorld } from "../src/core/world.ts";
 import type { Arm, CalendarCfg, GenStyle, World } from "../src/core/types.ts";
 import { asset } from "./assets.ts";
@@ -303,17 +304,18 @@ const CMDS: Record<string, Cmd> = {
     use: "at 图.json 地点或经,纬 …", what: "查一处或几处：地形、高程、归谁、附近有什么", opts: { when: WHEN, json: "输出 JSON" },
     run([file, ...where], o) {
       need([file, ...where].filter(Boolean), 2, this.use);
-      const m = load(file), s = sceneAt(m, whenIn(m, one(o, "when"))), F = mapFrame(m.w.meta), ws = s.s.wsurf || waterSurface(m.w.meta, s.g), bed = bedDepth(m.w.meta, m.w.heightOverrides, s.g, s.T);
+      const m = load(file), s = sceneAt(m, whenIn(m, one(o, "when"))), F = mapFrame(m.w.meta), ws = s.s.wsurf || waterSurface(m.w.meta, s.g), bed = bedDepth(m.w.meta, m.w.heightOverrides, s.g, s.T), { lab, sea } = s.s.bodies;
+      const seaName = (i: number): string => [waterName(m.w.meta, lab, s.g, lab[i]), sea[lab[i]] ? "海" : "湖"].filter(Boolean).join(" · ");
       const rows = where.map(q => {
         const p = spotOf(m.w, q), c = cellOf(s.g, p.lon, p.lat);
         if (!c || !inFrame(F, p.lon, p.lat)) return { 地方: p.name, 错: "在图幅外" };
         const t = s.g.cells[c[0]][c[1]], wat = isWater(t), deep = bed ? bed[c[0] * s.g.cols + c[1]] : NaN;
         const near = m.w.nodes.filter(n => n !== p.node && n.type !== "label" && activeAt(n, s.T)).map(n => ({ n, d: distKm(m.w.meta, p.lon, p.lat, n.lon, n.lat) })).sort((a, b) => a.d - b.d).slice(0, 3);
-        return { 地方: p.name, 经纬: [lonOut(m.w, p.lon), p.lat], 地形: terrainProps(t).名, t, ...(wat ? { 水面: Math.round(ws[c[0] * s.g.cols + c[1]] * s.U), ...(deep >= 0 ? { 水深: +deep.toFixed(1) } : {}) } : { 高程: Math.round(heightM(s, p.lon, p.lat)) }), 疆域: ownerNames(s, p.lon, p.lat), 附近: near.map(x => `${x.n.名称 || x.n.id} ${km(x.d)}`) };
+        return { 地方: p.name, 经纬: [lonOut(m.w, p.lon), p.lat], 地形: terrainProps(t).名, t, ...(wat ? { 水: seaName(c[0] * s.g.cols + c[1]), 水面: Math.round(ws[c[0] * s.g.cols + c[1]] * s.U), ...(deep >= 0 ? { 水深: +deep.toFixed(1) } : {}) } : { 高程: Math.round(heightM(s, p.lon, p.lat)) }), 疆域: ownerNames(s, p.lon, p.lat), 附近: near.map(x => `${x.n.名称 || x.n.id} ${km(x.d)}`) };
       });
       const soft = m.w.meta.erode !== "none" ? "高程是侵蚀之前的，网页上的读数会有出入（差几十到几百米）" : "";
       if (json(o, soft ? { 说明: soft, 结果: rows } : { 结果: rows })) return;
-      for (const r of rows) print("错" in r ? `${r.地方}　${r.错}` : `${r.地方}　${r.经纬!.join(", ")} · ${r.地形} · ${"水面" in r ? `水面 ${r.水面}` : r.高程} m${"水深" in r ? `，水深 ${r.水深} m` : ""}${r.疆域!.length ? ` · ${r.疆域!.join("、")}疆域内` : ""}${r.附近!.length ? ` · 附近 ${r.附近!.join("、")}` : ""}`);
+      for (const r of rows) print("错" in r ? `${r.地方}　${r.错}` : `${r.地方}　${r.经纬!.join(", ")} · ${r.地形} · ${"水面" in r ? `${r.水} · 水面 ${r.水面}` : r.高程} m${"水深" in r ? `，水深 ${r.水深} m` : ""}${r.疆域!.length ? ` · ${r.疆域!.join("、")}疆域内` : ""}${r.附近!.length ? ` · 附近 ${r.附近!.join("、")}` : ""}`);
       if (soft) print(`（${soft}）`);
     }
   },

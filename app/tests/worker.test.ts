@@ -15,7 +15,8 @@ import { ERODE_VER, erodeCarve, erodeField, erodeGate, erodeInput, erodeKey, ero
 import { gen2Meso, gen2Uplift, mesoState, riverParams, type UpliftCells } from "../src/core/gen2.ts";
 import { tileInput, tileKey, tilePlan } from "../src/core/tiles.ts";
 import { fbm } from "../src/core/noise.ts";
-import { baseElev, buildElevField, coarseField, dropWeights, DROP_CORE, DROP_FADE, elevBilinear, landformChanged, waterMask, waterSurface, LAND_FLOOR, SHORE_E, type ElevField } from "../src/core/elev.ts";
+import { baseElev, buildElevField, coarseField, dropWeights, DROP_CORE, DROP_FADE, elevBilinear, landformChanged, waterSurface, LAND_FLOOR, SHORE_E, type ElevField } from "../src/core/elev.ts";
+import { waterMask } from "../src/core/waters.ts";
 import { gnoise, makeRelief, mountainness, RELIEF_M } from "../src/core/relief.ts";
 import type { Meta, Unit, World } from "../src/core/types.ts";
 import { plusDelta } from "./fixtures/plusdelta.ts";

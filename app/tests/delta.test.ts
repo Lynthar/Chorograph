@@ -19,6 +19,7 @@ const bits = (a: Float32Array): Buffer => Buffer.from(a.buffer, a.byteOffset, a.
 
 /** 粗格这一侧的全部输入；step() 随机改其中几样，改到的一律换新数组（约定：数组不原地改） */
 interface Coarse { now: Float32Array; drop: Float32Array | null; cells: string[][]; sf: Surface | null }
+const NO_WATERS = { lab: new Int32Array(N).fill(-1), sea: new Uint8Array(0), by: new Uint8Array(0), surf: new Float32Array(0) };
 const TYPES = ["plain", "hill", "mountain", "water", "plain/marsh", "coast"];
 function start(base: Float32Array): Coarse {
   return { now: base.slice(), drop: null, cells: Array.from({ length: ROWS }, () => Array.from({ length: COLS }, () => TYPES[ri(3)])), sf: null };
@@ -36,7 +37,7 @@ function step(s: Coarse, base: Float32Array, kind: number): Coarse {
     const low = s.sf && s.sf.low ? s.sf.low.slice() : new Float32Array(N), wsurf = s.sf ? s.sf.wsurf.slice() : new Float32Array(N);
     each(i => { low[i] = -rnd(); wsurf[i] = rnd() * 0.2 - 0.1; });
     out.now = s.now.slice(); each(i => { out.now[i] -= 0.5; });
-    out.sf = { field: out.now, wsurf, low };
+    out.sf = { field: out.now, wsurf, low, bodies: NO_WATERS };
   } else if (kind === 6) out.sf = null;
   else if (kind === 9) { if (s.sf) { const wsurf = s.sf.wsurf.slice(); each(i => { wsurf[i] += 0.05; }); out.sf = { ...s.sf, wsurf }; } }   // 湖面升降：只有水面那份换了
   else if (kind === 7) out.now = base.slice();                                                                   // 全擦掉：没有增量

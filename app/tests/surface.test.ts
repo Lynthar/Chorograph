@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { buildGridCells, gridGeom, type Grid } from "../src/core/grid.ts";
 import { blankTacticalWorld } from "../src/core/tactical.ts";
-import { baseElev, buildElevField, buildSurface, edgeSeaCells, hovCover, waterSurface, LAND_FLOOR, NO_WATER, SHORE_LAND } from "../src/core/elev.ts";
+import { baseElev, buildElevField, buildSurface, hovCover, waterSurface, LAND_FLOOR, NO_WATER, SHORE_LAND } from "../src/core/elev.ts";
 import { erodeField, erodeInput, erodeKey } from "../src/core/erode.ts";
 import type { HeightOverride, Meta, TerrainOverride } from "../src/core/types.ts";
 import { plusDelta } from "./fixtures/plusdelta.ts";
@@ -223,17 +223,5 @@ describe("高程涂改盖到哪些格（hovCover：底栏据此判水深是不�
     assert.notStrictEqual(b, a);
     assert.strictEqual(b[at(g, 6, 6)], 1);
     assert.notStrictEqual(hovCover(M, hov, buildGridCells(M, [wt(0, 0)], 0), 0), b);
-  });
-});
-
-describe("图廓上按海算的水格（edgeSeaCells：设置里提示被图廓切开的湖）", () => {
-  it("碰图廓的水按海算、数格；图廓内的湖不算；图幅外是陆地时恒 0", () => {
-    const g = buildGridCells(M, [wt(0, 3), wt(1, 3), wt(4, 4), wt(5, 4)], 0);
-    const sea = buildSurface(M, [], g, 0);
-    assert.strictEqual(edgeSeaCells(M, g, sea.wsurf), 1, "只有 (0,3) 在图廓上");
-    const ML: Meta = { ...M, outside: "land" }, gl = buildGridCells(ML, [wt(0, 3), wt(1, 3)], 0);
-    assert.strictEqual(edgeSeaCells(ML, gl, buildSurface(ML, [], gl, 0).wsurf), 0);
-    const gi = buildGridCells(M, [wt(4, 4), wt(5, 4)], 0);
-    assert.strictEqual(edgeSeaCells(M, gi, buildSurface(M, [], gi, 0).wsurf), 0, "湖在图廓里");
   });
 });

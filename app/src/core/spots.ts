@@ -1,6 +1,7 @@
 /* 标高点（core）：按突出度选的真山顶 + 内陆水体的水面，给等高线补上晕渲画不出的绝对高差。
    纯函数；数字一律取制图面（elevSmooth）＝与光标读数同一个数。峰表要对整场排序，走 Worker（shell/spots）。 */
-import { elevSmooth, waterMask, type ElevField, type RuleField } from "./elev.ts";
+import { elevSmooth, type ElevField, type RuleField } from "./elev.ts";
+import { bodyCores, waterMask, waterTopo } from "./waters.ts";
 import type { Grid } from "./grid.ts";
 import type { ViewField } from "./viewshed.ts";
 
@@ -107,10 +108,7 @@ export function pickPeaks(t: PeakTable, f: ElevField, o: PickOpts): SpotHeight[]
     判据一律按显示值（取整米，unitM＝米/抽象单位）：为 0 的不标（海与贴着海平面的水体）、不足 minCells 格的水洼不标；
     按块大小降序，与已标的同显示值水面相距 < sepKm 就不再标。km＝经/纬向每度公里。 */
 export function waterSpots(grid: Grid, wsurf: Float32Array, unitM: number, km: { kmx: number; kmy: number }, sepKm: number, minCells = 4): SpotHeight[] {
-  const { cols, rows } = grid, water = waterMask(grid);
-  let P = pondMemo.get(water);
-  if (!P) pondMemo.set(water, P = ponds(water, cols, rows));
-  const { best, count } = P, shown = (e: number): number => Math.round(e * unitM), dry = grid.meso ? grid.meso.basin : null;   // 水面为负只认画的盆地里的湖（旧图沼泽旁的湖类型高程为负，不标）
+  const { cols, rows } = grid, { at: best, n: count } = bodyCores(waterTopo(waterMask(grid), cols, rows)), shown = (e: number): number => Math.round(e * unitM), dry = grid.meso ? grid.meso.basin : null;   // 水面为负只认画的盆地里的湖（旧图沼泽旁的湖类型高程为负，不标）
   const byCount = Array.from(best, (_, k) => k).filter(k => (shown(wsurf[best[k]]) > 0 || (!!dry && (dry[best[k]] & 1) !== 0 && shown(wsurf[best[k]]) !== 0)) && count[k] >= minCells)
     .sort((a, b) => count[b] - count[a] || a - b);
   const out: SpotHeight[] = [];
@@ -121,39 +119,4 @@ export function waterSpots(grid: Grid, wsurf: Float32Array, unitM: number, km: {
     out.push({ lon, lat, e: ws, kind: "water" });
   }
   return out;
-}
-/** 各片水：标点格（离岸最远的那格）与格数。只跟水陆分布有关，按掩码数组记；升降高程不换掩码，不必每动一下把全图的水重找一遍 */
-interface Ponds { best: Int32Array; count: Int32Array }
-const pondMemo = new WeakMap<Uint8Array, Ponds>();
-function ponds(water: Uint8Array, cols: number, rows: number): Ponds {
-  if (!water.includes(1)) return { best: new Int32Array(0), count: new Int32Array(0) };   // 图上没有水：不必为它开三份整幅的数组
-  const n = cols * rows;
-  const comp = new Int32Array(n).fill(-1), dist = new Int32Array(n).fill(-1), q = new Int32Array(n);
-  const near = (i: number, fn: (j: number) => void): boolean => {   // 四邻回调；返回是否贴图幅边
-    const c = i % cols, r = (i - c) / cols;
-    if (c > 0) fn(i - 1); if (c < cols - 1) fn(i + 1); if (r > 0) fn(i - cols); if (r < rows - 1) fn(i + cols);
-    return c === 0 || r === 0 || c === cols - 1 || r === rows - 1;
-  };
-  let nComp = 0;
-  for (let s = 0; s < n; s++) {
-    if (!water[s] || comp[s] >= 0) continue;
-    let head = 0, tail = 0; q[tail++] = s; comp[s] = nComp;
-    while (head < tail) near(q[head++], j => { if (water[j] && comp[j] < 0) { comp[j] = nComp; q[tail++] = j; } });
-    nComp++;
-  }
-  let head = 0, tail = 0;
-  for (let i = 0; i < n; i++) {
-    if (!water[i]) continue;
-    let shore = false;
-    if (near(i, j => { if (!water[j]) shore = true; })) shore = true;
-    if (shore) { dist[i] = 0; q[tail++] = i; }
-  }
-  while (head < tail) { const i = q[head++]; near(i, j => { if (water[j] && dist[j] < 0) { dist[j] = dist[i] + 1; q[tail++] = j; } }); }
-  const best = new Int32Array(nComp).fill(-1), count = new Int32Array(nComp);
-  for (let i = 0; i < n; i++) {
-    if (!water[i]) continue;
-    const k = comp[i]; count[k]++;
-    if (best[k] < 0 || dist[i] > dist[best[k]]) best[k] = i;
-  }
-  return { best, count };
 }

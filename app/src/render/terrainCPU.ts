@@ -9,7 +9,8 @@
    推演底图（opts.flat）例外：逐屏幕像素直接栅格化、不走瓦片（贴图重采样会让格边像素取到邻格）。 */
 import { fbm } from "../core/noise.ts";
 import { terrainProps, compositeIndex, WATER_EPS } from "../core/constants.ts";
-import { elevBilinear, elevSmooth, waterMask, type ElevField, type RuleField } from "../core/elev.ts";
+import { elevBilinear, elevSmooth, type ElevField, type RuleField } from "../core/elev.ts";
+import { waterMask } from "../core/waters.ts";
 import { zoneColMix, zoneIce, zoneTreeMix, zoneWeightsAt, ZONE_N, type ZoneWeights } from "./zones.ts";
 import { airK, albM, beachK, blendSharp, iceK, iceN, iceQ, floeAt, leadK, cavOf, climRampColor, contourK, dashPos, fbmRough, haloK, latShift, lodF, macroK, marshK, materialFor, meadowK, micro, octaveGate, decoGate, marshGate, patchN, poolGate, poolMask, rampColor, rockK, rockT,
   sandK, shadeOf, shoreElev, shoreK, slopeRidge, slopeRough, slopeSoft, snowAt, snowLine, snowSlope, texAt, texPatchK, tintK, treeFade, warp2Of, warpOf, waterT, waveM,

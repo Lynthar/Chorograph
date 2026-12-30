@@ -12,7 +12,7 @@ import { worldSig, yearSig, selSig, layersSig, applyPreset, layersOpenSig, initC
   paintFactionSig, flyReqSig, helpOpenSig, prefsOpenSig, importOpenSig, demImportSig, openSettings, selectOp,
   analysisSubSig, uiPrefsSig, RELIEF_STEPS, subDaySig, readOnlySig, libActionsSig, terrainStyleSig,
   selNode, selEdge, selUnit, selFaction,
-  type EditSub }
+  type EditSub, selWaterSig }
   from "../app/state.ts";
 import { wireInteractions } from "./pointer.ts";
 import { wireOrchestration, wireRoute } from "./orchestrate.ts";
@@ -198,6 +198,7 @@ export async function startApp(ctx: ShellCtx, dl: DeepLink, host: Host, libio: L
       else if (s.kind === "unit") { const u = selUnit(w, s); t = u ? `已选中部队「${u.名称 || u.id}」` : ""; }
       else if (s.kind === "faction") { const f = selFaction(w, s); t = f ? `已选中派系「${f.名称 || f.id}」` : ""; }
       else if (s.kind === "decor") t = "已选中布景印章";
+      else if (s.kind === "water") { const q = selWaterSig.value; t = q ? `已选中${q.sea ? "海" : "湖"}${q.name && `「${q.name}」`}` : ""; }
       else if (s.kind === "multi") t = `已选中 ${s.ids.length + (s.unitIds ? s.unitIds.length : 0) + (s.decorIds ? s.decorIds.length : 0)} 个对象`;
     }
     $("a11ysel").textContent = t;

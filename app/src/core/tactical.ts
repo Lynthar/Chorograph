@@ -15,7 +15,8 @@ import { segIntersectsRect } from "./geometry.ts";
 import { climateAt } from "./climzone.ts";
 import { autoGridN, buildGridCells, gridGeom, stampRect, type Grid } from "./grid.ts";
 import { ERODE_STAMP, terrainProps } from "./constants.ts";
-import { baseElev, bedDepth, buildSurface, elevUnitM, landformRel, waterMask, waterTopo, type ElevField, type FieldGeom } from "./elev.ts";
+import { baseElev, bedDepth, buildSurface, elevUnitM, landformRel, type ElevField, type FieldGeom, type Surface } from "./elev.ts";
+import { bodyAt, bodyCores, seaOf, waterMask, waterName, waterTopo } from "./waters.ts";
 import { COAST_MAX_M, MARSH_MAX_M, gen2Macro, gen2Params, isGen2, treeOf, uplandOf, type Gen2MesoField } from "./gen2.ts";
 import { packSnap, snapField, SNAP_H_CELLS, type SnapField } from "./snap.ts";
 import { routeLines, vnoise } from "./rivroute.ts";
@@ -28,7 +29,7 @@ import { nestWindow, tileAcrit } from "./tiles.ts";
 import type { NestSrc } from "./nested.ts";
 import { reliefSeedOf } from "./relief.ts";
 import { MARCH_STAMP } from "./units.ts";
-import type { BaseOverrides, BBox, CalendarCfg, Edge, GenStyle, HeightOverride, Meta, PaintLayer, TerrainMode, TerrainOverride, TerrainSnap, Timed, TplKind, World, WorldNode } from "./types.ts";
+import type { BaseOverrides, BBox, CalendarCfg, Edge, GenStyle, HeightOverride, Meta, PaintLayer, TerrainMode, TerrainOverride, TerrainSnap, Timed, TplKind, WaterMark, World, WorldNode } from "./types.ts";
 
 const clone = <T>(o: T): T => JSON.parse(JSON.stringify(o));
 
@@ -243,7 +244,7 @@ function bakeSnap(m: Meta, S: SnapSource, meta: Meta, invLon: (lon: number) => n
     const lat = cg.bb.latMin + (r + 0.5) * step, fy = fyOf(lat), tree = treeOf(p2, lat);
     for (let c = 0; c < cols; c++) {
       const i = r * cols + c;
-      if (isW[i]) { cls[i] = wl[i] > 0 ? LAKE : SEA; continue; }
+      if (isW[i]) { cls[i] = wl[i] === 0 ? SEA : LAKE; continue; }
       const lon = cg.bb.lonMin + (c + 0.5) * step, fx = fxOf(lon), e = elevAt(warpS(fx, fy));
       const k0 = pr(Math.round(fy)) * P.cols + pc(Math.round(fx));
       let rl = 0, lsum = 0, free = 0, coast = 0; eco.clear(); own.clear();
@@ -312,22 +313,22 @@ function snapRivers(meta: Meta, s0: TerrainSnap, edges: Edge[], shift: (lon: num
  * 导入高程建的图上的一块，换成子图平面上的快照：子图比母图细得多，照搬同一份，岸线与地类的边就是母图格子的直角台阶；球面母图的子图经度还按战场纬度压过。
  * 岸线与地类的边按母图格磨圆（core/maskfit），不加扭曲：细节只来自数据。陆上样点取母图屏上那一面的双三次；
  * 水域样点存水底，按四角的水格插值（没有水底数据的照旧没有）。母图当年的涂改一起烘进来，不再另带：带过去是一枚枚母图格大的方章，边又是台阶。
- * @param src 母图；yr 战役年份  @param invLon 子图平面经度 → 母图经度  @param cosc 经度压缩比
+ * @param src 母图；yr 战役年份  @param P 母图那一年的网格；face＝它的水面与各片水
+ * @param invLon 子图平面经度 → 母图经度  @param cosc 经度压缩比
  * @returns 坏档＝undefined
  */
-function reprojSnap(src: World, yr: number, meta: Meta, invLon: (lon: number) => number, cosc: number): TerrainSnap | undefined {
-  const m = src.meta, s = src.terrainSnap!, pg = gridGeom(m), sf = snapField(s, pg);
+function reprojSnap(src: World, yr: number, P: Grid, face: Surface, meta: Meta, invLon: (lon: number) => number, cosc: number): TerrainSnap | undefined {
+  const m = src.meta, s = src.terrainSnap!, pg = gridGeom(m), sf = P.snap;
   if (!sf) return undefined;
-  const tov = src.terrainOverrides, hov = src.heightOverrides, P = buildGridCells(m, tov, yr, undefined, sf), wat = waterMask(P), face = buildSurface(m, hov, P, yr), U = elevUnitM(m);
+  const tov = src.terrainOverrides, hov = src.heightOverrides, wat = waterMask(P), U = elevUnitM(m), { lab: body, sea: seaBody } = face.bodies;
   const edited = !!((tov && tov.length) || (hov && hov.length)), dep = bedDepth(m, hov, P, yr);   // dep＝水格的水深（米）；没有数据的是 NaN
   const z = Float32Array.from(wat, (w, i) => (w ? face.wsurf[i] : edited ? face.field[i] : sf.m[i] / U) * U);   // 没涂改时屏上那一面就是快照的基底
-  const isSea = (i: number): boolean => !!sf.sea[i] || z[i] === 0;   // 后一样是涂出来、通着海的水
   const { bb, step, cols, rows } = gridGeom(meta), names = ["water", "water"], SEA = 0, LAKE = 1, idOf = new Map<string, number>();   // 两个水类：头一个是海，第二个是湖
   const lonAt = (c: number): number => invLon(bb.lonMin + (c + 0.5) * step), latAt = (r: number): number => bb.latMin + (r + 0.5) * step;
   const pc = (c: number): number => c < 0 ? 0 : c >= pg.cols ? pg.cols - 1 : c, pr = (r: number): number => r < 0 ? 0 : r >= pg.rows ? pg.rows - 1 : r;
   const xs = Float64Array.from({ length: cols }, (_, c) => (lonAt(c) - pg.bb.lonMin) / pg.step - 0.5), ys = Float64Array.from({ length: rows }, (_, r) => (latAt(r) - pg.bb.latMin) / pg.step - 0.5);   // 子图格心在母图的格坐标
   const c0 = Math.floor(xs[0]) - FIT_PAD, r0 = Math.floor(ys[0]) - FIT_PAD, fit = fitMask((c, r) => !wat[pr(r) * pg.cols + pc(c)], c0, r0, Math.ceil(xs[cols - 1]) + FIT_PAD - c0 + 1, Math.ceil(ys[rows - 1]) + FIT_PAD - r0 + 1);
-  const body = waterTopo(wat, pg.cols, pg.rows).lab, cls = new Uint16Array(cols * rows), from = new Int32Array(cols * rows);   // from＝水格的水取自母图哪一格
+  const cls = new Uint16Array(cols * rows), from = new Int32Array(cols * rows);   // from＝水格的水取自母图哪一格
   const wx = Array.from({ length: cols }, (_, c) => { const w = new Float64Array(4); splineW(xs[c] - Math.floor(xs[c]), w); return w; }), wy = Array.from({ length: rows }, (_, r) => { const w = new Float64Array(4); splineW(ys[r] - Math.floor(ys[r]), w); return w; });
   const idFor = (t: string): number => { let id = idOf.get(t); if (id === undefined) { id = names.length; names.push(t); idOf.set(t, id); } return id; };
   /* 一格周围 4×4 母图格的票（样条权）：want＝要水还是要陆。水取票最多的那一片水里最近的格，陆取票最多的地类；一票都没有＝−1 */
@@ -342,7 +343,7 @@ function reprojSnap(src: World, yr: number, meta: Meta, invLon: (lon: number) =>
       if (!v) votes.set(key, [w, pk, w]); else { v[0] += w; if (w > v[2]) { v[1] = pk; v[2] = w; } }
     }
     let k = -1, id = -1, top = -1;
-    for (const [key, v] of votes) if (v[0] > top) { top = v[0]; k = v[1]; id = want ? (isSea(k) ? SEA : LAKE) : idFor(key as string); }
+    for (const [key, v] of votes) if (v[0] > top) { top = v[0]; k = v[1]; id = want ? (seaBody[body[k]] ? SEA : LAKE) : idFor(key as string); }
     return [id, k];
   };
   for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
@@ -569,13 +570,16 @@ export function createTacticalWorld(src: World, ev: WorldNode, dia: number, opts
       else { const q = Math.floor(h / w); for (let i = 0; i < q; i++) put(c, r + i * w, w); r += q * w; h -= q * w; }
     }
   };
+  /* 母图那一年屏上的网格与水面 */
+  const P = sn ? sn.grid : buildGridCells(m, src.terrainOverrides, yr, opts.meso, snapField(src.terrainSnap, pg));
+  let shown: Surface | undefined;
+  const face = (): Surface => shown ??= buildSurface(m, src.heightOverrides, P, yr);
   /* 母图是导入高程建的（第四版快照）：球面的经度要压，格子比子图粗的边界要磨圆，都得重取一份；不粗的平面底稿按经纬取、同一份接着用 */
-  const re = !sn && m.terrain === "snapshot" && src.terrainSnap && (cosc < 1 || (src.terrainSnap.v === 4 && pg.step > 1.5 * cg.step)) ? reprojSnap(src, yr, meta, invLon, cosc) : undefined;
+  const re = !sn && m.terrain === "snapshot" && src.terrainSnap && (cosc < 1 || (src.terrainSnap.v === 4 && pg.step > 1.5 * cg.step)) ? reprojSnap(src, yr, P, face(), meta, invLon, cosc) : undefined;
   const bk = sn ? bakeSnap(m, sn, meta, invLon, lon => ev.lon + (lon - ev.lon) * cosc) : null, whole = !!(sn || re);   // whole＝母图屏上那一份（连涂改）整个进了快照
   /* 子图上一点落在母图格坐标的哪里：岸线磨圆过的图，疆域照同一个位置取、同样磨圆，两条边才对得上 */
   const paintAt = bk ? bk.at : re ? (lon: number, lat: number): [number, number] => [(invLon(lon) - pg.bb.lonMin) / pg.step - 0.5, (lat - pg.bb.latMin) / pg.step - 0.5] : null;
   const terrainOverrides = whole ? [] : bakeTerrain(src.terrainOverrides), heightOverrides = whole ? [] : bakeHeights(src.heightOverrides);
-
   /* 涂域随图重采样：源格按「母图 bbox/pd」解读（cells/runs 双认）,目标格心**逆投影回母图空间**
      采样（lon_src=心+(lon−心)/cosφ）,产物直接写 runs（写新之约）。空层保留（「有涂域」即不回退
      据点凸包，语义与烘焙前一致）。dstPd 用**盖章后的完整 meta** 算（paintStep 经 gridStepDeg
@@ -613,5 +617,15 @@ export function createTacticalWorld(src: World, ev: WorldNode, dia: number, opts
     out.baseOverrides = b;
   }
   if (assets.length) out.assets = assets;
+  /* 子图里每片水在母图上是海是湖、叫什么：图框只切到湖的一半，子图自己推会当成海。推得一样、又没有名字的不记 */
+  const G = buildGridCells(meta, out.terrainOverrides, yr, undefined, snapField(out.terrainSnap, cg)), tp = waterTopo(waterMask(G), G.cols, G.rows), own = seaOf(meta, G, tp, G.snap ? G.snap.sea : null).sea;
+  const waters = Array.from(bodyCores(tp).at).flatMap((i, b): WaterMark[] => {
+    const c = i % G.cols, r = (i - c) / G.cols, lon = +(G.bb.lonMin + (c + 0.5) * G.step).toFixed(6), lat = +(G.bb.latMin + (r + 0.5) * G.step).toFixed(6);
+    const [x, y] = paintAt ? paintAt(lon, lat) : [pcol[c] - 0.5, prow[r] - 0.5], { lab, sea } = face().bodies, pb = bodyAt(lab, P, P.bb.lonMin + (x + 0.5) * P.step, P.bb.latMin + (y + 0.5) * P.step);
+    if (pb < 0) return [];
+    const 名称 = waterName(m, lab, P, pb);
+    return 名称 || own[b] !== sea[pb] ? [{ lon, lat, kind: sea[pb] ? "sea" : "lake", ...(名称 ? { 名称 } : {}) }] : [];
+  });
+  if (waters.length) meta.waters = waters;
   return out;
 }

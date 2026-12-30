@@ -19,8 +19,10 @@ import { drawNodes, drawNodeRanges, drawPinnedNotes, drawRaids } from "./nodes.t
 import { claimOutside, createLabelField } from "./labels.ts";
 import { drawSpotHeights } from "./spots.ts";
 import { drawContourLabels } from "./contourlab.ts";
+import { drawWaterNames, drawWaterSel } from "./waters.ts";
 import type { Grid } from "../core/grid.ts";
 import type { SpotTable } from "../core/spots.ts";
+import type { Waters } from "../core/waters.ts";
 import type { TerrainRivers } from "./rivers.ts";
 import type { ShownTerrain } from "./renderer.ts";
 import type { Leg } from "../core/units.ts";
@@ -53,6 +55,8 @@ export interface OverlayOpts {
   multiIds?: string[] | null;         // 框选的地点 id（金圈高亮全部）
   unitSelId?: string | null;          // 选中部队 id（泥金光晕框；战术图）
   multiUnitIds?: string[] | null;     // 框选的部队 id（同款光晕；战术图）
+  waters?: Waters | null;             // 屏上此刻的水（水名按它写）
+  waterSel?: number | null;           // 选中的那片水（片号，泥金光晕）
   decorSelId?: string | null;         // 选中布景 id（虚线金框）
   decorMultiIds?: string[] | null;    // 框选的布景 id（同款金框）
   unitLegs?: Map<string, Leg[]>;      // 部队可达性预算（外壳缓存；选中部队的全程路线据此标超速）
@@ -115,6 +119,7 @@ export function drawOverlay(
         handleNode: opts.editing ? (opts.selId || null) : null
       });
       drawEdges(ctx, c2, meta, world, yearNow, byId, L, opts.edgeSelIdx, opts.grid, opts.rivers);   // 连线（道路/河流/商路）
+      if (opts.waters && opts.waterSel != null) drawWaterSel(ctx, c2, opts.waters, opts.waterSel);
       const field = createLabelField();   // 标签避让场（每拷贝一场）：线注记/标注 claim → 当日事件→地名→部队→派系名 先占先得
       claimOutside(field, frameRectPx(c2, meta), cam.w, cam.h);   // 图廓外是纸：贴边的地名改到图内一侧
       const lay = on("units") && (world.units || []).length ? layoutUnits(c2, meta, world, yearNow, focus) : null;   // 摆位一帧算一次，垫底与记号两趟共用；拾取用同一个函数、同一个选中集合
@@ -128,6 +133,7 @@ export function drawOverlay(
       drawFactionLabels(ctx, names, field, marks, opts.facSelId);
       if (opts.fire && opts.fire.size && on("arrows")) drawShots(ctx, c2, world, opts.fire);
       if (opts.strike && opts.strike.size && on("nodes") && on("notes")) drawRaids(ctx, c2, opts.strike);
+      if (on("labels") && on("terrain") && opts.waters) drawWaterNames(ctx, c2, meta, opts.waters, field);
       if (on("spots") && opts.shown && drawSpotHeights(ctx, c2, meta, opts.spotTable || null, opts.shown.grid, opts.shown.wsurf, field, opts.contourStep || 0, on("terrain") && on("contour"))) peaks = true;   // 标高点占位：让地名与部队
       if (on("terrain") && on("contour") && opts.shown)   // 等高线注记**最后**占位：让地名、部队与标高点（线由地形渲染器画，故并 terrain 门）
         drawContourLabels(ctx, c2, meta, opts.shown.rule, opts.shown.grid, opts.shown.wsurf, field, opts.contourStep || 0);

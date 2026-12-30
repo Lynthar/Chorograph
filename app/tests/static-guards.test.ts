@@ -181,7 +181,7 @@ describe("静态守卫：生成链只用四则、开方与整数哈希", () => {
     "core/steady.ts": [], "core/gen2mesh.ts": [],
     "core/gen2.ts": ["./constants.ts", "./gen2mesh.ts", "./steady.ts", "./types.ts { DEFAULT_BBOX }"],
     "core/nested.ts": ["./constants.ts", "./gen2.ts", "./gen2mesh.ts", "./steady.ts"],
-    "core/snap.ts": ["./constants.ts"],
+    "core/snap.ts": ["./constants.ts", "./waters.ts { labelBodies }"],
     "core/rivroute.ts": ["./geometry.ts { simplifyLine }", "./snap.ts", "./steady.ts"],
     "core/battlefield.ts": ["./constants.ts", "./gen2mesh.ts", "./geo.ts { kmPerDeg }", "./rivroute.ts", "./snap.ts", "./steady.ts", "./util.ts { tget }"]
   };

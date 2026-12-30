@@ -65,7 +65,7 @@ function rig(opts: { lanes?: number; cache?: Map<string, Float32Array> } = {}) {
   /** 放行到没有在等的单（每放一单可能又排出下一单） */
   const drain = async (): Promise<void> => { while (waiting.length) await release(); };
   /** 屏上的粗格场换成这一份（host 每次重建都来一次） */
-  const coarse = (now: Float32Array): void => { face = createFace(META, GRID, OV, { field: now, wsurf: new Float32Array(now.length), low: null }, 0); m.refresh(); };
+  const coarse = (now: Float32Array): void => { face = createFace(META, GRID, OV, { field: now, wsurf: new Float32Array(now.length), low: null, bodies: { lab: new Int32Array(now.length).fill(-1), sea: new Uint8Array(0), by: new Uint8Array(0), surf: new Float32Array(0) } }, 0); m.refresh(); };
   return { m, coarse, calls, release, drain, layers, ready, prog, downs, cache, st, waiting, last: () => layers[layers.length - 1] };
 }
 /** 视口罩住右列两块（1、3），缩放到块权重满 */

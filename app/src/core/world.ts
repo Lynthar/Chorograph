@@ -101,6 +101,11 @@ export function normalizeWorld(w: unknown): World {
     for (const p of o.meta.phases) text(p, ["名称"]);
     if (!o.meta.phases.length) delete o.meta.phases;
   }
+  if (o.meta.waters != null) {   // 记着的水：没有落点的认不出是哪一片，海湖只认两个词
+    const ws = (Array.isArray(o.meta.waters) ? o.meta.waters : []).filter((q: any) => isRec(q) && isFinite(q.lon) && isFinite(q.lat) && q.lon != null && q.lat != null);
+    for (const q of ws) { capKeys(q, POS_KEYS, COORD_ABS); q.lon = +q.lon; q.lat = +q.lat; text(q, ["名称"]); if (q.kind !== "sea" && q.kind !== "lake") delete q.kind; }
+    if (ws.length) o.meta.waters = ws; else delete o.meta.waters;
+  }
   // climateZones（气候分区）同「缺键不落盘」：非数组删键、剔非对象成员（档名与 runs 的坏值由解码端跳过）
   if (o.climateZones != null) {
     if (Array.isArray(o.climateZones)) o.climateZones = o.climateZones.filter(isRec);

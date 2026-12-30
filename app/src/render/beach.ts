@@ -1,7 +1,8 @@
 /* 滩带的离水场：每格「还在带内多少格」与那片水的水面。两个地形渲染器同读（GL 传成纹理、CPU 直接取），
    只战术图用——格子不环绕。带宽上限：海（水面恰为 0）FX.beachW 格、内陆湖 FX.beachLakeW 格，
    再不超过水体里离陆地最远的那格到陆地的格数——小水塘只有一圈淡边。 */
-import { sameBits, waterMask } from "../core/elev.ts";
+import { sameBits } from "../core/elev.ts";
+import { waterMask } from "../core/waters.ts";
 import type { Grid } from "../core/grid.ts";
 import { FX } from "./material.ts";
 

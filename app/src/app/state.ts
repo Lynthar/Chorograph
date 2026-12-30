@@ -22,6 +22,7 @@ import type { Leg } from "../core/units.ts";
 import type { MarchIssue, MarchShift } from "../core/march.ts";
 import { aimOn, upliftOn, type RuleField } from "../core/elev.ts";
 import type { SpotTable } from "../core/spots.ts";
+import { waterAt, type Waters } from "../core/waters.ts";
 import type { ErodeMode } from "../core/erode.ts";
 import { noMasks, type VisMasks } from "../core/viewshed.ts";
 import type { SightRes } from "../worker/routeProto.ts";
@@ -46,7 +47,7 @@ export function setTerrainStyle(s: TerrainStyle): void { terrainStyleSig.value =
 /* —— 选中：地点按 id（稳健）、连线按下标（删除后由清空兜底）、框选=地点/部队/布景 id 列表、部队/布景按 id —— */
 export type Sel = { kind: "node"; id: string } | { kind: "edge"; idx: number }
   | { kind: "faction"; id: string } | { kind: "multi"; ids: string[]; unitIds?: string[]; decorIds?: string[] }
-  | { kind: "unit"; id: string } | { kind: "decor"; id: string } | null;
+  | { kind: "unit"; id: string } | { kind: "decor"; id: string } | { kind: "water"; lon: number; lat: number } | null;   // 水按它最靠里的那格认
 export const selSig = signal<Sel>(null);
 export const selNode = (w: World | null, s: Sel): WorldNode | null =>
   (w && s && s.kind === "node" && w.nodes.find(n => n.id === s.id)) || null;
@@ -374,8 +375,13 @@ export const canRedoSig = signal(false);
 export const editVerSig = signal(0);
 /** 需要重建地形网格的改动 +1（terrainOverrides/meta 地形参数；撤销重做按 terrKey 判定） */
 export const gridVerSig = signal(0);
-/** 图廓上按海算的水格数（host 随水面更新，core/elev.edgeSeaCells）：设置里「图幅外」那一行据此提示被图廓切开的湖 */
-export const edgeSeaSig = signal(0);
+/** 屏上此刻的水（host 随粗格面一起换）：点选、检查器、水名、设置里「图幅外」的提示都读它；null＝还没开图 */
+export const watersSig = signal<Waters | null>(null);
+/** 选中的那片水；选着的地方已经不是水＝null */
+export const selWaterSig = computed(() => {
+  const s = selSig.value, w = worldSig.value, q = watersSig.value;
+  return s && s.kind === "water" && w && q ? waterAt(w.meta, q, s.lon, s.lat) : null;
+});
 
 function syncHistFlags(): void {
   batch(() => {
@@ -603,6 +609,7 @@ function selAfter(s: Sel, cur: World, next: World): Sel {
     const m = { ids: s.ids.filter(has(next.nodes)), unitIds: (s.unitIds || []).filter(has(next.units)), decorIds: (s.decorIds || []).filter(has(next.decor)) };
     return m.ids.length + m.unitIds.length + m.decorIds.length ? { ...s, ...m } : null;
   }
+  if (s.kind === "water") return s;   // 那里还是不是水由 selWaterSig 答
   return has(s.kind === "node" ? next.nodes : s.kind === "unit" ? next.units : s.kind === "decor" ? next.decor : next.factions)(s.id) ? s : null;
 }
 /** 选中的作战线同此：挂在事件点上的要那个事件点还在 */
@@ -653,6 +660,7 @@ export function setWorldState(w: World, id: string | null = null): void {
     syncHistFlags();
     hoverSig.value = null; marchCheckSig.value = null; marchMoveSig.value = null;
     spotTableSig.value = null;
+    watersSig.value = null;
     ruleFieldSig.value = null; ruleLanded = null;   // 新图的规则场还没落定：上一张图的场不留给新图的规则消费者
     worldSig.value = w;
     const r = yearRangeOf(w, yearSig.peek());
@@ -689,7 +697,7 @@ export const layersOpenSig = signal(false);
 /** 上下文抽屉展开/收起 */
 export const drawerOpenSig = signal(true);
 /** 检查器开着没有：有选中就开 */
-export const inspOpenSig = computed(() => !!(worldSig.value && selSig.value));
+export const inspOpenSig = computed(() => !!(worldSig.value && selSig.value && (selSig.value.kind !== "water" || selWaterSig.value)));
 /** 当前模式/子工具对应的工具轨条目 */
 export function railToolOf(m: ShellMode, sub: EditSub): RailTool {
   return m === "browse" ? "browse" : m === "edit" ? (sub === "unit" ? "units" : "draw") : "measure";
@@ -903,7 +911,7 @@ export const inspEditSig = signal(false);
 export const selTurnSig = signal(0);
 /** 「选中变化」按语义比较：同目标重赋值（点同一地点、selectOp 保持事件选中）不算变，正在编辑的表单不收 */
 const selKeyOf = (s: Sel): string =>
-  !s ? "" : s.kind === "edge" ? "edge:" + s.idx : s.kind === "multi" ? "multi:" + s.ids.join("|") + (s.unitIds && s.unitIds.length ? "|u:" + s.unitIds.join("|") : "") + (s.decorIds && s.decorIds.length ? "|d:" + s.decorIds.join("|") : "") : s.kind + ":" + s.id;
+  !s ? "" : s.kind === "edge" ? "edge:" + s.idx : s.kind === "multi" ? "multi:" + s.ids.join("|") + (s.unitIds && s.unitIds.length ? "|u:" + s.unitIds.join("|") : "") + (s.decorIds && s.decorIds.length ? "|d:" + s.decorIds.join("|") : "") : s.kind === "water" ? `water:${s.lon},${s.lat}` : s.kind + ":" + s.id;
 let lastSelKey = "";
 effect(() => {
   const k = selKeyOf(selSig.value);
