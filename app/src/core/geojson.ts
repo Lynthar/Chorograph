@@ -495,7 +495,7 @@ export function convertGeoJSON(scan: GeoScan, map: GeoMapping, opts: GeoConvertO
         const pts = simplifyLine(l, tol);
         if (pts.length > opts.caps.linePts) { longLines++; continue; }
         if (!lineIn(pts)) { outLines++; continue; }
-        const e: Edge = { type: map.lineType, pts: pts.map(p => [p[0], p[1]] as [number, number]), ...t };
+        const e: Edge = { id: uid("ge"), type: map.lineType, pts: pts.map(p => [p[0], p[1]] as [number, number]), ...t };
         if (nm) e.名称 = nm;
         if (字段) e.字段 = { ...字段 };
         res.edges.push(e);
@@ -505,7 +505,7 @@ export function convertGeoJSON(scan: GeoScan, map: GeoMapping, opts: GeoConvertO
         const pts = simplifyLine(r, tol);
         if (pts.length < 2 || pts.length > opts.caps.linePts) { if (pts.length > opts.caps.linePts) longLines++; continue; }
         if (!lineIn(pts)) { outLines++; continue; }
-        const e: Edge = { type: map.outlineType, pts: pts.map(p => [p[0], p[1]] as [number, number]), ...t };
+        const e: Edge = { id: uid("ge"), type: map.outlineType, pts: pts.map(p => [p[0], p[1]] as [number, number]), ...t };
         if (nm) e.名称 = nm;
         res.edges.push(e);
       }
@@ -544,7 +544,7 @@ export function convertGeoJSON(scan: GeoScan, map: GeoMapping, opts: GeoConvertO
     for (const b of buckets.values()) for (const rings of b.polys) for (const r of rings) {
       const pts = simplifyLine(r, tol);
       if (pts.length >= 2 && pts.length <= opts.caps.linePts && lineIn(pts))
-        res.edges.push({ type: map.outlineType, pts: pts.map(p => [p[0], p[1]] as [number, number]) });
+        res.edges.push({ id: uid("ge"), type: map.outlineType, pts: pts.map(p => [p[0], p[1]] as [number, number]) });
     }
   }
 

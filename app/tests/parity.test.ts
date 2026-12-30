@@ -313,7 +313,9 @@ describe("世界规范化/构造一致", () => {
         u.kind = up.kind;
         if (up.speed != null && !(+(u.speed as number) > 0)) u.speed = up.speed;
       });
-      assert.deepStrictEqual(JSON.parse(JSON.stringify(normalizeWorld(clone(c.input)))), want);
+      const got = JSON.parse(JSON.stringify(normalizeWorld(clone(c.input)))) as ReturnType<typeof normalizeWorld>;
+      for (const x of [...got.edges, ...got.nodes.flatMap(n => n.ops || []), ...(got.ops || [])]) { assert.ok(x.id); delete x.id; }   // 连线与作战线补的 id＝sanctioned 附加键（golden 的输入里都没写）
+      assert.deepStrictEqual(got, want);
     }
   });
   it("blankWorld（更新 字段以占位日期锁定其余全部；gridN、erode、erodeVer 与 marchVer 盖章＝sanctioned 附加键）", () => {

@@ -7,13 +7,13 @@ import { createAutosave } from "../src/data/autosave.ts";
 import { applyEra, applyFactionForm, applyUplift, putSpan, discardUplift, foldIntoErosion, idleBasins, muteGenRiver, regenRivers, saveEdgeForm, setErodeMode, syncGenRivers, meanderLevelOf, setMeanderLevel } from "../src/app/editops.ts";
 import { erodeBasis, erodePending } from "../src/core/erode.ts";
 import { validateWorld } from "../src/core/validate.ts";
-import { addEdge, addFreeEdge, addRiver, addAsset, addDecor, removeAsset, addEventNear, addLabel, addNode, addOwner, addPhaseAt, applyEdgeForm, applyNodeForm, applyUnitForm, addUnit, addUnitUnplaced, changeNodeType, dataLon, deleteUnitWaypoint, draftOfRange, moveNode, paintHeightAt, paintHeightPath, paintTerrainPath, paintUpliftPath, removeEdgeAt, removeNode, removeOwner, removePhaseAt, removeUnit, renamePhase, outsideCount, pullIntoFrame, setNodeRangeKm, setNodeVision, setUnitFacing, setUnitRing, setUnitWaypoint, setUnitWaypointAt, setUnitWaypointFacing, setUnitWaypointNum, setUnitWaypointStatus, updateOwner } from "../src/app/editops.ts";
+import { addEdge, addFreeEdge, addRiver, addAsset, addDecor, removeAsset, addEventNear, addLabel, addNode, addOwner, addPhaseAt, applyEdgeForm, applyNodeForm, applyUnitForm, addUnit, addUnitUnplaced, changeNodeType, dataLon, deleteUnitWaypoint, draftOfRange, moveNode, paintHeightAt, paintHeightPath, paintTerrainPath, paintUpliftPath, removeEdge, removeNode, removeOwner, removePhaseAt, removeUnit, renamePhase, outsideCount, pullIntoFrame, setNodeRangeKm, setNodeVision, setUnitFacing, setUnitRing, setUnitWaypoint, setUnitWaypointAt, setUnitWaypointFacing, setUnitWaypointNum, setUnitWaypointStatus, updateOwner } from "../src/app/editops.ts";
 import { unitArm, unitFacingAt, unitFireKm, unitStatusAt } from "../src/core/units.ts";
 import { adjacentPhaseT, phaseIndexAt, phasesOf } from "../src/core/time.ts";
 import { buildGridCells, gridGeom, gridStepDeg } from "../src/core/grid.ts";
 import { DH_MAX_M, upliftDraftMarks } from "../src/core/elev.ts";
 import { blankWorld, genRiverEdges, genRiverEdgesOf, genRiverKey, genTerrKey, normalizeWorld, riverCells } from "../src/core/world.ts";
-import { applyPreset, canRedoSig, canUndoSig, clearOpSel, deleteEdgeIdx, editObject, opEdit, selectOp, showToast, deleteFactionAt, deleteNodeAt, editSubSig, editVerSig, gridVerSig, IMPL_LAYERS, layersSig, linkTypeSig, mutateWorld, mutateWorldLive, setTerrainStyle, terrainStyleSig,
+import { applyPreset, canRedoSig, canUndoSig, clearOpSel, deleteEdgeAt, editObject, opEdit, selectOp, showToast, deleteFactionAt, deleteNodeAt, editSubSig, editVerSig, gridVerSig, IMPL_LAYERS, layersSig, linkTypeSig, mutateWorld, mutateWorldLive, setTerrainStyle, terrainStyleSig,
   modeSig, paintFactionSig, paintLayerSig, pickEditSub, pickLinkType, pushHistoryOnce, railToolOf, readOnlySig, redoWorld, revealLayersFor, selMembers, selSig, setRailTool, setWorldState, toastSig, undoWorld, worldSig, yearSig } from "../src/app/state.ts";
 import { EVENT_TYPES, LAYERS, PRESETS } from "../src/core/constants.ts";
 import { calOf, parseYMD } from "../src/core/calendar.ts";
@@ -198,9 +198,11 @@ describe("编辑操作内核", () => {
     assert.ok(addEdge(w, "a", "b", "river"), "不同类型允许并存");
     assert.strictEqual(addEdge(w, "a", "a", "road"), null);
     assert.strictEqual(w.edges.length, 2);
-    assert.strictEqual(removeEdgeAt(w, 0), true);
-    assert.strictEqual(w.edges.length, 1);
-    assert.strictEqual(removeEdgeAt(w, 9), false);
+    const [a, b] = w.edges.map(e => e.id!);
+    assert.ok(a && b && a !== b, "新连线都有自己的 id");
+    assert.strictEqual(removeEdge(w, a), true);
+    assert.deepStrictEqual(w.edges.map(e => e.id), [b]);
+    assert.strictEqual(removeEdge(w, a), false);
   });
   it("addRiver：自由画河=一条 river 边，pts 折线、无端点", () => {
     const w = mkWorld({});
@@ -257,19 +259,20 @@ describe("编辑操作内核", () => {
   it("生成的河记住删改：删掉的不回来、改过的旁边不再冒一条、改了道的照画；同一份河再同步零写入；只挪河流滑杆不清记录，地形换了清", () => {
     const w = blankWorld({ 名称: "甲", worldModel: "sphere", planetRadiusKm: 10000, terrain: "auto", genVer: 2, genStyle: "mono", genSeed: 2,
       bbox: { lonMin: 100, lonMax: 112, latMin: 28, latMax: 37 } }, "2026-10-14");
-    const all = w.edges.slice(), long = (i: number) => all[i].pts!.length;
+    const all = w.edges = normalizeWorld(w).edges.slice(), long = (i: number) => all[i].pts!.length;
     const [a, b] = [0, 1].map(k => all.map((_, i) => i).filter(i => long(i) >= 4)[k]);   // 两条够长的河
     const delPts = all[a].pts!, editPts = all[b].pts!;
-    assert.ok(removeEdgeAt(w, w.edges.indexOf(all[a])));
+    assert.ok(removeEdge(w, all[a].id!));
     assert.ok(w.genRiverOff && riverCells(w.meta, delPts).every(c => w.genRiverOff!.includes(c)), "删掉的河经过的格记进删改记录");
-    assert.ok(saveEdgeForm(w, w.edges.indexOf(all[b]), { 名称: "乙河", note: "", kv: "", since: "", until: "", widthM: String(all[b].widthM) }));
+    saveEdgeForm(w, all[b], { 名称: "乙河", note: "", kv: "", since: "", until: "", widthM: String(all[b].widthM) });
     assert.ok(!("gen" in all[b]) && riverCells(w.meta, editPts).every(c => w.genRiverOff!.includes(c)), "表单一存就去标记、记进删改记录");
     const again = genRiverEdges(w.meta, w.genRiverOff);
     assert.strictEqual(again.length, all.length - 2, "同一份河重抽：删掉的那条与改过那条的「双胞胎」都不画");
     assert.strictEqual(syncGenRivers(w, again), false, "与在图上的逐条相同：不改、不写");
-    const ver = w.edges;
+    const ver = w.edges, stay = ver.filter(e => e.gen).slice(1);
     assert.strictEqual(syncGenRivers(w, again.slice(1)), true);
     assert.notStrictEqual(w.edges, ver, "换了就换新数组");
+    assert.ok(w.edges.filter(e => e.gen).every((e, i) => e === stay[i]), "没变的几条还是原来的对象与 id");
     /* 改了道（整条挪开三格）照画；河头延长两格、主体原路的照压 */
     const dy = 3 * gridGeom(w.meta).step, shift = (p: [number, number][]) => p.map(([x, y]) => [x, y + dy] as [number, number]);
     const longer: [number, number][] = [[delPts[0][0] - 0.2, delPts[0][1]], [delPts[0][0] - 0.1, delPts[0][1]], ...delPts];
@@ -830,13 +833,13 @@ describe("单对象删除 helper（即时删 + 精准清选中；三门面带可
     assert.deepStrictEqual(selSig.value, { kind: "node", id: "b" }, "删 a 不清对 b 的选中");
     assert.ok(worldSig.value!.nodes.find(n => n.id === "b"), "b 还在");
   });
-  it("deleteEdgeIdx：按下标删、清对该下标的选中、撤销复原", () => {
+  it("deleteEdgeAt：删一条、清对它的选中、撤销复原", () => {
     setWorldState(mkWorld({
       nodes: [{ id: "a", type: "city", lon: 1, lat: 2 }, { id: "b", type: "city", lon: 3, lat: 4 }],
-      edges: [{ from: "a", to: "b", type: "road" }],
+      edges: [{ id: "e", from: "a", to: "b", type: "road" }],
     }));
-    selSig.value = { kind: "edge", idx: 0 };
-    deleteEdgeIdx(0);
+    selSig.value = { kind: "edge", id: "e" };
+    deleteEdgeAt("e");
     assert.strictEqual(worldSig.value!.edges.length, 0, "已删");
     assert.strictEqual(selSig.value, null, "清选中");
     undoWorld();
@@ -977,32 +980,32 @@ describe("派系与涂域", () => {
 });
 
 describe("作战线", () => {
-  it("addOp / removeOp：挂事件点 ops[]、返回下标、空则删键、非事件=null", async () => {
+  it("addOp / removeOp：挂事件点 ops[]、返回 id、空则删键、非事件=null", async () => {
     const { addOp, removeOp } = await import("../src/app/editops.ts");
     const w = mkWorld({ nodes: [
       { id: "e", type: "event", evtype: "battle", lon: 1, lat: 2, year: 3000 },
       { id: "c", type: "city", lon: 0, lat: 0 }
     ] });
-    assert.strictEqual(addOp(w, "e", "attack", [[1, 2], [3, 4]]), 0);
-    assert.deepStrictEqual(w.nodes[0].ops![0], { kind: "attack", pts: [[1, 2], [3, 4]], side: null, troop: "", label: "", w: 3 });
-    assert.strictEqual(addOp(w, "e", "defense", [[5, 6], [7, 8]]), 1);
+    const a = addOp(w, "e", "attack", [[1, 2], [3, 4]])!;
+    assert.deepStrictEqual(w.nodes[0].ops![0], { id: a, kind: "attack", pts: [[1, 2], [3, 4]], side: null, troop: "", label: "", w: 3 });
+    const b = addOp(w, "e", "defense", [[5, 6], [7, 8]])!;
     assert.strictEqual(addOp(w, "c", "attack", [[0, 0], [1, 1]]), null, "非事件点不挂线");
     assert.strictEqual(addOp(w, "没有", "attack", [[0, 0], [1, 1]]), null);
-    assert.strictEqual(removeOp(w, "e", 9), false);
-    assert.strictEqual(removeOp(w, "e", 0), true);
-    assert.strictEqual(w.nodes[0].ops!.length, 1);
-    assert.strictEqual(removeOp(w, "e", 0), true);
+    assert.strictEqual(removeOp(w, "没有"), false);
+    assert.strictEqual(removeOp(w, a), true);
+    assert.deepStrictEqual(w.nodes[0].ops!.map(o => o.id), [b]);
+    assert.strictEqual(removeOp(w, b), true);
     assert.ok(!("ops" in w.nodes[0]), "最后一条删除后 ops 整键删除");
   });
   it("选中/编辑管线：selectOp 联动 selSig；一次选中多改=一步撤销；reverse 翻转；clearOpSel 复位", async () => {
     const { opSelSig, selectOp, clearOpSel, opEdit } = await import("../src/app/state.ts");
     setWorldState(mkWorld({ nodes: [
       { id: "e", type: "event", evtype: "battle", lon: 1, lat: 2, year: 3000,
-        ops: [{ kind: "defense", pts: [[1, 2], [3, 4]], side: null, troop: "", label: "", w: 3 }] }
+        ops: [{ id: "o", kind: "defense", pts: [[1, 2], [3, 4]], side: null, troop: "", label: "", w: 3 }] }
     ] }));
     assert.ok(worldSig.value!.nodes[0].ops, "normalize 保留已有 ops");
-    selectOp("e", 0);
-    assert.deepStrictEqual(opSelSig.value, { evId: "e", i: 0 });
+    selectOp("o");
+    assert.strictEqual(opSelSig.value, "o");
     assert.deepStrictEqual(selSig.value, { kind: "node", id: "e" }, "选中线=事件保持选中（跨年可见）");
     const ev0 = editVerSig.value;
     opEdit(o => { o.troop = "近卫军"; });
@@ -1014,7 +1017,7 @@ describe("作战线", () => {
     const op = worldSig.value!.nodes[0].ops![0];
     assert.strictEqual(op.troop, "", "一步撤销回到选中前：troop");
     assert.strictEqual(op.w, 3, "一步撤销回到选中前：w");
-    assert.deepStrictEqual(opSelSig.value, { evId: "e", i: 0 }, "线还在，撤销后悬浮框留着");
+    assert.strictEqual(opSelSig.value, "o", "线还在，撤销后悬浮框留着");
     opEdit(o => { o.reverse = !o.reverse; });   // 翻转正面=切 reverse 布尔（不动几何）
     assert.strictEqual(worldSig.value!.nodes[0].ops![0].reverse, true);
     assert.deepStrictEqual(worldSig.value!.nodes[0].ops![0].pts, [[1, 2], [3, 4]], "翻转不改坐标");
@@ -1026,12 +1029,12 @@ describe("作战线", () => {
     const { inspEditSig, selectOp } = await import("../src/app/state.ts");
     setWorldState(mkWorld({ nodes: [
       { id: "e", type: "event", evtype: "battle", lon: 1, lat: 2, year: 3000,
-        ops: [{ kind: "attack", pts: [[1, 2], [3, 4]], side: null, troop: "", label: "", w: 3 }] },
+        ops: [{ id: "o", kind: "attack", pts: [[1, 2], [3, 4]], side: null, troop: "", label: "", w: 3 }] },
       { id: "b", type: "city", lon: 3, lat: 4 }
     ] }));
     selSig.value = { kind: "node", id: "e" };
     inspEditSig.value = true;                     // 浏览态「编辑」开表单
-    selectOp("e", 0);                             // 表单里点作战线行：同一事件保持选中
+    selectOp("o");                                // 表单里点作战线行：同一事件保持选中
     assert.strictEqual(inspEditSig.value, true, "同目标重选不打断编辑（不丢未保存输入）");
     selSig.value = { kind: "node", id: "e" };     // 画布再点同一地点（新对象、同 id）
     assert.strictEqual(inspEditSig.value, true, "同 id 重赋值不复位");
@@ -1688,7 +1691,7 @@ describe("整组成员集合 selMembers（批删／方向键微调／整组拖�
     assert.deepStrictEqual(selMembers({ kind: "unit", id: "u1" }), { nodeIds: [], unitIds: ["u1"], decorIds: [] });
     assert.deepStrictEqual(selMembers({ kind: "decor", id: "d1" }), { nodeIds: [], unitIds: [], decorIds: ["d1"] });
     const empty = { nodeIds: [], unitIds: [], decorIds: [] };
-    assert.deepStrictEqual(selMembers({ kind: "edge", idx: 0 }), empty);
+    assert.deepStrictEqual(selMembers({ kind: "edge", id: "e1" }), empty);
     assert.deepStrictEqual(selMembers({ kind: "faction", id: "f1" }), empty);
     assert.deepStrictEqual(selMembers(null), empty);
   });
@@ -1833,11 +1836,11 @@ describe("表单提交：坏值照存、只报新问题", () => {
     const FF = { 名称: "甲", color: "#112233", 阵营: "", note: "", link: "" };
     assert.strictEqual(save(w => editObject(w, "faction", w.factions[0], f => applyFactionForm(f, { ...FF, since: "9", until: "8" }))), "已保存修改　" + BAD_SPAN(9, 8));
     assert.strictEqual(save(w => editObject(w, "faction", w.factions[0], f => putSpan(f.paint![1], { since: "4", until: "4" }))), "已保存修改　" + BAD_SPAN(4, 4));
-    assert.strictEqual(save(w => editObject(w, "edge", w.edges[0], () => saveEdgeForm(w, 0, { 名称: "路", note: "", kv: "", since: "3", until: "1" }))), "已保存修改　" + BAD_SPAN(3, 1));
+    assert.strictEqual(save(w => editObject(w, "edge", w.edges[0], e => saveEdgeForm(w, e, { 名称: "路", note: "", kv: "", since: "3", until: "1" }))), "已保存修改　" + BAD_SPAN(3, 1));
   });
   it("作战线：单格即存，先改起再改止中途报一次；一次选中仍是一步撤销", async () => {
-    setWorldState(mkWorld({ ops: [{ kind: "trail", pts: [[1, 1], [2, 2]], since: 3, until: 5 }] }));
-    selectOp(null, 0);
+    setWorldState(mkWorld({ ops: [{ id: "o", kind: "trail", pts: [[1, 1], [2, 2]], since: 3, until: 5 }] }));
+    selectOp("o");
     toastSig.value = null;
     const set = (key: "since" | "until", v: number) => opEdit(x => editObject(worldSig.peek()!, "op", x, o => { o[key] = v; }));
     set("since", 8);
@@ -1867,7 +1870,7 @@ describe("表单提交：坏值照存、只报新问题", () => {
   it("往返：各表单喂进坏值，存出去再校验只剩起讫那一条，规范化不改写表单写下的键", () => {
     const era = { on: true, since: 9, until: 4 };
     const n = node(), ev = node({ id: "ev", type: "event", evtype: "battle" }), lab = node({ id: "lab", type: "label" });
-    const e: Edge = { type: "river", pts: [[100, 40], [101, 41]], widthM: 50, ws: [40, 50], mz: [3, 3] };
+    const e: Edge = { id: "e", type: "river", pts: [[100, 40], [101, 41]], widthM: 50, ws: [40, 50], mz: [3, 3] };
     const f: Faction = { id: "f", 名称: "派", color: "#112233", paint: [{ cells: [] }] };
     applyNodeForm(n, { ...NF, kv: "人口：\n坏行", faction: "f", radiusKm: "-3", since: "9", until: "4", vision: "x", eyeM: "-1", radar: "0", radarM: "x", radarTgtM: "-9", certainty: "乱写",
       ranges: [{ 名称: "空", km: "", fire: "arc", arcDeg: "" }, { 名称: "炮", km: "5", fire: "arc", arcDeg: "120" }, { 名称: "负", km: "-2", fire: "direct", arcDeg: "x" }] });

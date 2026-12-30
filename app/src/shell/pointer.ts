@@ -29,10 +29,10 @@ import { worldSig, yearSig, selSig, hoverSig, layersSig, selNode, selEdge, selUn
   addTypeSig, paintFactionSig, paintLayerSig, paintTerrainSig, terrainAxisSig, terrainAxisOf, climPaintSig, decorKindSig, decorSizeSig,
   brushSizeSig, brushEraseSig, decorEraseSig, decorEraseRadiusPx, eraNewSig, heightStepMSig, heightWiping, upliftPeakMSig, upliftModeSig, upliftModeOf, basinFloorMSig,
   mutateWorld, mutateWorldLive, pushHistoryOnce, beginStroke, endStroke, cancelStep, undoWorld, redoWorld,
-  deleteNodeAt, deleteUnitAt, deleteEdgeIdx, deleteDecorAt, deleteSelOp, rangeSig,
+  deleteNodeAt, deleteUnitAt, deleteEdgeAt, deleteDecorAt, deleteSelOp, rangeSig,
   type EditSub, type Sel, watersSig }
   from "../app/state.ts";
-import { addNode, addEdge, addEvent, addFreeEdge, addLabel, addOp, addDecor, addAsset, applyEra, eraSpan, hideDecor, opsOf, removeNode,
+import { addNode, addEdge, addEvent, addFreeEdge, addLabel, addOp, addDecor, addAsset, applyEra, eraSpan, hideDecor, removeNode,
   removeDecor, removeUnit, setUnitWaypoint, setUnitRing, setUnitFacing, setNodeRangeKm, setNodeVision, moveNode, moveDecor, dataLon, paintTerrainPath, paintHeightPath, wipeHeightPath, paintUpliftPath, paintClimatePath, type TerrainStroke }
   from "../app/editops.ts";
 import { poolGet } from "../app/stamps.ts";
@@ -42,7 +42,7 @@ import { $ } from "./dom.ts";
 import type { ShellCtx } from "./ctx.ts";
 import type { Host } from "./host.ts";
 import type { LibraryIO } from "./library.ts";
-import type { Decor, Edge, World, WorldNode } from "../core/types.ts";
+import type { Decor, Edge, Op, World, WorldNode } from "../core/types.ts";
 
 /** 画的盆的结局在光标读数里的说法（下标同 core/gen2.BasinWaters 的 kind） */
 const BASIN_KIND = ["外流湖", "咸湖", "盐滩", "被海灌进"] as const;
@@ -103,7 +103,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     const layers = layersSig.peek(), yearNow = yearSig.peek();
     const inside = onMap(x, y);
     const uh = inside ? unitAt(world, x, y) : null, un = uh && (uh.held || uh.u);
-    const oh = inside && !un && !nd ? opAt(world, x, y) : null, op = oh && opsOf(world, oh.evId)![oh.i];
+    const op = inside && !un && !nd ? opAt(world, x, y) : null;
     const ed = inside && !un && !nd && !op ? pickEdge(cam(), ctx.meta, world, yearNow, x, y, layers) : null;
     /* 可靠性后缀（柱B）：确证不出字（缺省无须声明），推断/传说才标——同检查器卡片之规 */
     const certSuf = (v: unknown): string => { const c = tget(CERTAINTY, v); return c ? ` · ${esc(c.名)}` : ""; };
@@ -134,11 +134,11 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
       const 名 = (tget(OP_KIND, op.kind) || OP_KIND.attack).名, nm = [op.troop, op.label].filter(Boolean).join(" · "), f = op.side ? world.factions.find(q => q.id === op.side) : null;
       html = `<b>${esc(nm || 名)}</b>${nm ? ` · ${esc(名)}` : ""}${f ? ` · ${esc(f.名称 || f.id)}` : ""}`;
     } else if (ed) {
-      const st = tget(EDGE_STYLE, ed.edge.type) || { 名: ed.edge.type };
-      const a = world.nodes.find(q => q.id === ed.edge.from), b = world.nodes.find(q => q.id === ed.edge.to);
-      const elen = Array.isArray(ed.edge.pts) && ed.edge.pts.length >= 2 ? polylineKm(ctx.meta, ed.edge.pts)
-        : (a && b ? edgeLenKm(ctx.meta, a, b, ed.edge.type, (ed.edge.from || "") + (ed.edge.to || "")) : 0);
-      html = `<b>${esc(ed.edge.名称 || st.名)}</b> · ${esc(st.名)} ≈${esc(fmtKm(elen))}${certSuf(ed.edge.certainty)}`;
+      const st = tget(EDGE_STYLE, ed.type) || { 名: ed.type };
+      const a = world.nodes.find(q => q.id === ed.from), b = world.nodes.find(q => q.id === ed.to);
+      const elen = Array.isArray(ed.pts) && ed.pts.length >= 2 ? polylineKm(ctx.meta, ed.pts)
+        : (a && b ? edgeLenKm(ctx.meta, a, b, ed.type, (ed.from || "") + (ed.to || "")) : 0);
+      html = `<b>${esc(ed.名称 || st.名)}</b> · ${esc(st.名)} ≈${esc(fmtKm(elen))}${certSuf(ed.certainty)}`;
     }
     const wq = html || !inside ? null : waterHit(x, y), q = wq && waterAt(ctx.meta, watersSig.peek()!, wq.lon, wq.lat);
     if (q && !q.sea) html = `<b>${esc(q.name || "湖")}</b>${q.name && " · 湖"} · 水面 ${Math.round(q.level * elevUnitM(ctx.meta))} m`;
@@ -198,7 +198,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
   /* 选中的部队集合：与叠加层同一个拼法（摆位随它变） */
   const unitSel = (): ReadonlySet<string> | null => { const sv = selSig.peek(); return unitSelSet(sv && sv.kind === "unit" ? sv.id : null, sv && sv.kind === "multi" ? sv.unitIds : null); };
   /** 点到的作战线；选中的事件点上的线、选中的那条线不在时段里也画着，一并放行 */
-  const opAt = (world: World, x: number, y: number): { evId: string | null; i: number } | null => {
+  const opAt = (world: World, x: number, y: number): Op | null => {
     const s = selSig.peek();
     return pickOp(cam(), ctx.meta, world, yearSig.peek(), x, y, layersSig.peek(), s && s.kind === "node" ? s.id : null, opSelSig.peek());
   };
@@ -210,7 +210,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     return q && (!q.sea || (modeSig.peek() === "edit" && editSubSig.peek() === "select" && !selSig.peek())) ? { kind: "water", lon: q.lon, lat: q.lat } : null;
   };
   /** 点下去会选中谁：画在最上层的先答（部队 > 地点 > 布景 > 作战线 > 连线 > 水），空处与图廓外＝null。布景只有「选择」工具点得中 */
-  const hitAt = (world: World, x: number, y: number): Exclude<Sel, null> | { kind: "op"; evId: string | null; i: number } | null => {
+  const hitAt = (world: World, x: number, y: number): Exclude<Sel, null> | { kind: "op"; id: string } | null => {
     if (!onMap(x, y)) return null;
     const un = unitAt(world, x, y);   // 点在一摞上＝轮到的那一支
     if (un) return { kind: "unit", id: un.u.id };
@@ -219,12 +219,12 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     const dd = modeSig.peek() === "edit" && editSubSig.peek() === "select" ? decorAt(world, x, y) : null;
     if (dd) return { kind: "decor", id: dd.id };
     const op = opAt(world, x, y);
-    if (op) return { kind: "op", ...op };
+    if (op) return { kind: "op", id: op.id! };
     const ed = pickEdge(cam(), ctx.meta, world, yearSig.peek(), x, y, layersSig.peek());
-    return ed ? { kind: "edge", idx: ed.idx } : waterHit(x, y);
+    return ed ? { kind: "edge", id: ed.id! } : waterHit(x, y);
   };
   const selectHit = (h: ReturnType<typeof hitAt>): void => {
-    if (h && h.kind === "op") selectOp(h.evId, h.i); else { clearOpSel(); selSig.value = h; }
+    if (h && h.kind === "op") selectOp(h.id); else { clearOpSel(); selSig.value = h; }
   };
   /* 编辑态按在部队上。光标下是那一支自己的记号＝选中并起拖（框选成员＝整组拖）；只按在一摞的牌面上＝选中轮到的那支、不起拖
      ——牌面不在任何一支的真实位置上，拖它会把部队甩到光标处。返回是否吃掉这一按下 */
@@ -865,14 +865,13 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
         const end = snapNode(e, freeTp);
         if (raw[0]) simp[0] = raw[0];              // 起笔吸附的坐标不许被上面的取整挪开
         if (end) simp[simp.length - 1] = end;
-        let idx = -1;
-        mutateWorld(w => { const ed = addFreeEdge(w, simp, freeTp); applyEra(ed, eraNewSig.peek()); idx = w.edges.length - 1; });
-        if (idx >= 0) selSig.value = { kind: "edge", idx };
+        let id = "";
+        if (mutateWorld(w => { const ed = addFreeEdge(w, simp, freeTp); applyEra(ed, eraNewSig.peek()); id = ed.id!; })) selSig.value = { kind: "edge", id };
       } else if (simp.length >= 2 && opDrawSig.value) {   // 作战线：原语义
-        const dd = opDrawSig.value; let idx: number | null = null;
-        mutateWorld(w => { idx = addOp(w, dd.evId, dd.kind, simp); });
+        const dd = opDrawSig.value; let id: string | null = null;
+        mutateWorld(w => { id = addOp(w, dd.evId, dd.kind, simp); });
         cancelOpDraw();
-        if (idx != null) selectOp(dd.evId, idx);
+        if (id != null) selectOp(id);
       }
       return;
     }
@@ -999,7 +998,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
         if (hit) deleteNodeAt(hit.id);   // 删工具即时删 + 可撤销 toast（去 confirm）
         else {
           const ed = pickEdge(cam(), ctx.meta, world, yearSig.value, e.offsetX, e.offsetY, layersSig.value);
-          if (ed) deleteEdgeIdx(ed.idx);
+          if (ed) deleteEdgeAt(ed.id!);
         }
       }
     }
@@ -1161,7 +1160,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
       if (sel && sel.kind === "decor") { deleteDecorAt(sel.id); return; }   // 选中布景=删（即时 + 可撤销 toast）
       const n = selNode(worldSig.value, sel);
       if (n) deleteNodeAt(n.id);
-      else if (selEdge(worldSig.value, sel)) deleteEdgeIdx((sel as Extract<Sel, { kind: "edge" }>).idx);
+      else if (sel && sel.kind === "edge") deleteEdgeAt(sel.id);
     }
   });
   /* 军面板「＋ 新增部队」→ 按住列表项拖入地图放置（HTML5 DnD）：落点=当前时刻首航点。

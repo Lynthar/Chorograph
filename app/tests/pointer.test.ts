@@ -155,7 +155,7 @@ describe("笔刷与画线", () => {
     S.setRailTool("draw"); S.pickEditSub("link"); S.pickLinkType("river");
     r.drag(300, 300, 500, 340, {}, 20);
     assert.equal(r.world().edges.length, 1);
-    assert.deepEqual(sel(), { kind: "edge", idx: 0 });
+    assert.deepEqual(sel(), { kind: "edge", id: r.world().edges[0].id });
     r.click(600, 500);
     assert.equal(r.world().edges.length, 1);
     r.down(300, 500); for (let i = 1; i < 10; i++) r.move(300 + i * 20, 500);
@@ -183,7 +183,7 @@ describe("笔刷与画线", () => {
     r.drag(300, 200, 500, 200, {}, 20);
     assert.deepEqual(r.world().ops!.map(o => o.kind), ["supply"]);
     assert.equal(S.opDrawSig.value, null);
-    assert.deepEqual(S.opSelSig.value, { evId: null, i: 0 });
+    assert.ok(S.opSelSig.value); assert.equal(S.opSelSig.value, r.world().ops![0].id);
   });
 });
 
@@ -197,9 +197,9 @@ describe("键盘", () => {
     r.key("1"); assert.equal(S.modeSig.value, "browse");
   });
   it("Esc 一层一层退：画线态、作战线选中、对象选中", () => {
-    const r = bootPointer(tacWorld({ ops: [{ kind: "trail", pts: [[100.1, 30.1], [100.2, 30.1]] }], nodes: [city("a", 100.1, 30.2)] })); S.setRailTool("draw");
+    const r = bootPointer(tacWorld({ ops: [{ id: "o", kind: "trail", pts: [[100.1, 30.1], [100.2, 30.1]] }], nodes: [city("a", 100.1, 30.2)] })); S.setRailTool("draw");
     S.startOpDraw(null, "trail"); r.key("Escape"); assert.equal(S.opDrawSig.value, null);
-    S.selectOp(null, 0); r.key("Escape"); assert.equal(S.opSelSig.value, null);
+    S.selectOp("o"); assert.equal(S.opSelSig.value, "o"); r.key("Escape"); assert.equal(S.opSelSig.value, null);
     S.selSig.value = { kind: "node", id: "a" }; r.key("Escape"); assert.equal(sel(), null);
   });
   it("Delete 只在编辑态删，浏览态不动", () => {
@@ -211,11 +211,11 @@ describe("键盘", () => {
 });
 
 describe("对象与作战线同一时刻只选中一个：后选的算数", () => {
-  const line = { kind: "defense", pts: [[100.12, 30.18], [100.18, 30.18]] };
+  const line = { id: "o", kind: "defense", pts: [[100.12, 30.18], [100.18, 30.18]] };
   const boot = (over: object = {}): PointerRig => {
     const r = bootPointer(tacWorld({ nodes: [city("a", 100.1, 30.1)], units: [unit("u", 100.2, 30.1)], decor: [{ id: "d", kind: "peak", lon: 100.1, lat: 30.2, size: 2 }], ops: [structuredClone(line)], ...over }));
     S.setRailTool("draw"); r.click(...r.xy(100.15, 30.18));
-    assert.deepEqual(S.opSelSig.value, { evId: null, i: 0 }, "先选中那条防线");
+    assert.equal(S.opSelSig.value, "o", "先选中那条防线");
     return r;
   };
   const count = (r: PointerRig) => { const w = r.world(); return { 线: (w.ops || []).length, 地点: w.nodes.length, 部队: w.units!.length, 布景: w.decor!.length }; };
@@ -241,13 +241,13 @@ describe("对象与作战线同一时刻只选中一个：后选的算数", () =
     const r = boot();
     r.click(...r.xy(100.2, 30.1)); assert.deepEqual(sel(), { kind: "unit", id: "u" });
     S.setRailTool("browse"); r.click(...r.xy(100.15, 30.18));
-    assert.deepEqual([sel(), S.opSelSig.value], [null, { evId: null, i: 0 }]);
+    assert.deepEqual([sel(), S.opSelSig.value], [null, "o"]);
   });
   it("挂在事件点上的线：选中它连事件一起选中；再点那个事件点自己，Delete 删事件点", () => {
     const r = bootPointer(tacWorld({ nodes: [{ id: "e", 名称: "会战", type: "event", evtype: "battle", year: 0, lon: 100.1, lat: 30.1, ops: [structuredClone(line)] }] }));
     S.setRailTool("draw");
     r.click(...r.xy(100.15, 30.18));
-    assert.deepEqual([S.opSelSig.value, sel()], [{ evId: "e", i: 0 }, { kind: "node", id: "e" }]);
+    assert.deepEqual([S.opSelSig.value, sel()], ["o", { kind: "node", id: "e" }]);
     r.click(...r.xy(100.1, 30.1));
     assert.deepEqual([S.opSelSig.value, sel()], [null, { kind: "node", id: "e" }]);
     r.key("Delete");
@@ -257,21 +257,21 @@ describe("对象与作战线同一时刻只选中一个：后选的算数", () =
 
 describe("删作战线", () => {
   it("Delete 与悬浮框走同一个门面：即时删、清选中、可撤销的回执写明是哪种线", () => {
-    const r = bootPointer(tacWorld({ ops: [{ kind: "supply", label: "粮道", pts: [[100.1, 30.1], [100.2, 30.1]] }, { kind: "trail", pts: [[100.1, 30.2], [100.2, 30.2]] }] }));
-    S.setRailTool("units"); S.selectOp(null, 0);
+    const r = bootPointer(tacWorld({ ops: [{ id: "o", kind: "supply", label: "粮道", pts: [[100.1, 30.1], [100.2, 30.1]] }, { id: "p", kind: "trail", pts: [[100.1, 30.2], [100.2, 30.2]] }] }));
+    S.setRailTool("units"); S.selectOp("o");
     r.key("Delete");
     assert.deepEqual(r.world().ops!.map(o => o.kind), ["trail"]);
     assert.equal(S.opSelSig.value, null);
     assert.deepEqual([S.toastSig.value!.text, S.toastSig.value!.undo], ["已删除补给线「粮道」", true]);
-    S.selectOp(null, 0); S.deleteSelOp();
+    S.selectOp("p"); S.deleteSelOp();
     assert.equal(r.world().ops, undefined);
     assert.equal(S.toastSig.value!.text, "已删除轨迹");
     S.undoWorld();
     assert.equal(r.world().ops!.length, 1);
   });
   it("只读时删不掉，也不报「已删除」", () => {
-    const r = bootPointer(tacWorld({ ops: [{ kind: "trail", pts: [[100.1, 30.2], [100.2, 30.2]] }] }));
-    S.selectOp(null, 0); S.readOnlySig.value = true;
+    const r = bootPointer(tacWorld({ ops: [{ id: "o", kind: "trail", pts: [[100.1, 30.2], [100.2, 30.2]] }] }));
+    S.selectOp("o"); S.readOnlySig.value = true;
     try { S.deleteSelOp(); } finally { S.readOnlySig.value = false; }
     assert.equal(r.world().ops!.length, 1);
     assert.doesNotMatch(S.toastSig.value!.text, /已删除/);
@@ -728,10 +728,10 @@ describe("看得见的都点得中，悬停与点击报的是同一个", () => {
     assert.deepEqual([r.world().decor!.length, sel(), S.toastSig.value?.text, S.toastSig.value?.undo], [0, null, "已删除布景", true]);
   });
   it("补给线压在道路上：浮签说的是补给线，点下去选中的也是它；没有线的地方照旧说道路", () => {
-    const r = bootPointer(tacWorld({ nodes: ends, edges: [road], factions: [{ id: "f", 名称: "红<军>", color: "#cc3333" }], ops: [{ kind: "supply", side: "f", label: "粮道", pts: [[100.14, 30.1], [100.18, 30.1]] }] }));
+    const r = bootPointer(tacWorld({ nodes: ends, edges: [road], factions: [{ id: "f", 名称: "红<军>", color: "#cc3333" }], ops: [{ id: "o", kind: "supply", side: "f", label: "粮道", pts: [[100.14, 30.1], [100.18, 30.1]] }] }));
     r.move(...r.xy(100.16, 30.1));
     assert.match(r.tip(), /粮道.*补给线.*红&lt;军&gt;/); assert.equal(r.cursor(), "pointer");
-    r.click(...r.xy(100.16, 30.1)); assert.deepEqual(S.opSelSig.value, { evId: null, i: 0 });
+    r.click(...r.xy(100.16, 30.1)); assert.equal(S.opSelSig.value, "o");
     r.move(...r.xy(100.12, 30.1)); assert.match(r.tip(), /大道/);
   });
   it("部队的浮签：阵营与上级是当刻的，不是出场时的（单支、一摞都一样）", () => {
@@ -745,20 +745,20 @@ describe("看得见的都点得中，悬停与点击报的是同一个", () => {
     }
   });
   it("「军」工具里：画出来的线点得中、别的对象也选得上，点空处两套选中都清", () => {
-    const r = bootPointer(tacWorld({ nodes: ends, edges: [road], ops: [{ kind: "trail", pts: [[100.12, 30.18], [100.18, 30.18]] }] })); S.setRailTool("units");
-    r.click(...r.xy(100.15, 30.18)); assert.deepEqual(S.opSelSig.value, { evId: null, i: 0 });
+    const r = bootPointer(tacWorld({ nodes: ends, edges: [{ ...road, id: "r" }], ops: [{ id: "o", kind: "trail", pts: [[100.12, 30.18], [100.18, 30.18]] }] })); S.setRailTool("units");
+    r.click(...r.xy(100.15, 30.18)); assert.equal(S.opSelSig.value, "o");
     r.click(200, 600); assert.deepEqual([sel(), S.opSelSig.value], [null, null]);
     r.click(...r.xy(100.1, 30.1)); assert.deepEqual(sel(), { kind: "node", id: "a" });
-    r.click(...r.xy(100.15, 30.1)); assert.deepEqual(sel(), { kind: "edge", idx: 0 });
+    r.click(...r.xy(100.15, 30.1)); assert.deepEqual(sel(), { kind: "edge", id: "r" });
   });
   it("选中的在时段外也画着：再点它还是它，不会清掉；没选中的时段外对象照旧点不中", () => {
-    const r = bootPointer(tacWorld({ nodes: [city("old", 100.15, 30.15, { until: 0 })], ops: [{ kind: "trail", pts: [[100.12, 30.2], [100.18, 30.2]], until: 0 }] })); S.setRailTool("draw");
+    const r = bootPointer(tacWorld({ nodes: [city("old", 100.15, 30.15, { until: 0 })], ops: [{ id: "o", kind: "trail", pts: [[100.12, 30.2], [100.18, 30.2]], until: 0 }] })); S.setRailTool("draw");
     r.click(...r.xy(100.15, 30.15)); assert.equal(sel(), null);
     r.click(...r.xy(100.15, 30.2)); assert.equal(S.opSelSig.value, null);
     S.selSig.value = { kind: "node", id: "old" };
     r.click(...r.xy(100.15, 30.15)); assert.deepEqual(sel(), { kind: "node", id: "old" });
-    S.selectOp(null, 0); S.setRailTool("browse"); S.selectOp(null, 0);
-    r.click(...r.xy(100.15, 30.2)); assert.deepEqual(S.opSelSig.value, { evId: null, i: 0 });
+    S.selectOp("o"); S.setRailTool("browse"); S.selectOp("o");
+    r.click(...r.xy(100.15, 30.2)); assert.equal(S.opSelSig.value, "o");
   });
   it("战略图上朝向箭头没有拖动手柄（动向列表里没有朝向一格，拖出来清不掉）；战术图照旧", () => {
     const u = unit("u", 100.15, 30.15, { track: [{ t: 0, lon: 100.15, lat: 30.15, facing: 90 }] });

@@ -12,7 +12,7 @@ import { dragTo, fineTimesOf, phasesOf, playLand, playPlan, playTick, startsFine
 import { normalizeWorld, type SampleKind } from "../core/world.ts";
 import { objectIssues, type ObjKind } from "../core/validate.ts";
 import { createHistory, terrKey } from "./history.ts";
-import { NEW_FACTION, addPhaseAt, factionPick, opsOf, removeAsset, removeDecor, removeEdgeAt, removeFaction, removeNode, removeOp, removePhaseAt, removeUnit, renamePhase } from "./editops.ts";
+import { NEW_FACTION, addPhaseAt, factionPick, findOp, removeAsset, removeDecor, removeEdge, removeFaction, removeNode, removeOp, removePhaseAt, removeUnit, renamePhase } from "./editops.ts";
 import { loadTemplates, type CalTemplate } from "../data/calstore.ts";
 import type { Climate } from "../core/types.ts";
 import type { GeoMapping, GeoNewMap, GeoScan } from "../core/geojson.ts";
@@ -44,15 +44,14 @@ export const layersSig = signal<Record<string, boolean>>(
 export const terrainStyleSig = signal<TerrainStyle>("shaded");
 export function setTerrainStyle(s: TerrainStyle): void { terrainStyleSig.value = s; }
 
-/* —— 选中：地点按 id（稳健）、连线按下标（删除后由清空兜底）、框选=地点/部队/布景 id 列表、部队/布景按 id —— */
-export type Sel = { kind: "node"; id: string } | { kind: "edge"; idx: number }
-  | { kind: "faction"; id: string } | { kind: "multi"; ids: string[]; unitIds?: string[]; decorIds?: string[] }
-  | { kind: "unit"; id: string } | { kind: "decor"; id: string } | { kind: "water"; lon: number; lat: number } | null;   // 水按它最靠里的那格认
+/* —— 选中：都按 id 认；框选＝地点/部队/布景的 id 列表，水按它最靠里的那格认 —— */
+export type Sel = { kind: "node" | "edge" | "faction" | "unit" | "decor"; id: string }
+  | { kind: "multi"; ids: string[]; unitIds?: string[]; decorIds?: string[] } | { kind: "water"; lon: number; lat: number } | null;
 export const selSig = signal<Sel>(null);
 export const selNode = (w: World | null, s: Sel): WorldNode | null =>
   (w && s && s.kind === "node" && w.nodes.find(n => n.id === s.id)) || null;
 export const selEdge = (w: World | null, s: Sel): Edge | null =>
-  (w && s && s.kind === "edge" && w.edges[s.idx]) || null;
+  (w && s && s.kind === "edge" && w.edges.find(e => e.id === s.id)) || null;
 export const selFaction = (w: World | null, s: Sel): Faction | null =>
   (w && s && s.kind === "faction" && w.factions.find(f => f.id === s.id)) || null;
 export const selMulti = (w: World | null, s: Sel): WorldNode[] =>
@@ -478,30 +477,25 @@ export function deleteAssetAt(id: string): void {
   if (s && (s.kind === "decor" ? gone.has(s.id) : s.kind === "multi" && (s.decorIds || []).some(d => gone.has(d)))) selSig.value = null;
   showToast(`已从本图删除印章「${a.name || "印章"}」${gone.size ? `，连同图上 ${gone.size} 处` : ""}`, { undo: true });
 }
-export function deleteEdgeIdx(idx: number): void {
+/** 选着的连线已经不在图上（删了、生成的河换掉了）就清选中 */
+export function dropGoneEdge(): void {
+  const s = selSig.peek();
+  if (s && s.kind === "edge" && !selEdge(worldSig.peek(), s)) selSig.value = null;
+}
+export function deleteEdgeAt(id: string): void {
   const w = worldSig.peek();
-  const e = w && w.edges[idx];
+  const e = w && w.edges.find(x => x.id === id);
   if (!e) return;
   const 名 = (tget(EDGE_STYLE, e.type) || { 名: e.type }).名;
-  mutateWorld(x => removeEdgeAt(x, idx));
-  /* 连线选中模型用的是**下标**：删掉一条低下标的边会把后面的边整体前移，选中态若不跟着挪
-     就悄悄指向了别的边（删工具删的是鼠标底下那条，与当前选中往往不是同一条——`#sub=delete`
-     今天就能进这个工具）。删的是自己＝清选中；删的在自己之前＝下标减一。 */
-  const s = selSig.peek();
-  if (s && s.kind === "edge") {
-    if (s.idx === idx) selSig.value = null;
-    else if (s.idx > idx) reindexEdge(s.idx - 1);
-  }
+  mutateWorld(x => removeEdge(x, id));
+  dropGoneEdge();
   showToast(`已删除${名}${e.名称 ? `「${e.名称}」` : ""}`, { undo: true });
 }
 /** 删选中的那条作战线（Delete 与悬浮框的「删此线」） */
 export function deleteSelOp(): void {
-  const w = worldSig.peek(), s = opSelSig.peek();
-  const op = w && s && (opsOf(w, s.evId) || [])[s.i];
+  const w = worldSig.peek(), id = opSelSig.peek(), op = w && findOp(w, id)?.op;
   if (!op) return;
-  let done = false;
-  mutateWorld(x => { done = removeOp(x, s.evId, s.i); });
-  if (!done) return;   // 只读拦下了：回执已由闸给过（只读态也点得开悬浮框）
+  if (!mutateWorld(x => removeOp(x, id!))) return;   // 只读拦下了：回执已由闸给过（只读态也点得开悬浮框）
   clearOpSel();
   const nm = op.label || op.troop;
   showToast(`已删除${(tget(OP_KIND, op.kind) || OP_KIND.attack).名}${nm ? `「${nm}」` : ""}`, { undo: true });
@@ -565,7 +559,7 @@ export function cancelStep(): void {
 
 /** 整份世界换掉时作废的会话态：选中、分析与视域的结果都指着换掉的那份。撤销重做、替换当前图、换图共用，在 batch 里调。
     keep / op＝换过之后还认得出的选中与作战线；线留着时下一次改动照样另记一步 */
-function dropWorldRefs(keep: Sel = null, op: OpSel = null): void {
+function dropWorldRefs(keep: Sel = null, op: string | null = null): void {
   stopPlay();   // 停播：计时器会接着推新世界的时刻
   selSig.value = keep;
   routePtsSig.value = []; routeResSig.value = null;
@@ -592,31 +586,16 @@ export function replaceWorld(next: World): boolean {
   return done;
 }
 
-/** 没有 id 的一列（连线、作战线）从 was 换成 now 之后，第 i 条在哪儿：原样还在且只此一条，
-    或同一位置上改的就是它（别的一条没变），才认；认不准＝-1 */
-function indexAfter(was: readonly unknown[], now: readonly unknown[], i: number): number {
-  const a = was.map(x => JSON.stringify(x)), b = now.map(x => JSON.stringify(x)), at = b.indexOf(a[i]);
-  if (b[i] === a[i]) return i;
-  if (at >= 0) return b.includes(a[i], at + 1) ? -1 : at;
-  return a.length === b.length && a.every((x, j) => j === i || x === b[j]) ? i : -1;
-}
-/** 世界从 cur 退回（或重做到）next 之后还选着什么：有 id 的按 id 认，多选留下还在的，连线按 indexAfter 认；认不准＝不选 */
-function selAfter(s: Sel, cur: World, next: World): Sel {
+/** 世界退回（或重做到）next 之后还选着什么：还在的留着，多选留下还在的那些 */
+function selAfter(s: Sel, next: World): Sel {
   if (!s) return null;
-  const has = (list: readonly { id: string }[] | undefined) => (id: string): boolean => (list || []).some(x => x.id === id);
-  if (s.kind === "edge") { const at = indexAfter(cur.edges, next.edges, s.idx); return at < 0 ? null : at === s.idx ? s : { kind: "edge", idx: at }; }
+  const has = (list: readonly { id?: string }[] | undefined) => (id: string): boolean => (list || []).some(x => x.id === id);
   if (s.kind === "multi") {
     const m = { ids: s.ids.filter(has(next.nodes)), unitIds: (s.unitIds || []).filter(has(next.units)), decorIds: (s.decorIds || []).filter(has(next.decor)) };
     return m.ids.length + m.unitIds.length + m.decorIds.length ? { ...s, ...m } : null;
   }
   if (s.kind === "water") return s;   // 那里还是不是水由 selWaterSig 答
-  return has(s.kind === "node" ? next.nodes : s.kind === "unit" ? next.units : s.kind === "decor" ? next.decor : next.factions)(s.id) ? s : null;
-}
-/** 选中的作战线同此：挂在事件点上的要那个事件点还在 */
-function opAfter(s: OpSel, cur: World, next: World): OpSel {
-  if (!s) return null;
-  const at = indexAfter(opsOf(cur, s.evId) || [], opsOf(next, s.evId) || [], s.i);
-  return at < 0 ? null : at === s.i ? s : { ...s, i: at };
+  return has({ node: next.nodes, edge: next.edges, unit: next.units, decor: next.decor, faction: next.factions }[s.kind])(s.id) ? s : null;
 }
 /** 换上快照里的世界（撤销、重做、作罢一步、改了一半抛错的回滚）；选着的对象与作战线还在就留着，表单与悬浮框跟着改回来的值走 */
 function applyRestored(cur: World, snapshot: World): void {
@@ -628,10 +607,9 @@ function applyRestored(cur: World, snapshot: World): void {
   restored.terrainOverrides = kept(restored.terrainOverrides);
   if (restored.baseOverrides?.terrain) restored.baseOverrides.terrain = kept(restored.baseOverrides.terrain);
   const gridChanged = terrKey(cur) !== terrKey(restored);   // 地形没变就不重建（撤销秒回）
-  const keep = selAfter(selSig.peek(), cur, restored), op = opAfter(opSelSig.peek(), cur, restored);
+  const keep = selAfter(selSig.peek(), restored), op = findOp(restored, opSelSig.peek()) ? opSelSig.peek() : null;
   batch(() => {
     dropWorldRefs(keep, op);
-    if (keep?.kind === "edge") reindexEdge(keep.idx);
     worldSig.value = restored;
     yearSig.value = yearRangeOf(restored, yearSig.peek()).year;
     if (gridChanged) gridVerSig.value++;
@@ -907,11 +885,11 @@ export const loadStageSig = signal<LoadStageState | null>(null);
 /* —— 检查器「随时编辑」：卡片「编辑」钮随时开表单，不再锁编辑模式
    （编辑模式下仍恒开表单=旧语义保留）；选中变化即退回卡片视图。 —— */
 export const inspEditSig = signal(false);
-/** 换选过几次：检查器按它滚回顶、连线表单按它重挂（连线没有 id，下标会挪） */
+/** 换选过几次：检查器按它滚回顶 */
 export const selTurnSig = signal(0);
 /** 「选中变化」按语义比较：同目标重赋值（点同一地点、selectOp 保持事件选中）不算变，正在编辑的表单不收 */
 const selKeyOf = (s: Sel): string =>
-  !s ? "" : s.kind === "edge" ? "edge:" + s.idx : s.kind === "multi" ? "multi:" + s.ids.join("|") + (s.unitIds && s.unitIds.length ? "|u:" + s.unitIds.join("|") : "") + (s.decorIds && s.decorIds.length ? "|d:" + s.decorIds.join("|") : "") : s.kind === "water" ? `water:${s.lon},${s.lat}` : s.kind + ":" + s.id;
+  !s ? "" : s.kind === "multi" ? "multi:" + s.ids.join("|") + (s.unitIds && s.unitIds.length ? "|u:" + s.unitIds.join("|") : "") + (s.decorIds && s.decorIds.length ? "|d:" + s.decorIds.join("|") : "") : s.kind === "water" ? `water:${s.lon},${s.lat}` : s.kind + ":" + s.id;
 let lastSelKey = "";
 effect(() => {
   const k = selKeyOf(selSig.value);
@@ -921,11 +899,6 @@ effect(() => {
     if (inspEditSig.peek()) inspEditSig.value = false;
   }
 });
-/** 选着的连线下标挪了、还是同一条（前面删了一条、生成的河重排）：不算换选 */
-export function reindexEdge(idx: number): void {
-  lastSelKey = selKeyOf({ kind: "edge", idx });
-  selSig.value = { kind: "edge", idx };
-}
 export const linkTypeSig = signal<Edge["type"]>("road");
 export const linkFromSig = signal<string | null>(null);   // 连线工具：已选起点地点 id
 export const linkFreeSig = signal(false);                 // 连线工具：道路 / 轨道 / 商路手画折线（缺省连两地）；读它走 linkFreeNow
@@ -986,8 +959,7 @@ export const routeBusySig = signal(false);
 export const routeStaleSig = signal(false);
 /* —— 作战线（战役事件点 ops[] 与战术图上独立的 world.ops；evId＝null 指后者）：绘制态 + 选中态 —— */
 export const opDrawSig = signal<{ evId: string | null; kind: Op["kind"] } | null>(null);   // 画线态：地图上按住拖一笔成线
-type OpSel = { evId: string | null; i: number } | null;
-export const opSelSig = signal<OpSel>(null);           // 选中的作战线（悬浮框编辑）
+export const opSelSig = signal<string | null>(null);   // 选中的作战线的 id（悬浮框编辑）
 
 /** 切换模式：清空分析拾取点与连线起点（外壳据 modeSig 切换点击语义与光标） */
 export function setMode(m: ShellMode): void {
@@ -1014,11 +986,13 @@ export function cancelOpDraw(): void {
   if (opDrawSig.peek()) opDrawSig.value = null;
 }
 /** 选中一条作战线：开悬浮框，挂在事件点上的连事件一起选中（线跨年可见），独立的线清掉别的选中 */
-export function selectOp(evId: string | null, i: number): void {
+export function selectOp(id: string): void {
+  const w = worldSig.peek(), hit = w && findOp(w, id);
+  if (!hit) return;
   batch(() => {
     opDrawSig.value = null;
-    opSelSig.value = { evId, i };
-    selSig.value = evId != null ? { kind: "node", id: evId } : null;
+    opSelSig.value = id;
+    selSig.value = hit.ev ? { kind: "node", id: hit.ev.id } : null;
   });
   opDirty = false;
 }
@@ -1036,11 +1010,11 @@ effect(() => {
 });
 /** 编辑选中线的一个字段：首次改动记一步撤销，随后同一选中期间的改动实时广播但不再入栈 */
 export function opEdit(fn: (op: Op, w: World) => void): void {
-  const sel = opSelSig.peek();
-  if (!sel || !worldSig.peek()) return;
+  const id = opSelSig.peek();
+  if (id == null || !worldSig.peek()) return;
   if (!opDirty) { pushHistoryOnce(); opDirty = true; }
   mutateWorldLive(w => {
-    const op = (opsOf(w, sel.evId) || [])[sel.i];
-    if (op) fn(op, w);
+    const hit = findOp(w, id);
+    if (hit) fn(hit.op, w);
   });
 }

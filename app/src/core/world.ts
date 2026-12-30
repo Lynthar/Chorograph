@@ -39,14 +39,20 @@ export function normalizeWorld(w: unknown): World {
   };
   const okTerr = (m: any): boolean => !m.t || typeof m.t === "string";   // 地貌涂改的 t 要拆串；没写的照旧读作平原
   o.terrainOverrides = o.terrainOverrides.filter(okTerr);
-  /* 布景的形状与散布都从 kind、id 的字符取：没有印章的画不出，剔除；没有 id 的按次序补一个（同一份档每次打开都一样） */
+  /** 没有 id 的按次序补一个（同一份档每次打开都一样）；uniq＝写重了的，后一个也另给 */
+  const giveIds = (list: any[], pre: string, uniq = false): void => {
+    const used = new Set(list.map(d => d.id)), seen = new Set();
+    let floor = 0;   // 只进不退：从次序 i 到它之前的号都已占用，往后的不必再从头找
+    list.forEach((d, i) => {
+      text(d, ["id"]);
+      if (d.id && !(uniq && seen.has(d.id))) { seen.add(d.id); return; }
+      let k = Math.max(i, floor); while (used.has(pre + k)) k++;
+      d.id = pre + k; used.add(d.id); floor = k + 1;
+    });
+  };
+  /* 布景的形状与散布都从 kind、id 的字符取：没有印章的画不出，剔除 */
   o.decor = o.decor.filter((d: any) => typeof d.kind === "string");
-  const decorIds = new Set(o.decor.map((d: any) => d.id));
-  let floor = 0;   // 只进不退：从次序 i 到它之前的号都已占用，往后的不必再从头找
-  o.decor.forEach((d: any, i: number) => {
-    text(d, ["id"]);
-    if (!d.id) { let k = Math.max(i, floor); while (decorIds.has("d_m" + k)) k++; d.id = "d_m" + k; decorIds.add(d.id); floor = k + 1; }
-  });
+  giveIds(o.decor, "d_m");
   /* 嵌套集合的形状守卫（2026-08-31 审查）：顶层数组早有此门，嵌套的没有——消费端却一律直接
      .filter/.map/.forEach（paintLayersAt / drawFactions 的 territory / drawRanges），一个字符串
      就让每帧抛异常、红条常驻，且帧循环每帧重新踩进同一份坏数据＝无法局部恢复。
@@ -261,6 +267,8 @@ export function normalizeWorld(w: unknown): World {
     });
   }
   delete o.events;
+  giveIds(o.edges, "e_m", true);
+  giveIds([...o.nodes.flatMap((n: any) => n.ops || []), ...(o.ops || [])], "op_m", true);   // 事件点上的与独立的合着编：选中一条线只记它的 id
   return o as World;
 }
 

@@ -15,7 +15,7 @@ import { tileCacheGet, tileCachePut } from "../data/tilecache.ts";
 import { mesoCacheGet, mesoCachePut } from "../data/mesocache.ts";
 import { createFace, type Face, type Origin } from "./onscreen.ts";
 import { createTileManager } from "./tiles.ts";
-import { worldSig, yearSig, gridVerSig, watersSig, erodePhaseSig, erodeProgSig, rendererSig, ruleFieldSig, tilesDownSig, erodeDownSig, cellsVerSig, drawerOpenSig, inspOpenSig, inStroke, loadStageSig, mutateWorldLive, readOnlySig, reindexEdge, selDecor, selNode, selSig, selUnit, subDaySig } from "../app/state.ts";
+import { worldSig, yearSig, gridVerSig, watersSig, erodePhaseSig, erodeProgSig, rendererSig, ruleFieldSig, tilesDownSig, erodeDownSig, cellsVerSig, drawerOpenSig, inspOpenSig, inStroke, loadStageSig, mutateWorldLive, readOnlySig, dropGoneEdge, selDecor, selNode, selSig, selUnit, subDaySig } from "../app/state.ts";
 import { syncGenRivers } from "../app/editops.ts";
 import { terrMetaKey } from "../app/history.ts";
 import { $ } from "./dom.ts";
@@ -356,14 +356,10 @@ export function createHost(ctx: ShellCtx): Host {
     const now = [mf, rk, w.genRiverOff, w.edges];
     if (now.every((v, i) => v === rivLast[i])) return;
     const add = genRiverEdgesOf(ctx.meta, e.riv.rivers, w.genRiverOff);
-    const sel = selSig.peek(), selE = sel && sel.kind === "edge" ? w.edges[sel.idx] : null;
     mutateWorldLive(x => syncGenRivers(x, add));
     const w2 = worldSig.peek()!;
     rivLast = [mf, rk, w2.genRiverOff, w2.edges];
-    if (selE && sel && sel.kind === "edge") {   // 连线按下标选中：按对象身份找回新下标，换掉的生成河就清选中
-      const k = w2.edges.indexOf(selE);
-      if (k < 0) selSig.value = null; else if (k !== sel.idx) reindexEdge(k);
-    }
+    dropGoneEdge();
   }
   /** 滑杆换了：在屏的场用同一份格子再要一单（零个区＝gen2Meso 逐位同；车道留着求解状态时只跑收尾），只换它带的河 */
   const rivFlight = singleFlight(() => {

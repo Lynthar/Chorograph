@@ -50,7 +50,7 @@ export function layerOn(layers: Record<string, boolean> | undefined, meta: Meta 
 export interface OverlayOpts {
   layers?: Record<string, boolean>;   // 图层开关（缺省=开；键同 LAYERS.id）
   selId?: string | null;              // 选中地点 id（金圈高亮；战役任意年显示作战线）
-  opSel?: { evId: string | null; i: number } | null;   // 选中的作战线（泥金光晕；evId＝null 是独立的线）
+  opSelId?: string | null;            // 选中的作战线（泥金光晕）
   grid?: Grid;                        // 布景印章尺度源（应恒传；缺则印章尺度回退 1°）
   multiIds?: string[] | null;         // 框选的地点 id（金圈高亮全部）
   unitSelId?: string | null;          // 选中部队 id（泥金光晕框；战术图）
@@ -67,7 +67,7 @@ export interface OverlayOpts {
   contourStep?: number;               // 等距（抽象单位，renderer.contourStepOf 取的那一档，与地形渲染器同一档；注记按它标）
   smooth?: number;                    // 涂域边界平滑档（Chaikin 轮数 0–3；缺省 2，笔刷框调）
   facSelId?: string | null;           // 选中的派系：名字放不下也写
-  edgeSelIdx?: number | null;         // 选中连线下标（红晕高亮，对齐旧 isSelEdge）
+  edgeSelId?: string | null;          // 选中的连线（红晕高亮，对齐旧 isSelEdge）
   rivers?: TerrainRivers;             // 地形渲染器本帧当水画的河（renderer.terrainOpts 的那一份）：这些段叠加层不再画线
   editing?: boolean;                  // 编辑模式：全部地点可见（对齐旧 nodeVisible）
   loopBudget?: LoopBudget;            // 涂域环首算的本帧额度（缺省＝一次算全）
@@ -118,13 +118,13 @@ export function drawOverlay(
         handleUnit: opts.editing ? (opts.unitSelId || null) : null,     // 编辑态选中对象的圈带半径拖动手柄
         handleNode: opts.editing ? (opts.selId || null) : null
       });
-      drawEdges(ctx, c2, meta, world, yearNow, byId, L, opts.edgeSelIdx, opts.grid, opts.rivers);   // 连线（道路/河流/商路）
+      drawEdges(ctx, c2, meta, world, yearNow, byId, L, opts.edgeSelId, opts.grid, opts.rivers);   // 连线（道路/河流/商路）
       if (opts.waters && opts.waterSel != null) drawWaterSel(ctx, c2, opts.waters, opts.waterSel);
       const field = createLabelField();   // 标签避让场（每拷贝一场）：线注记/标注 claim → 当日事件→地名→部队→派系名 先占先得
       claimOutside(field, frameRectPx(c2, meta), cam.w, cam.h);   // 图廓外是纸：贴边的地名改到图内一侧
       const lay = on("units") && (world.units || []).length ? layoutUnits(c2, meta, world, yearNow, focus) : null;   // 摆位一帧算一次，垫底与记号两趟共用；拾取用同一个函数、同一个选中集合
       if (lay) drawUnitUnder(ctx, c2, meta, world, yearNow, lay, { sel: focus });   // 轮廓与前沿线垫在作战线与地名之下
-      if (on("arrows")) drawOps(ctx, c2, world, yearNow, opts.selId, opts.opSel, field, opts.fire);
+      if (on("arrows")) drawOps(ctx, c2, world, yearNow, opts.selId, opts.opSelId, field, opts.fire);
       if (on("nodes")) drawNodes(ctx, c2, meta, world, yearNow, opts, multiSet, fcolor, field, marks);   // 地点记号 + 楷体标签（避让）
       if (lay) drawUnits(ctx, c2, meta, world, yearNow, lay,   // 部队【记号】压在地点之上（战场主角）；标签让地名
         { labels: on("labels"), sel: focus, legs: opts.unitLegs, labelField: field, detect: opts.detect,

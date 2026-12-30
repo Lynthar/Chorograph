@@ -8,7 +8,7 @@ import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { OP_KIND, OP_W } from "../core/constants.ts";
 import { tget } from "../core/util.ts";
 import { clearOpSel, deleteSelOp, editObject, isTacSig, opEdit, opSelSig, pickFaction, readOnlySig, worldSig } from "../app/state.ts";
-import { opsOf, putSpan } from "../app/editops.ts";
+import { findOp, putSpan } from "../app/editops.ts";
 import { FactionOptions, SpanOwn } from "./FormParts.tsx";
 import { opFacts } from "./opread.ts";
 
@@ -25,10 +25,9 @@ export function OpBox() {
   const world = worldSig.value;
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
   const drag = useRef<{ dx: number; dy: number } | null>(null);
-  if (!sel || !world) return null;
-  const ev = sel.evId != null ? world.nodes.find(n => n.id === sel.evId) : null;
-  const op = (opsOf(world, sel.evId) || [])[sel.i];
-  if (!op) return null;
+  const hit = world && findOp(world, sel);
+  if (!hit) return null;
+  const { op, ev } = hit;
   const tac = isTacSig.value, fixed = op.kind === "trail" || op.kind === "supply" || op.kind === "fire";
   const ro = readOnlySig.value, locked = !ro && tac && op.kind === "attack";   // 旧战术图里的攻势线：照旧显示、能删、不能改
 
@@ -50,7 +49,7 @@ export function OpBox() {
     drag.current = null;
     try { (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId); } catch { /* cancel 时可能已释放 */ }
   };
-  const k = (sel.evId ?? "") + ":" + sel.i, kd = tget(OP_KIND, op.kind) || OP_KIND.attack;
+  const kd = tget(OP_KIND, op.kind) || OP_KIND.attack;
 
   return (
     <div id="opBox" style={{ display: "block", ...(pos ? { left: pos.x + "px", top: pos.y + "px", right: "auto" } : {}) }}>
@@ -76,10 +75,10 @@ export function OpBox() {
         </select>
       </div>
       <div class="bb-row"><label for="obTroop">部队</label>
-        <TypedField key={k + ":troop"} id="obTroop" value={op.troop || ""} placeholder="如 近卫军" set={v => opEdit(o => { o.troop = v; })} />
+        <TypedField key={sel + ":troop"} id="obTroop" value={op.troop || ""} placeholder="如 近卫军" set={v => opEdit(o => { o.troop = v; })} />
       </div>
       <div class="bb-row"><label for="obLabel">标注</label>
-        <TypedField key={k + ":label"} id="obLabel" value={op.label || ""} placeholder="如 南下" set={v => opEdit(o => { o.label = v; })} />
+        <TypedField key={sel + ":label"} id="obLabel" value={op.label || ""} placeholder="如 南下" set={v => opEdit(o => { o.label = v; })} />
       </div>
       {!fixed && <div class="bb-row"><label for="obW">粗细</label>
         <input type="range" id="obW" min={OP_W[0]} max={OP_W[1]} step={1} value={op.w || 3}
@@ -94,7 +93,7 @@ export function OpBox() {
         </label>
       </div>}
       <div class="bb-row"><label>存在</label>
-        <SpanOwn key={k + ":span"} id="ob_" name="存在" span={op} onSet={v => { opEdit((x, w) => editObject(w, "op", x, o => putSpan(o, v))); return true; }} />
+        <SpanOwn key={sel + ":span"} id="ob_" name="存在" span={op} onSet={v => { opEdit((x, w) => editObject(w, "op", x, o => putSpan(o, v))); return true; }} />
       </div>
       <div class="bb-row sub" style={{ paddingTop: "0" }}>{ev ? <>留空＝只在事件{tac ? "当日" : "当年"}显示</> : "留空＝一直显示"}；填起/止＝按时段显隐，止不含（战役分相位）。</div>
       <div class="bb-row">

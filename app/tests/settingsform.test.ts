@@ -10,7 +10,7 @@ import { gridGeom } from "../src/core/grid.ts";
 import { canRedoSig, canUndoSig, editVerSig, gridVerSig, readOnlySig, selSig, setWorldState, toastSig, toastUndoable, redoWorld, undoWorld, worldSig } from "../src/app/state.ts";
 import { MARCH_STAMP } from "../src/core/units.ts";
 import { validateWorld } from "../src/core/validate.ts";
-import type { Meta, TerrainSnap, World } from "../src/core/types.ts";
+import type { Edge, Meta, TerrainSnap, World } from "../src/core/types.ts";
 
 const TODAY = "2026-01-01", SEED0 = 777;
 const BB = { lonMin: 100, lonMax: 110, latMin: 30, latMax: 38 };
@@ -149,17 +149,17 @@ describe("「应用」只写动过的项", () => {
 describe("换地形初稿", () => {
   const GEN = ["genSeed", "genStyle", "genVer", "genLand", "genMtn", "genIsl", "genRiv", "genWater"] as const;
   it("离开自动生成：生成参数全删，起伏种子留住，生成的河撤下、用户的留着", () => {
-    const w = v2(), mine = { type: "river" as const, 名称: "沙河", pts: [[101, 31], [102, 32]] as [number, number][] };
+    const w = v2(), mine = { id: "mine", type: "river" as const, 名称: "沙河", pts: [[101, 31], [102, 32]] as [number, number][] };
     assert.ok(w.edges.length > 0, "图上有生成的河");
     w.edges = [mine, ...w.edges];
     open(w);
-    selSig.value = { kind: "edge", idx: 2 };
+    selSig.value = { kind: "edge", id: now().edges[2].id! };
     assert.strictEqual(apply({ terrain: "plain" }), "已应用到当前世界，自动生成的河一并撤下");
     const m = now().meta;
     assert.deepStrictEqual(GEN.filter(k => k in m), []);
     assert.deepStrictEqual([m.terrain, m.reliefSeed, m.relief, m.gridN], ["plain", 5, 0.7, w.meta.gridN]);
     assert.deepStrictEqual(now().edges, [mine]);
-    assert.strictEqual(selSig.peek(), null, "下标指向的那条河没了");
+    assert.strictEqual(selSig.peek(), null, "选着的那条河撤下了");
   });
   it("切到自动生成：面板上的生成参数整套落，没碰过的种子框也算数", () => {
     apply({ terrain: "auto", genMtn: "0.8" });
@@ -168,16 +168,16 @@ describe("换地形初稿", () => {
   });
   it("战场模板换成空白平原：底稿、两个模板键与没改过的河都删，改过的和自己画的留着，回执里说出来；撤销一步全拿回来", () => {
     const w = template(), r = templateTerrain(w.meta, gridGeom(w.meta))!, n = r.edges.length;
-    w.terrainSnap = r.snap; w.edges = [...r.edges, { type: "river", pts: [[113.9, 38], [114, 38]] }, { type: "wall", pts: [[113.9, 38], [114, 38.1]] }];
+    w.terrainSnap = r.snap; w.edges = [...r.edges, { type: "river", pts: [[113.9, 38], [114, 38]] } as Edge, { type: "wall", pts: [[113.9, 38], [114, 38.1]] } as Edge].map((e, i) => ({ id: "e" + i, ...e }));
     w.edges[1].名称 = "沙河";
     open(w);
     const snap = now().terrainSnap, edges = structuredClone(now().edges);
-    selSig.value = { kind: "edge", idx: n + 1 };
+    selSig.value = { kind: "edge", id: edges[n + 1].id! };
     assert.strictEqual(snapRiverFate(now()), `模板带来的河删掉没改过的 ${n - 1} 条，改过的和自己画的 2 条留着`);
     assert.strictEqual(apply({ terrain: "plain" }), `已应用到当前世界；原来的底稿不用了，模板带来的河删掉没改过的 ${n - 1} 条，改过的和自己画的 2 条留着`);
     assert.deepStrictEqual(["terrainSnap" in now(), "tpl" in now().meta, "tplSeed" in now().meta], [false, false, false]);
     assert.deepStrictEqual(now().edges, [edges[1], edges[n], edges[n + 1]]);
-    assert.strictEqual(selSig.peek(), null, "连线按下标选中，删了几条之后下标指向别的线");
+    assert.deepStrictEqual(selSig.peek(), { kind: "edge", id: edges[n + 1].id }, "前面删了几条，自己画的那条还选着");
     undoWorld();
     assert.strictEqual(now().terrainSnap, snap);
     assert.deepStrictEqual([now().meta.terrain, now().meta.tpl, now().meta.tplSeed], ["snapshot", "valley", 9]);

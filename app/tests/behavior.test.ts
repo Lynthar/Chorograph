@@ -1002,6 +1002,15 @@ describe("世界规范化（语义）", () => {
     assert.deepStrictEqual(normalizeWorld({ meta: { bbox: { ...ok } } }).meta.bbox, ok, "合法 bbox 原样保留");
     assert.ok(!("bbox" in normalizeWorld({ meta: {} }).meta), "本无此键者规范化后仍无");
   });
+  it("连线与作战线的 id：没写的按次序补、写重了的后一条另给，写了的不动；同一份档每次一样，再过一遍不变", () => {
+    const J = (x: unknown) => JSON.parse(JSON.stringify(x));
+    const L = [[1, 1], [2, 2]], raw = { meta: {}, nodes: [{ id: "v", type: "event", ops: [{ id: "a", pts: L }, { pts: L }] }, { id: "u", type: "event", ops: [{ id: "a", pts: L }] }], ops: [{ id: "op_m1", pts: L }, { id: 5, pts: L }],
+      edges: [{ type: "road" }, { id: "x", type: "road" }, { id: "x", type: "road" }, { id: "e_m0", type: "road" }, { id: "", type: "road" }] };
+    const w = normalizeWorld(J(raw)), ids = (q: typeof w) => [q.edges.map(e => e.id), ...q.nodes.map(n => n.ops!.map(o => o.id)), q.ops!.map(o => o.id)];
+    assert.deepStrictEqual(ids(w), [["e_m1", "x", "e_m2", "e_m0", "e_m4"], ["a", "op_m2"], ["op_m3"], ["op_m1", "5"]]);
+    assert.deepStrictEqual(ids(normalizeWorld(J(raw))), ids(w));
+    assert.deepStrictEqual(J(normalizeWorld(J(w))), J(w));
+  });
   it("自由画河 pts：合法折线保留、非法坐标剔除、不足 2 点删键；旧 from/to 边不受影响", () => {
     const w = normalizeWorld({ meta: {}, edges: [
       { type: "river", pts: [[100, 30], [105, 31], [110, 33]] },
@@ -1959,7 +1968,7 @@ describe("拾取图层门（绘制与拾取同源，防隐形可选）", () => {
     both.nodes = [{ id: "a", type: "city", lon: 99.9, lat: 30.008 }, { id: "b", type: "city", lon: 100.1, lat: 30.008 }] as WorldNode[];
     both.edges.push({ type: "road", from: "a", to: "b" });   // 道路在 y≈292，点击 (400,294)：距路 2px、距河 6px
     const hit = pickEdge(zoom, both.meta, both, 3107, 400, 294);
-    assert.strictEqual(hit && hit.edge.type, "road", "重叠处取距中轴最近者");
+    assert.strictEqual(hit && hit.type, "road", "重叠处取距中轴最近者");
   });
   it("逐点河宽：画宽随柔化同式插值、两头不变；拾取走廊按逐点宽（宽的那头点得中、窄的那头同样偏移点不中）", () => {
     const zoom: Camera = { lon0: 100, lat0: 30, degPerPx: 0.001, w: 800, h: 600, flat: false };
@@ -2079,15 +2088,15 @@ describe("拾取图层门（绘制与拾取同源，防隐形可选）", () => {
     }) as unknown as CanvasRenderingContext2D;
     const mk = (edges: Edge[]): World => ({ meta, factions: [], decor: [], terrainOverrides: [], units: [], nodes: [], edges });
     const rvOf = (w: World) => { const s = riverSet(meta, w, 3107, zoom.degPerPx); return s ? { set: s, thr: riverThr(zoom.degPerPx) } : undefined; };
-    const draw = (w: World, rv: ReturnType<typeof rvOf> | undefined, sel: number | null = null, grid?: Grid): void => {
+    const draw = (w: World, rv: ReturnType<typeof rvOf> | undefined, sel: string | null = null, grid?: Grid): void => {
       fills.length = 0; strokes.length = 0; xs.length = 0; drawEdges(rec, zoom, meta, w, 3107, new Map(), {}, sel, grid, rv);
     };
     const blue = (a = 1) => fills.filter(x => x.style === "#3f7fc4" && x.alpha < a);
     assert.ok(600 / 1000 / (2 * Math.PI * 10000 / 360) / zoom.degPerPx >= RIVER_WATER_PX, "前提：600 m 真宽过门槛");
-    const wide = mk([{ type: "river", pts: [[99.7, 30], [99.9, 30], [100.1, 30], [100.3, 30]], widthM: 600 }]);
+    const wide = mk([{ id: "e", type: "river", pts: [[99.7, 30], [99.9, 30], [100.1, 30], [100.3, 30]], widthM: 600 }]);
     draw(wide, rvOf(wide));
     assert.strictEqual(fills.length, 0, "整条过门槛：叠加层一笔不画（水面在地形渲染器里）");
-    draw(wide, rvOf(wide), 0);
+    draw(wide, rvOf(wide), "e");
     assert.ok(strokes.includes("rgba(192,57,43,.35)") && !blue(2).length, "选中：沿两岸描红晕、不盖水面");
     draw(wide, undefined);
     assert.ok(blue(2).length > 0, "地形没画河（推演底图 / 地形层关）：宽河照旧画成线");

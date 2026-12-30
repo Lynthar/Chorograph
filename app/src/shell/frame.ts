@@ -63,7 +63,7 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
       const multiIds = (selSig.value && selSig.value.kind === "multi") ? selSig.value.ids : null;
       const multiUnitIds = (selSig.value && selSig.value.kind === "multi") ? selSig.value.unitIds || null : null;
       const unitSelId = (selSig.value && selSig.value.kind === "unit") ? selSig.value.id : null;
-      const edgeSelIdx = (selSig.value && selSig.value.kind === "edge") ? selSig.value.idx : null;
+      const edgeSelId = (selSig.value && selSig.value.kind === "edge") ? selSig.value.id : null;
       const facSelId = (selSig.value && selSig.value.kind === "faction") ? selSig.value.id : null;
       const decorSelId = (selSig.value && selSig.value.kind === "decor") ? selSig.value.id : null;
       const waterSel = selWaterSig.value ? selWaterSig.value.b : null;
@@ -73,7 +73,7 @@ export function startFrameLoop(ctx: ShellCtx, host: Host, libio: LibraryIO, ptr:
       if (clock == null) { fireRun.clear(); strikeRun.clear(); }
       const fire = clock != null && !full ? fireTick(fireRun, world.ops || [], yearNow, clock) : undefined;   // 出图恒画停着的样子
       const strike = clock != null && !full ? strikeTick(strikeRun, world.nodes, yearNow, clock) : undefined;
-      const seen = drawOverlay(octx, cam(), ctx.meta, world, yearNow, ctx.DPR, { layers, waters: watersSig.value, waterSel, selId: selIdForOps, opSel: opSelSig.value, grid: ctx.grid || undefined, shown, multiIds, multiUnitIds, unitSelId, unitLegs: unitLegsSig.value, visMasks: visMaskSig.value, detect: detectSig.value, spotTable, contourStep: cstep, fire, strike, smooth: brushSmoothSig.value, edgeSelIdx, facSelId, rivers: to ? to.rivers : undefined, editing: modeSig.value === "edit", decorSelId, decorMultiIds, loopBudget, chrome });
+      const seen = drawOverlay(octx, cam(), ctx.meta, world, yearNow, ctx.DPR, { layers, waters: watersSig.value, waterSel, selId: selIdForOps, opSelId: opSelSig.value, grid: ctx.grid || undefined, shown, multiIds, multiUnitIds, unitSelId, unitLegs: unitLegsSig.value, visMasks: visMaskSig.value, detect: detectSig.value, spotTable, contourStep: cstep, fire, strike, smooth: brushSmoothSig.value, edgeSelId, facSelId, rivers: to ? to.rivers : undefined, editing: modeSig.value === "edit", decorSelId, decorMultiIds, loopBudget, chrome });
       if (!full) peaksShownSig.value = seen.peaks;   // 出图的临时取景不算
       terrLeft = loopBudget.skipped > 0;
       if (terrLeft) terrPass++;

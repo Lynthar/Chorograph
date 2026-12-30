@@ -36,7 +36,7 @@ function OpList({ n }: { n: WorldNode }) {
         const span = (op.since != null || op.until != null) ? ` · ${fmtPeriod(cal, tac, op)}` : "";
         return (
           <div key={i} class="kv">
-            <button type="button" class="link" onClick={() => selectOp(n.id, i)}>{op.kind === "defense" ? "🛡" : "⚔"} {op.troop || op.label || `作战线 ${i + 1}`}</button>
+            <button type="button" class="link" onClick={() => selectOp(op.id!)}>{op.kind === "defense" ? "🛡" : "⚔"} {op.troop || op.label || `作战线 ${i + 1}`}</button>
             {" "}<span class="sub">粗{op.w || 3}{of ? " · " + (of.名称 || of.id) : ""}{span}{op.dash ? " · 虚线" : ""}</span>
           </div>
         );

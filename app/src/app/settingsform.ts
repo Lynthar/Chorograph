@@ -14,7 +14,7 @@ import { brushActualKm, brushRadiusCells, fmtBrushKm, BRUSH_NOTCHES } from "../c
 import { tget } from "../core/util.ts";
 import { exagSetOf } from "../render/material.ts";
 import { calendarOf, pickCalendarCfg, type CalTemplate } from "../data/calstore.ts";
-import { mutateWorld, readWhen, selSig, showToast } from "./state.ts";
+import { dropGoneEdge, mutateWorld, readWhen, showToast } from "./state.ts";
 import { regenRivers, setErodeMode, setLonRef } from "./editops.ts";
 import { DEFAULT_BBOX, type BBox, type CalendarCfg, type Climate, type GenStyle, type MarkShape, type Meta, type TerrainMode, type TplKind, type World, type WorldModel } from "../core/types.ts";
 
@@ -162,7 +162,7 @@ export function applyForm(v: Form, was: Form): void {
   }, { grid: "ifChanged" });
   if (!done) return;   // 只读：闸里已经说过
   if (!wrote) { showToast("没有要应用的改动"); return; }
-  if (done.redrawn && selSig.peek()?.kind === "edge") selSig.value = null;   // 连线按下标选中，换河之后下标指向别的线
+  if (done.redrawn) dropGoneEdge();
   showToast("已应用到当前世界" + done.note, { undo: true });
 }
 

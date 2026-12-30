@@ -354,7 +354,7 @@ export const edgeFaction = (e: Edge): string | null | undefined => e.type === "r
     rv＝地形渲染器本帧当水画的河（renderer.terrainOpts 给的那一份；缺省＝没画，宽河也画成线） */
 export function drawEdges(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta | undefined,
   world: World, yearNow: number, byId: Map<string, WorldNode>,
-  layers: Record<string, boolean>, edgeSelIdx: number | null | undefined, grid: Grid | undefined, rv?: TerrainRivers): void {
+  layers: Record<string, boolean>, edgeSelId: string | null | undefined, grid: Grid | undefined, rv?: TerrainRivers): void {
   const on = (id: string) => layers[id] !== false;
   const wet = grid || rv ? (lon: number, lat: number): boolean => {   // 河的首尾落在水里（湖、海、画的盆里成的湖、画成水面的干流）：那一头渐隐
     const c = grid ? Math.floor((lon - grid.bb.lonMin) / grid.step) : -1, r = grid ? Math.floor((lat - grid.bb.latMin) / grid.step) : -1;
@@ -371,7 +371,7 @@ export function drawEdges(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta
     const cs = certaintyStyle(e.certainty, "edge");
     ctx.save();
     ctx.globalAlpha *= cs.alpha;
-    strokeEdge(ctx, cam, meta, byId, e, st, edgeSelIdx === idx, cs.dash, wet, rv, heads[idx]);
+    strokeEdge(ctx, cam, meta, byId, e, st, edgeSelId != null && e.id === edgeSelId, cs.dash, wet, rv, heads[idx]);
     ctx.restore();
   }
 }
@@ -534,9 +534,10 @@ function drawOpBody(ctx: CanvasRenderingContext2D, cam: Camera, pts: [number, nu
 }
 /** 画全部作战线：事件点上的按 opVisibleAt（选中事件＝回看它的全部线、淡一档），独立的线按自己的时段（缺省一直显示） */
 export function drawOps(ctx: CanvasRenderingContext2D, cam: Camera, world: World, yearNow: number,
-  selId?: string | null, opSel?: { evId: string | null; i: number } | null, field?: LabelField | null, fire?: ReadonlyMap<Op, number>) {
-  (world.ops || []).forEach((op, i) => {
-    const firing = !!fire && fire.has(op), on = activeAt(op, yearNow) || firing, selMe = !!opSel && opSel.evId == null && opSel.i === i;   // 打出去的那一发在时段外也放完
+  selId?: string | null, opSelId?: string | null, field?: LabelField | null, fire?: ReadonlyMap<Op, number>) {
+  const picked = (op: Op): boolean => opSelId != null && op.id === opSelId;
+  (world.ops || []).forEach(op => {
+    const firing = !!fire && fire.has(op), on = activeAt(op, yearNow) || firing, selMe = picked(op);   // 打出去的那一发在时段外也放完
     if (!on && !selMe) return;                   // 选中的＝不在时段里也画（列表里点了要看得见）
     ctx.save(); ctx.globalAlpha = on ? 0.95 : 0.8;
     drawOp(ctx, cam, op, world, selMe, field, firing);
@@ -545,12 +546,12 @@ export function drawOps(ctx: CanvasRenderingContext2D, cam: Camera, world: World
   for (const ev of world.nodes) {
     if (ev.type !== "event" || !ev.ops) continue;
     const selEv = ev.id === selId;
-    ev.ops.forEach((op, i) => {
+    ev.ops.forEach(op => {
       const on = opVisibleAt(ev, op, yearNow);   // 带时段=分相位；无时段=事件当年（旧语义）
       if (!on && !selEv) return;                 // 选中事件=回看其全部作战线（任意时刻）
       ctx.save();
       ctx.globalAlpha = on ? 0.95 : 0.8;         // 非当时（选中回看）淡一档，对齐旧 drawOps
-      drawOp(ctx, cam, op, world, !!opSel && opSel.evId === ev.id && opSel.i === i, field);
+      drawOp(ctx, cam, op, world, picked(op), field);
       ctx.restore();
     });
   }

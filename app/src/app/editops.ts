@@ -156,42 +156,44 @@ export function removeNode(w: World, id: string): boolean {
 export function addEdge(w: World, from: string, to: string, type: Edge["type"]): Edge | null {
   if (from === to) return null;
   if (w.edges.some(e => e.type === type && ((e.from === from && e.to === to) || (e.from === to && e.to === from)))) return null;
-  const e: Edge = { from, to, type };
+  const e: Edge = { id: newId("e"), from, to, type };
   w.edges.push(e);
   return e;
 }
 
-export function removeEdgeAt(w: World, idx: number): boolean {
-  if (!(idx >= 0 && idx < w.edges.length)) return false;
-  muteGenRiver(w, w.edges[idx]);
-  w.edges.splice(idx, 1);
+export function removeEdge(w: World, id: string): boolean {
+  const e = w.edges.find(x => x.id === id);
+  if (!e) return false;
+  muteGenRiver(w, e);
+  w.edges = w.edges.filter(x => x !== e);
   return true;
 }
 
 /* —— 生成的河：只换带 gen 标记的；删掉或改过的记进 genRiverOff，重抽时过半落在里面的不画（core/world.genRiverEdgesOf）—— */
 const isGenRiver = (e: Edge): boolean => e.gen === true && e.type === "river";
 /** 删改一条生成的河之前记下它经过的格；不是生成的河不记 */
-export function muteGenRiver(w: World, e: Edge | undefined): void {
-  if (!e || !isGenRiver(e) || !Array.isArray(e.pts)) return;
+export function muteGenRiver(w: World, e: Edge): void {
+  if (!isGenRiver(e) || !Array.isArray(e.pts)) return;
   const s = new Set(w.genRiverOff || []);
   for (const c of riverCells(w.meta, e.pts)) s.add(c);
   w.genRiverOff = [...s].sort((a, b) => a - b);
 }
 const sameNums = (a: number[] | undefined, b: number[] | undefined): boolean => a === b || (!!a && !!b && a.length === b.length && a.every((v, i) => v === b[i]));
-/* 生成河的可选键只有 ws / mz：逐项比过再比键数，存档里多带或少带一个键的旧河也算不同、照换 */
-const sameGen = (a: Edge, b: Edge): boolean => a.widthM === b.widthM && sameNums(a.ws, b.ws) && sameNums(a.mz, b.mz) && Object.keys(a).length === Object.keys(b).length
+/* 生成河的可选键只有 ws / mz（新抽的还没有 id，不比）：逐项比过再比键数，存档里多带或少带一个键的旧河也算不同、照换 */
+const nKeys = (e: Edge): number => Object.keys(e).length - ("id" in e ? 1 : 0);
+const sameGen = (a: Edge, b: Edge): boolean => a.widthM === b.widthM && sameNums(a.ws, b.ws) && sameNums(a.mz, b.mz) && nKeys(a) === nKeys(b)
   && !!a.pts && !!b.pts && a.pts.length === b.pts.length && a.pts.every((p, i) => p[0] === b.pts![i][0] && p[1] === b.pts![i][1]);
-/** 生成的河换成 add：逐条按值相同就不动（返回 false＝没改，开图时与存档逐字同就零写入）；非生成的连线保持原序，生成的河排在最后 */
+/** 生成的河换成 add：逐条按值相同就不动（返回 false＝没改，开图时与存档逐字同就零写入）；非生成的连线保持原序，生成的河排在最后，没变的那几条还是原来的对象 */
 export function syncGenRivers(w: World, add: Edge[]): boolean {
   const cur = w.edges.filter(isGenRiver);
   if (cur.length === add.length && cur.every((e, i) => sameGen(e, add[i]))) return false;
-  w.edges = w.edges.filter(e => !isGenRiver(e)).concat(add);
+  w.edges = w.edges.filter(e => !isGenRiver(e)).concat(add.map(e => cur.find(c => sameGen(c, e)) || { id: newId("e"), ...e }));
   return true;
 }
 
 /** 新增一条自由画线（pts 折线、无端点），返回新边（改线＝删了重画，同作战线） */
 export function addFreeEdge(w: World, pts: [number, number][], type: Edge["type"]): Edge {
-  const e: Edge = { type, pts };
+  const e: Edge = { id: newId("e"), type, pts };
   w.edges.push(e);
   return e;
 }
@@ -199,9 +201,8 @@ export function addFreeEdge(w: World, pts: [number, number][], type: Edge["type"
     不是 v2 自动生成的图只撤不画。clear＝地形参数换了、删改记录作废（格号对不上新地形） */
 export function regenRivers(w: World, clear: boolean): { removed: number; added: number } {
   if (clear) delete w.genRiverOff;
-  const keep = w.edges.filter(e => !isGenRiver(e)), add = genRiverEdges(w.meta, w.genRiverOff);
-  const removed = w.edges.length - keep.length;
-  w.edges = keep.concat(add);
+  const add = genRiverEdges(w.meta, w.genRiverOff), removed = w.edges.filter(isGenRiver).length;
+  syncGenRivers(w, add);
   return { removed, added: add.length };
 }
 /** 新增一条自由画河道：addFreeEdge 的河流便捷形（旧名保留） */
@@ -289,12 +290,9 @@ export function setMeanderLevel(e: Edge, v: string): void {
   e.mz = e.pts.map((_, i) => old ? (old[i] > 0 ? k : 0) : k);
 }
 /** 表单保存：生成的河先记进删改记录（一存就归用户，重抽不再在旁边冒一条一样的），再落表单 */
-export function saveEdgeForm(w: World, idx: number, v: EdgeFormValues): boolean {
-  const e = w.edges[idx];
-  if (!e) return false;
+export function saveEdgeForm(w: World, e: Edge, v: EdgeFormValues): void {
   muteGenRiver(w, e);
   applyEdgeForm(e, v);
-  return true;
 }
 export function applyEdgeForm(e: Edge, v: EdgeFormValues): void {
   delete e.gen;   // 改过的河归用户：重新生成时不再替换
@@ -351,18 +349,21 @@ export function changeNodeType(n: WorldNode, type: string, yearNow: number, vali
 }
 
 /* —— 作战线：事件点的 ops[]（战略图画攻势线与防线）与 world.ops（战术图上独立的防线、轨迹与补给线）。evId＝null 指后者 —— */
-/** 一条作战线所在的数组（不建）；事件点缺失或不是事件点＝null */
-export function opsOf(w: World, evId: string | null): Op[] | null {
-  if (evId == null) return w.ops || null;
-  const ev = w.nodes.find(n => n.id === evId);
-  return ev && ev.type === "event" ? ev.ops || null : null;
+/** 按 id 找一条作战线，连同它挂在哪个事件点上（独立的线＝null）；没有＝null */
+export function findOp(w: World, id: string | null): { op: Op; ev: WorldNode | null } | null {
+  if (id == null) return null;
+  for (const ev of [null, ...w.nodes]) {
+    const op = (ev ? ev.type === "event" && ev.ops : w.ops) || [], hit = op.find(o => o.id === id);
+    if (hit) return { op: hit, ev };
+  }
+  return null;
 }
 /** 新画的线多粗：轨迹与补给线细（同 render/edges 的 TRAIL_W、SUPPLY_W），其余 3（同旧 push 默认） */
 export const OP_W0: Record<Op["kind"], number> = { attack: 3, defense: 3, trail: 1.5, supply: 2, fire: 2.2 };
 /** 开火线只留射手与目标两头：手画的抖动会让弹药拐着弯飞（画线预览同走它） */
 export const opPts = (kind: Op["kind"], pts: [number, number][]): [number, number][] => kind === "fire" ? [pts[0], pts[pts.length - 1]] : pts;
-/** 新增一条作战线：side/troop/label 空。evId＝null 加进 world.ops。返回新下标；事件点缺失或不是事件点＝null */
-export function addOp(w: World, evId: string | null, kind: Op["kind"], pts: [number, number][]): number | null {
+/** 新增一条作战线：side/troop/label 空。evId＝null 加进 world.ops。返回新线的 id；事件点缺失或不是事件点＝null */
+export function addOp(w: World, evId: string | null, kind: Op["kind"], pts: [number, number][]): string | null {
   let ops: Op[];
   if (evId == null) ops = w.ops || (w.ops = []);
   else {
@@ -370,18 +371,18 @@ export function addOp(w: World, evId: string | null, kind: Op["kind"], pts: [num
     if (!ev || ev.type !== "event") return null;
     ops = ev.ops || (ev.ops = []);
   }
-  ops.push({ kind, pts: opPts(kind, pts), side: null, troop: "", label: "", w: OP_W0[kind] });
-  return ops.length - 1;
+  const id = newId("op");
+  ops.push({ id, kind, pts: opPts(kind, pts), side: null, troop: "", label: "", w: OP_W0[kind] });
+  return id;
 }
 
 /** 删一条作战线（空了删整键，同旧 opDel） */
-export function removeOp(w: World, evId: string | null, i: number): boolean {
-  const ops = opsOf(w, evId);
-  if (!ops || !(i >= 0 && i < ops.length)) return false;
-  ops.splice(i, 1);
-  if (ops.length) return true;
-  if (evId == null) delete w.ops;
-  else delete w.nodes.find(n => n.id === evId)!.ops;
+export function removeOp(w: World, id: string): boolean {
+  const hit = findOp(w, id);
+  if (!hit) return false;
+  const at: { ops?: Op[] } = hit.ev || w;
+  at.ops = at.ops!.filter(o => o !== hit.op);
+  if (!at.ops.length) delete at.ops;
   return true;
 }
 

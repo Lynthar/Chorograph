@@ -578,6 +578,7 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
     const ids = new Set<string>(), byName = new Map<string, string>();
     for (const f of cur.factions) { ids.add(String(f.id)); if (f.名称) byName.set(String(f.名称), String(f.id)); }
     for (const n of cur.nodes) ids.add(String(n.id));
+    for (const e of cur.edges) ids.add(String(e.id));
     for (const u of cur.units || []) ids.add(String(u.id));
     for (const d of cur.decor || []) ids.add(String(d.id));
     /* 先算完再改世界：栅格化若在 mutateWorld 里抛，撤销栈会留下一步半成品 */

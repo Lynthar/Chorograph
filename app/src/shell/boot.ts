@@ -84,7 +84,8 @@ export async function startApp(ctx: ShellCtx, dl: DeepLink, host: Host, libio: L
     selSig.value = hit ? { kind: "node", id: hit.id } : fhit ? { kind: "faction", id: fhit.id } : uhit ? { kind: "unit", id: uhit.id } : null;
     if (fhit) paintFactionSig.value = fhit.id;
   }
-  if (dl.wantOp != null && selSig.value && selSig.value.kind === "node") { setMode("edit"); selectOp(selSig.value.id, dl.wantOp); }
+  const opEv = dl.wantOp != null ? selNode(worldSig.value, selSig.value) : null, opId = opEv?.ops?.[dl.wantOp!]?.id;   // #op=<第几条>：选中的事件点上的
+  if (opId) { setMode("edit"); selectOp(opId); }
   if (dl.wantMulti && worldSig.value) {
     const wv = worldSig.value;
     const ids = dl.wantMulti.map(nm => { const n = wv.nodes.find(x => x.id === nm || x.名称 === nm); return n && n.id; })

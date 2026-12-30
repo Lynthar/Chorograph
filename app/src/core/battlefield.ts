@@ -239,7 +239,7 @@ export function templateRivers(w: World): Set<Edge> {
     made.set(JSON.stringify(pts), at.map(q => V[q * 4 + 3]));
   }
   for (const e of w.edges) {
-    const { type, pts, ws, ...more } = e, half = made.get(JSON.stringify(pts));
+    const { id: _, type, pts, ws, ...more } = e, half = made.get(JSON.stringify(pts));
     if (type !== "river" || Object.keys(more).length || !half || !Array.isArray(ws) || ws.length !== half.length) continue;
     if (half.every((h, k) => Math.abs(Math.max(VALLEY_FLOOR_M, ws[k] / 2) - h) <= 0.25)) out.add(e);   // 河宽取整到米：半宽至多差四分之一米
   }

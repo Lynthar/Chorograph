@@ -105,7 +105,7 @@ describe("线宽与河宽的量级闸", () => {
     const big = blankWorld({ worldModel: "flat", terrain: "auto", genVer: 2, genStyle: "multi", genSeed: 3, genLand: 1, genMtn: 1, genIsl: 0.5, genRiv: 1, genWater: 1, kmPerDeg: WORLD_KM_PER_DEG[1], bbox: { lonMin: 0, lonMax: 3600, latMin: 0, latMax: 1700 } }, "2026-01-01");
     const top = Math.max(...big.edges.map(r => r.widthM!));
     assert.ok(top > 1e7 && top * 2 < RIVER_W_MAX, `最宽 ${top} m，河口再加倍`);
-    assert.deepEqual(J(normalizeWorld(J(big))).edges, J(big).edges);
+    assert.deepEqual(J(normalizeWorld(J(big))).edges, J(big).edges.map((e, i) => ({ ...e, id: "e_m" + i })));
   });
   it("线宽写得极大又伸到天边的防线与攻势线：一帧画得完，与最粗的一条画得一样多", () => {
     for (const kind of ["defense", "attack"] as const) {
@@ -168,9 +168,9 @@ describe("时刻的量级闸", () => {
         const w = blankTacticalWorld({ 名称: "战", lon: 0, lat: 0, diaKm: 60, battleYear: y, calendar: cfg }, "2026-01-01"), a = parseYMD(cal, `${y}-1-1`)!, b = parseYMD(cal, `${y}-999-9998 23:59`)!;
         assert.ok(b > a && !timeOver(a) && !timeOver(b));
         w.meta.span = [a, b]; w.meta.phases = [{ t: a, 名称: "首" }, { t: b }];
-        w.nodes.push({ id: "e", 名称: "战", type: "event", evtype: "battle", lon: 0, lat: 0, year: b, since: a, until: b, owners: [{ since: a, until: b }], ops: [{ kind: "attack", pts: [[0, 0], [0.1, 0.1]], since: a, until: b }] });
+        w.nodes.push({ id: "e", 名称: "战", type: "event", evtype: "battle", lon: 0, lat: 0, year: b, since: a, until: b, owners: [{ since: a, until: b }], ops: [{ id: "o1", kind: "attack", pts: [[0, 0], [0.1, 0.1]], since: a, until: b }] });
         w.units.push({ id: "u", 名称: "部", kind: "linf", arm: "land", since: a, until: b, track: [{ t: a, lon: 0, lat: 0 }, { t: b, lon: 0.1, lat: 0.1 }] });
-        w.ops = [{ kind: "trail", pts: [[0, 0], [0.1, 0.1]], since: a, until: b }];
+        w.ops = [{ id: "o2", kind: "trail", pts: [[0, 0], [0.1, 0.1]], since: a, until: b }];
         w.terrainOverrides.push({ lon: 0, lat: 0, t: "hill", since: a, until: b });
         assert.deepEqual(validateWorld(J(w)), { ok: true, fatal: [], warnings: [] });
         assert.deepEqual(J(normalizeWorld(J(w))), J(w));
@@ -215,10 +215,10 @@ describe("该是文本的不是文本", () => {
     assert.deepEqual([w.terrainOverrides.map(t => t.t), w.baseOverrides!.terrain!.map(t => t.t)], [["hill", undefined], ["hill"]]);
   });
   it("会直接画成字的：作战线的部队与标注、地点的结果 / 火力圈名 / 战术图名，数字转成文本，对象删键；属性里只丢对象，别的原样", () => {
-    const op = { kind: "defense", pts: [[1, 1], [2, 2]], troop: { a: 1 }, label: 6 }, node = { id: "a", type: "event", lon: 1, lat: 1, result: { a: 1 }, ops: [op], ranges: [{ km: 3, 名称: {} }, { km: 4, 名称: 5 }],
+    const op = { id: 7, kind: "defense", pts: [[1, 1], [2, 2]], troop: { a: 1 }, label: 6 }, node = { id: "a", type: "event", lon: 1, lat: 1, result: { a: 1 }, ops: [op], ranges: [{ km: 3, 名称: {} }, { km: 4, 名称: 5 }],
       tacmap: { id: "t", name: ["x"] }, 字段: { 人口: 5000, 特产: ["铁", "盐"], 守将: { 名: "甲" }, 粮: [{ a: 1 }], 深: JSON.parse("[".repeat(20000) + "]".repeat(20000)), 空: null } };
     const w = normalizeWorld({ meta: {}, nodes: [node], ops: J([op]) }), n = w.nodes[0];
-    for (const o of [w.ops![0], n.ops![0]]) assert.deepEqual(o, { kind: "defense", pts: [[1, 1], [2, 2]], label: "6" });
+    assert.deepEqual([n.ops![0], w.ops![0]], ["7", "op_m1"].map(id => ({ id, kind: "defense", pts: [[1, 1], [2, 2]], label: "6" })), "写重了的，后一条另给一个 id");
     assert.deepEqual([n.result, n.ranges, n.tacmap, n.字段], [undefined, [{ km: 3 }, { km: 4, 名称: "5" }], { id: "t" }, { 人口: 5000, 特产: ["铁", "盐"], 空: null }]);
   });
   it("旧版事件表迁成事件点时同样过一遍：名称写成对象的照没写给缺省名", () => {

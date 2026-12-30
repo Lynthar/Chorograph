@@ -367,7 +367,7 @@ describe("转换（convertGeoJSON）", () => {
       drawEdges(ctx as unknown as CanvasRenderingContext2D, cam, flat, w, 0, new Map(), {}, null, undefined);
       assert.ok(strokes > 0, `${lineType} 没画`);
       const [x, y] = project(cam, 0.25, 0.5);   // 头一段的正中：河的柔化只动折角，这一点恒在线上；两端直连的线不经过它
-      assert.equal(pickEdge(cam, flat, w, 0, x, y)?.idx, 0, `${lineType} 点不中`);
+      assert.equal(pickEdge(cam, flat, w, 0, x, y), w.edges[0], `${lineType} 点不中`);
     }
     const m = guessMapping(scanGeoJSON(fc(feat({ type: "LineString", coordinates: [[0, 0], [1, 1]] })), GEO_CAPS));
     assert.ok(GEO_LINE_TYPES.includes(m.lineType), m.lineType);

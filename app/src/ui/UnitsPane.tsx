@@ -39,9 +39,9 @@ function FreeLines() {
       {ops.length > 0 && (
         <div class="rows">
           {ops.map((op, i) => (
-            <button key={i} type="button" class={"unit tr" + (sel && sel.evId == null && sel.i === i ? " sel" : "")} style={activeAt(op, T) ? undefined : { opacity: .55 }}
+            <button key={i} type="button" class={"unit tr" + (op.id === sel ? " sel" : "")} style={activeAt(op, T) ? undefined : { opacity: .55 }}
               title={activeAt(op, T) ? "点一下选中，在地图上的悬浮框里编辑" : "这一刻不在显示时段里（选中后照样能改）"}
-              onClick={() => selectOp(null, i)}>
+              onClick={() => selectOp(op.id!)}>
               <span class="un"><b>{OP_KIND[op.kind].icon} {nameOf(op, i)}</b></span>
             </button>
           ))}

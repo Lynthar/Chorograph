@@ -4,14 +4,14 @@ import { useRef } from "preact/hooks";
 import { RIVER_TMPL, WALL_TMPL } from "../core/constants.ts";
 import { calOf } from "../core/calendar.ts";
 import { SPAN_NOTE } from "../core/time.ts";
-import { commitEdit, deleteEdgeIdx, isTacSig, pickFaction, worldSig } from "../app/state.ts";
+import { commitEdit, deleteEdgeAt, isTacSig, pickFaction, worldSig } from "../app/state.ts";
 import { MEANDER_LEVELS, meanderLevelOf, saveEdgeForm, type EdgeFormValues } from "../app/editops.ts";
 import { CertaintyChips } from "./CertaintyChips.tsx";
 import { FactionOptions, FormActions, SpanInputs } from "./FormParts.tsx";
 import { kvShown, useLiveForm } from "./liveform.ts";
 import type { Edge } from "../core/types.ts";
 
-export function EdgeForm({ e, idx }: { e: Edge; idx: number }) {
+export function EdgeForm({ e }: { e: Edge }) {
   const tac = isTacSig.value;
   const cal = calOf((worldSig.value?.meta || {}).calendar);
   const mzRow = e.type === "river" && Array.isArray(e.pts), mzCur = mzRow ? meanderLevelOf(e) : "";
@@ -20,10 +20,10 @@ export function EdgeForm({ e, idx }: { e: Edge; idx: number }) {
     r.warn("ee_width", "水面宽", "已清空，按示意细线画");
     const kv = r.val("ee_kv"), fac = r.val("ee_fac");
     if (kv !== undefined) kvTyped.current = kv;
-    return commitEdit("edge", w => w.edges[idx], (_, w) => { saveEdgeForm(w, idx, {
+    return commitEdit("edge", w => w.edges.find(x => x.id === e.id), (t, w) => saveEdgeForm(w, t, {
       名称: r.val("ee_name"), note: r.val("ee_note"), kv, since: r.when(cal, tac, "ee_since"), until: r.when(cal, tac, "ee_until"), widthM: r.val("ee_width"),
       /* 生成的河画出来是直的、档位报「无」，一存就归用户：把「无」一起存下，画面不因为改了个名字就弯起来 */
-      meander: r.val("ee_mz") ?? (mzRow && e.gen ? "0" : undefined), faction: fac === undefined ? undefined : pickFaction(w, fac), ...over }); });
+      meander: r.val("ee_mz") ?? (mzRow && e.gen ? "0" : undefined), faction: fac === undefined ? undefined : pickFaction(w, fac), ...over }));
   });
 
   return (
@@ -56,7 +56,7 @@ export function EdgeForm({ e, idx }: { e: Edge; idx: number }) {
         <textarea class="fld" id="ee_kv" rows={7} placeholder={e.type === "river" ? "河流建议：宽度/深度/流量/水质/丰水期/枯水期" : e.type === "wall" ? "工事建议：形制/高度/守方/存废" : "键：值"} defaultValue={kvShown(e.字段, e.type === "river" ? RIVER_TMPL : e.type === "wall" ? WALL_TMPL : "", kvTyped.current)} /></div>
       <div class="frow"><label for="ee_note">说明</label>
         <textarea class="fld" id="ee_note" rows={2} placeholder="说明" defaultValue={typeof e.note === "string" ? e.note : ""} /></div>
-      <FormActions del={() => deleteEdgeIdx(idx)} what="连线" />
+      <FormActions del={() => deleteEdgeAt(e.id!)} what="连线" />
     </div>
   );
 }

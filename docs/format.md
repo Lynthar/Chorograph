@@ -457,6 +457,7 @@
 <!-- gen:edge -->
 | 键 | 写什么 | 说明 |
 |---|---|---|
+| `id` | 文本 | 可以不写，打开时补 |
 | `type` | 文本 | road / rail / river / trade / wall，必填 |
 | `from` | 文本 | 起点地点 id，和 to 一起用 |
 | `to` | 文本 | 终点地点 id |
@@ -486,6 +487,7 @@
 <!-- gen:op -->
 | 键 | 写什么 | 说明 |
 |---|---|---|
+| `id` | 文本 | 可以不写，打开时补 |
 | `kind` | 文本 | attack / defense / trail / supply / fire，必填 |
 | `pts` | [lon, lat][] | 至少两点，必填 |
 | `side` | 文本 | 派系 id，决定颜色 |

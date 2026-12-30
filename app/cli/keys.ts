@@ -58,12 +58,12 @@ export const KEYS = {
   owner: { faction: ["文本", "派系 id；空＝无主"], ...TIMED },
   range: { 名称: ["文本", "名字"], km: ["数", "半径（公里），必填"], fire: ["\"direct\" | \"arc\"", "直射按视线裁，曲射按弹道裁；不写＝曲射"], arcDeg: ["数", "曲射的射角"] },
   edge: {
-    type: ["文本", "road / rail / river / trade / wall，必填"], from: ["文本", "起点地点 id，和 to 一起用"], to: ["文本", "终点地点 id"], pts: ["[lon, lat][]", "折线；有它就不看 from / to"],
+    id: ["文本", "可以不写，打开时补"], type: ["文本", "road / rail / river / trade / wall，必填"], from: ["文本", "起点地点 id，和 to 一起用"], to: ["文本", "终点地点 id"], pts: ["[lon, lat][]", "折线；有它就不看 from / to"],
     名称: ["文本", "写在卡片里，不画在图上"], faction: ["文本", "只给轨道：换成派系色"], widthM: ["数", "河的水面宽（米）"], reverse: ["true", "工事的齿翻到另一侧；缺省在画线方向的左侧"], certainty: ["文本", "不写＝确证"],
     字段: ["{ 文本: 文本 }", "自己加的属性"], note: ["文本", "说明"], ws: ["数[]", "河逐点的宽（米），与 pts 等长"], mz: ["整数[]", `${NOTE_PROG}：逐点的曲流强度`], gen: ["true", `${NOTE_PROG}：自动生成的河`], ...TIMED
   },
   op: {
-    kind: ["文本", "attack / defense / trail / supply / fire，必填"], pts: ["[lon, lat][]", "至少两点，必填"], side: ["文本", "派系 id，决定颜色"], troop: ["文本", "哪支部队"], label: ["文本", "写在线旁"], w: ["数", "粗细，1–8"],
+    id: ["文本", "可以不写，打开时补"], kind: ["文本", "attack / defense / trail / supply / fire，必填"], pts: ["[lon, lat][]", "至少两点，必填"], side: ["文本", "派系 id，决定颜色"], troop: ["文本", "哪支部队"], label: ["文本", "写在线旁"], w: ["数", "粗细，1–8"],
     dash: ["true", "虚线：佯动、撤退、推断"], reverse: ["true", "掉头：防线的齿、补给与开火的方向"], ...TIMED
   },
   unit: {

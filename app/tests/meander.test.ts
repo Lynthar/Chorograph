@@ -103,7 +103,7 @@ describe("曲流：叠加层渐入、水面与拾取", () => {
     const apex = px(G.pts[k]), under = px([G.m!.M.bx[k], G.m!.M.by[k]]);
     const far = Math.min(...G.pts.map(p => Math.hypot(px(p)[0] - under[0], px(p)[1] - under[1])));
     assert.ok(far > 12, `前提：弯顶下的底线位置离曲线 ${far.toFixed(1)} px（走廊半宽 ${(0.4 / 100 / dpp / 2 + 4).toFixed(1)} px）`);
-    assert.strictEqual(pickEdge(cam, flat, w, 0, apex[0], apex[1])?.edge, e, "弯顶");
+    assert.strictEqual(pickEdge(cam, flat, w, 0, apex[0], apex[1]), e, "弯顶");
     assert.strictEqual(pickEdge(cam, flat, w, 0, under[0], under[1]), null, "底线上");
   });
 });

@@ -122,6 +122,7 @@ export interface Faction extends Timed {
 /** 作战线：攻势线与防线只在战略图上新画（挂在战役事件点上）；防线、轨迹与补给线在战术图上是独立的线（world.ops）。
     旧战术图里挂在事件点上的攻势线照旧显示、能删、不能改 */
 export interface Op extends Timed {
+  id?: string;      // 同 Edge.id
   kind: "attack" | "defense" | "trail" | "supply" | "fire";   // supply＝补给线：只是标注，画线方向＝补给流向，不判通断；fire＝开火线：画线方向＝射击方向（两种都用 reverse 掉头）
   pts: [number, number][];
   side?: string | null; troop?: string; label?: string; w?: number; reverse?: boolean;
@@ -164,6 +165,7 @@ export interface WorldNode extends Timed {
 export interface NodeRange { 名称?: string; km: number; fire?: "direct" | "arc"; arcDeg?: number }
 
 export interface Edge extends Timed {
+  id?: string;                 // 存档里可以不写，打开与入库时补（core/world.normalizeWorld）；选中、撤销后找回与删改都按它认
   from?: string; to?: string;  // 连两个地点的边必填；自由折线用 pts、两端皆无
   pts?: [number, number][];    // 自由折线（[lon,lat]…，各线型都能用，有它就不看 from/to）：河流经 Chaikin 柔化，其余原样折线
   type: "road" | "rail" | "river" | "trade" | "wall";   // rail=轨道（铁路一类）、wall=工事（壁垒/长城/堑壕/岸线）；只有 road 进寻路

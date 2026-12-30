@@ -21,18 +21,18 @@ function segDist(px: number, py: number, ax: number, ay: number, bx: number, by:
 
 /** 连线拾取：道路/轨道/商路/工事距线段 < 6px；河流走廊随渲染河宽（半宽+4px，下限 6——宽河点在河面即可选中，
     与 riverWpx 绘制同源，同 pickOp 容差随线宽之例）。多条命中取距中轴最近者。
-    按拷贝重投影；河流曲流按端点弦近似。返回下标供选中模型引用 */
+    按拷贝重投影；河流曲流按端点弦近似 */
 export function pickEdge(
   cam: Camera, meta: Meta | undefined, world: World, yearNow: number,
   x: number, y: number, layers?: Record<string, boolean>
-): { edge: Edge; idx: number } | null {
+): Edge | null {
   // 首个命中优先（同 render/overlay 与 core/grid.roadCellSet）：重复 id 的档上拾取与绘制须指同一对象
   const byId = new Map<string, WorldNode>();
   for (const n of world.nodes) if (!byId.has(n.id)) byId.set(n.id, n);
-  let best: { edge: Edge; idx: number } | null = null, bd = Infinity;
+  let best: Edge | null = null, bd = Infinity;
   for (const shift of visibleWorldCopies(cam, meta)) {
     const c2: Camera = { ...cam, lonShift: shift };
-    world.edges.forEach((e, idx) => {
+    world.edges.forEach(e => {
       /* 未知线型（手编档/他人分享档的自由字符串）drawEdges 一律不画，这里必须同门——否则
          图上什么都没有却悬停得中、点得中，破「拾取绘制同源」；那条隐形命中曾把未转义的
          type 原文送进 #tip 的 innerHTML。要改这条数据得走搜索框选中→检查器，不从画布走。 */
@@ -47,7 +47,7 @@ export function pickEdge(
         for (let k = 1; k < pp.length; k++) {
           if (sh && !riverDrawn((sh.px[k - 1] + sh.px[k]) / 2)) continue;   // 缩小到细得不画的河段：看不见的不许点得中
           const d = segDist(x, y, pp[k - 1][0], pp[k - 1][1], pp[k][0], pp[k][1]), tk = sh ? Math.max(6, (sh.px[k - 1] + sh.px[k]) / 4 + 4) : tol;
-          if (d < tk && d < bd) { bd = d; best = { edge: e, idx }; }
+          if (d < tk && d < bd) { bd = d; best = e; }
         }
         return;
       }
@@ -56,37 +56,34 @@ export function pickEdge(
       if (!a || !b) return;
       const sp = projectSeq(c2, [{ lon: a.lon, lat: a.lat }, { lon: b.lon, lat: b.lat }]);
       const d = segDist(x, y, sp[0][0], sp[0][1], sp[1][0], sp[1][1]);
-      if (d < tol && d < bd) { bd = d; best = { edge: e, idx }; }
+      if (d < tol && d < bd) { bd = d; best = e; }
     });
   }
   return best;
 }
 
 /** 作战线拾取（可见规则与 drawOps 一致：独立的线按时段、选中的那条恒在，事件点上的按事件当年或事件被选中）；命中容差随线宽。
-    对齐旧 pickOpD——arrows 图层关闭则不拾取。返回 {evId,i}，独立的线 evId＝null。 */
+    对齐旧 pickOpD——arrows 图层关闭则不拾取。 */
 export function pickOp(
   cam: Camera, meta: Meta | undefined, world: World, yearNow: number,
-  x: number, y: number, layers?: Record<string, boolean>, selId?: string | null, opSel?: { evId: string | null; i: number } | null
-): { evId: string | null; i: number } | null {
+  x: number, y: number, layers?: Record<string, boolean>, selId?: string | null, opSelId?: string | null
+): Op | null {
   if (layers && layers.arrows === false) return null;
-  let best: { evId: string | null; i: number } | null = null, bd = Infinity;
+  let best: Op | null = null, bd = Infinity;
   for (const shift of visibleWorldCopies(cam, meta)) {
     const c2: Camera = { ...cam, lonShift: shift };
-    const near = (op: Op, evId: string | null, i: number): void => {
+    const near = (op: Op): void => {
       const pp = projectSeq(c2, op.pts);
       const tol = Math.max(7, (op.w || 3) / 2 + 5);
       for (let k = 1; k < pp.length; k++) {
         const d = segDist(x, y, pp[k - 1][0], pp[k - 1][1], pp[k][0], pp[k][1]);
-        if (d < tol && d < bd) { bd = d; best = { evId, i }; }
+        if (d < tol && d < bd) { bd = d; best = op; }
       }
     };
-    (world.ops || []).forEach((op, i) => { if (activeAt(op, yearNow) || (opSel && opSel.evId == null && opSel.i === i)) near(op, null, i); });
+    (world.ops || []).forEach(op => { if (activeAt(op, yearNow) || (opSelId != null && op.id === opSelId)) near(op); });
     for (const ev of world.nodes) {
       if (ev.type !== "event" || !ev.ops) continue;
-      ev.ops.forEach((op, i) => {
-        if (!opVisibleAt(ev, op, yearNow) && ev.id !== selId) return;   // 与 drawOps 同规则（分相位）
-        near(op, ev.id, i);
-      });
+      ev.ops.forEach(op => { if (opVisibleAt(ev, op, yearNow) || ev.id === selId) near(op); });   // 与 drawOps 同规则（分相位）
     }
   }
   return best;

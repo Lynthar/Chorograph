@@ -14,7 +14,7 @@ import type { Decor, Edge, Faction, TrackPt, Unit, World, WorldNode } from "../c
 import { detectedBy, type VisMask } from "../core/viewshed.ts";
 import { rangeNodes } from "../render/factions.ts";
 import type { SightRes } from "../worker/routeProto.ts";
-import { clearOpSel, commitEdit, parseWhenInput, pickFaction, readOnlySig, deleteDecorAt, deleteEdgeIdx, deleteFactionAt, deleteNodeAt, deleteUnitAt, inspEditSig, isTacSig, modeSig, mutateWorld, routePtsSig, routeResSig, selectOp, selDecor, selEdge, selFaction, selMulti, selMultiDecor, selNode, selSig, selTurnSig, selUnit, setMode, showToast, noteFormWarn, tacReqSig, unitLegsSig, visMaskSig, detectSig, visFailSig, worldSig, yearSig, selWaterSig, watersSig } from "../app/state.ts";
+import { clearOpSel, commitEdit, parseWhenInput, pickFaction, readOnlySig, deleteDecorAt, deleteEdgeAt, deleteFactionAt, deleteNodeAt, deleteUnitAt, inspEditSig, isTacSig, modeSig, mutateWorld, routePtsSig, routeResSig, selectOp, selDecor, selEdge, selFaction, selMulti, selMultiDecor, selNode, selSig, selUnit, setMode, showToast, noteFormWarn, tacReqSig, unitLegsSig, visMaskSig, detectSig, visFailSig, worldSig, yearSig, selWaterSig, watersSig } from "../app/state.ts";
 import { elevUnitM } from "../core/elev.ts";
 import { inFrame, mapFrame } from "../core/frame.ts";
 import { waterKm2, type WaterHit } from "../core/waters.ts";
@@ -173,7 +173,7 @@ function NodeCard({ n, world }: { n: WorldNode; world: World }) {
       {isBattle && (n.ops || []).length > 0 && (
         <div class="hist"><div class="h">作战线 · 点击＝选中开悬浮框</div>
           {n.ops!.map((op, i) => (
-            <button key={i} class="seg3 tr" onClick={() => selectOp(n.id, i)}>
+            <button key={i} class="seg3 tr" onClick={() => selectOp(op.id!)}>
               <i style={{ background: (op.side && (world.factions.find(x => x.id === op.side)?.color)) || "#c0453a" }} />
               <span class="nm">{op.kind === "defense" ? "🛡" : "⚔"} {op.troop || op.label || `作战线 ${i + 1}`}</span>
               {(op.since != null || op.until != null) &&
@@ -246,7 +246,7 @@ function FactionCard({ f, world }: { f: Faction; world: World }) {
   );
 }
 
-function EdgeCard({ e, idx, world }: { e: Edge; idx: number; world: World }) {
+function EdgeCard({ e, world }: { e: Edge; world: World }) {
   const tac = isTacSig.value;
   const cal = calOf((world.meta || {}).calendar);
   const st = tget(EDGE_STYLE, e.type) || { color: "#888", w: 2, 名: e.type };
@@ -255,9 +255,8 @@ function EdgeCard({ e, idx, world }: { e: Edge; idx: number; world: World }) {
   const own = e.type === "rail" && e.faction ? world.factions.find(f => f.id === e.faction) : undefined;
   const len = free ? polylineKm(world.meta, e.pts!) : (a && b ? edgeLenKm(world.meta, a, b, e.type, (e.from || "") + (e.to || "")) : 0);
   if (editingNow()) {
-    return <><CardHead title={`编辑 · ${e.名称 || st.名}`} /><EdgeForm key={selTurnSig.value} e={e} idx={idx} /></>;
+    return <><CardHead title={`编辑 · ${e.名称 || st.名}`} /><EdgeForm key={e.id} e={e} /></>;
   }
-  const del = () => deleteEdgeIdx(idx);
   return (
     <>
       <CardHead title={e.名称 || (free ? st.名 : `${a ? a.名称 : e.from} — ${b ? b.名称 : e.to}`)} />
@@ -277,7 +276,7 @@ function EdgeCard({ e, idx, world }: { e: Edge; idx: number; world: World }) {
       {typeof e.note === "string" && e.note && <div class="sub" style={{ lineHeight: 1.7 }}>{e.note}</div>}
       <div class="in-actions">
         {canWrite() && <button class="bt tr" onClick={() => { inspEditSig.value = true; }}>编辑连线</button>}
-        {canWrite() && <button class="bt danger-ghost tr" onClick={del}>删除连线</button>}
+        {canWrite() && <button class="bt danger-ghost tr" onClick={() => deleteEdgeAt(e.id!)}>删除连线</button>}
       </div>
     </>
   );
@@ -685,7 +684,7 @@ export function InfoPanel() {
   const multiDecors = world ? selMultiDecor(world, sel) : [];
   if (!world || (!n && !e && !f && !u && !d && !q && !multi.length && !multiUnits.length && !multiDecors.length)) return null;   // 无选中＝检查器收起（Inspector 壳控制）
   return n ? <NodeCard n={n} world={world} />
-    : e ? <EdgeCard e={e} idx={(sel as { idx: number }).idx} world={world} />
+    : e ? <EdgeCard e={e} world={world} />
     : f ? <FactionCard f={f} world={world} />
     : u ? <UnitCard u={u} world={world} />
     : d ? <DecorCard d={d} world={world} />

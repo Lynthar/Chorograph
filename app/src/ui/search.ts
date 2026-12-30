@@ -9,7 +9,7 @@ import type { Edge, Faction, World, WorldNode } from "../core/types.ts";
 export type Hit =
   | { kind: "node"; ref: WorldNode; label: string; sub: string }
   | { kind: "faction"; ref: Faction; label: string; sub: string }
-  | { kind: "edge"; ref: Edge; idx: number; label: string; sub: string }
+  | { kind: "edge"; ref: Edge; label: string; sub: string }
   | { kind: "water"; ref: { lon: number; lat: number }; label: string; sub: string };
 
 /** 按名字（地点另按双链）搜，至多九项 */
@@ -25,9 +25,9 @@ export function searchAll(w: World | null, q: string, waters: Waters | null = nu
     if ((f.名称 || "").toLowerCase().includes(q))
       R.push({ kind: "faction", ref: f, label: f.名称 || f.id, sub: "派系" });
   });
-  w.edges.forEach((e, i) => {
+  w.edges.forEach(e => {
     if (e.名称 && e.名称.toLowerCase().includes(q))
-      R.push({ kind: "edge", ref: e, idx: i, label: e.名称, sub: (tget(EDGE_STYLE, e.type) || {}).名 || "" });
+      R.push({ kind: "edge", ref: e, label: e.名称, sub: (tget(EDGE_STYLE, e.type) || {}).名 || "" });
   });
   if (waters) for (const x of namedWaters(w.meta, waters))
     if (x.name.toLowerCase().includes(q)) R.push({ kind: "water", ref: x, label: x.name, sub: waters.bodies.sea[x.b] ? "海" : "湖" });
@@ -55,5 +55,5 @@ export function landing(w: World, r: Hit, T: number): { fly?: { lon: number; lat
   }
   if (r.kind === "faction") return { sel: { kind: "faction", id: r.ref.id }, year };
   const e = r.ref, a = w.nodes.find(n => n.id === e.from), b = w.nodes.find(n => n.id === e.to);
-  return { fly: Array.isArray(e.pts) && e.pts.length >= 2 ? midOf(e.pts) : a && b ? { lon: (a.lon + b.lon) / 2, lat: (a.lat + b.lat) / 2 } : undefined, sel: { kind: "edge", idx: r.idx }, year };
+  return { fly: Array.isArray(e.pts) && e.pts.length >= 2 ? midOf(e.pts) : a && b ? { lon: (a.lon + b.lon) / 2, lat: (a.lat + b.lat) / 2 } : undefined, sel: { kind: "edge", id: e.id! }, year };
 }

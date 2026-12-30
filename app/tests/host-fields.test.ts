@@ -8,7 +8,7 @@ import { landWorld } from "../src/shell/orchestrate.ts";
 import { applyUplift, foldIntoErosion, paintHeightPath, paintTerrainPath, paintUpliftPath } from "../src/app/editops.ts";
 import { genRiverEdges, genRiverEdgesOf, normalizeWorld } from "../src/core/world.ts";
 import { gridGeom } from "../src/core/grid.ts";
-import { beginStroke, canUndoSig, cellsVerSig, deleteEdgeIdx, editVerSig, endStroke, erodePhaseSig, gridVerSig, erodeDownSig, mutateWorld, readOnlySig, redoWorld, ruleFieldSig, undoWorld, worldSig, yearSig } from "../src/app/state.ts";
+import { beginStroke, canUndoSig, cellsVerSig, deleteEdgeAt, editVerSig, endStroke, erodePhaseSig, gridVerSig, erodeDownSig, mutateWorld, readOnlySig, redoWorld, ruleFieldSig, undoWorld, worldSig, yearSig } from "../src/app/state.ts";
 import type { ShellCtx } from "../src/shell/ctx.ts";
 import { baseElev, waterSurface, type ElevField } from "../src/core/elev.ts";
 import { erodeKey, type ErodeInput } from "../src/core/erode.ts";
@@ -1267,13 +1267,13 @@ describe("中尺度阶段（host）", () => {
     M.answer(0); await flush(); await tick(100);
     const want = genRiverEdgesOf(ctx.meta, gen2Meso(ctx.meta, gridGeom(ctx.meta)).rivers, undefined), gen = worldSig.value!.edges.filter(e => e.gen);
     assert.ok(want.length > 5);
-    assert.deepStrictEqual(gen, want, "带标记的河换成中尺度抽的");
+    assert.deepStrictEqual(noIds(gen), want, "带标记的河换成中尺度抽的");
     assert.ok(worldSig.value!.edges.some(e => !e.gen && e.pts![0][0] === 100), "手画的留着");
     isEq(canUndoSig.value, undo0, "不推撤销：河是场的函数，撤销换回旧场、河跟着换回");
     const v = editVerSig.value;
     host.rebuild(); await flush(); await tick(100);
     isEq(editVerSig.value, v, "同一份再核：零写入（开图不白存一次）");
-    deleteEdgeIdx(worldSig.value!.edges.indexOf(gen[0]));
+    deleteEdgeAt(gen[0].id!);
     host.rebuildIfNeeded(); await flush();
     isEq(worldSig.value!.edges.filter(e => e.gen).length, gen.length - 1, "删掉的不回来");
   });
@@ -1324,6 +1324,7 @@ describe("中尺度阶段（host）", () => {
     isEq(editVerSig.value, v + 1, "挪滑杆只有它自己那一笔，河不跟着写");
     isEq(M2.st.uq.length, 0, "没有中尺度场：不要重抽单");
   });
+  const noIds = (es: World["edges"]): World["edges"] => es.map(({ id, ...e }) => { assert.ok(id, "图上的河都有 id"); return e; });   // 新抽的还没有 id
   const oldGenRiver = (): World["edges"][number] => ({ type: "river", pts: [[90, 30], [91, 31]], widthM: 50, gen: true });
   it("车道头一回没有结果：复位再要一次、侵蚀照旧等；到了照常换场换河，不报不可用", async (t) => {
     const warn = t.mock.method(console, "warn", () => {});
@@ -1343,7 +1344,7 @@ describe("中尺度阶段（host）", () => {
     assert.ok(ctx.grid!.meso, "到了换上中尺度");
     isEq(seen.erodes, 1);
     isEq(erodeDownSig.value, false);
-    assert.deepStrictEqual(worldSig.value!.edges.filter(e => e.gen), genRiverEdgesOf(ctx.meta, gen2Meso(ctx.meta, gridGeom(ctx.meta)).rivers, undefined), "河照常换成中尺度的");
+    assert.deepStrictEqual(noIds(worldSig.value!.edges.filter(e => e.gen)), genRiverEdgesOf(ctx.meta, gen2Meso(ctx.meta, gridGeom(ctx.meta)).rivers, undefined), "河照常换成中尺度的");
   });
   it("复位后又没有结果：报不可用；存档里的河不动、零写入；侵蚀在宏观底上照常落定；同一把键不再要", async (t) => {
     const warn = t.mock.method(console, "warn", () => {});
@@ -1394,7 +1395,7 @@ describe("中尺度阶段（host）", () => {
     await flush(); await tick(100);
     assert.ok(ctx.grid!.meso, "到了换上中尺度");
     isEq(erodeDownSig.value, false);
-    assert.deepStrictEqual(worldSig.value!.edges.filter(e => e.gen), genRiverEdgesOf(ctx.meta, gen2Meso(ctx.meta, gridGeom(ctx.meta)).rivers, undefined), "河换成中尺度的");
+    assert.deepStrictEqual(noIds(worldSig.value!.edges.filter(e => e.gen)), genRiverEdgesOf(ctx.meta, gen2Meso(ctx.meta, gridGeom(ctx.meta)).rivers, undefined), "河换成中尺度的");
     isEq(warn.mock.callCount(), 4, "每次没有结果各响一声");
   });
   /** 让最近一份画抬升单以 null 收场 */

@@ -10,7 +10,7 @@ import { placeUnitLabels, type UnitLabel } from "../src/render/unitlabels.ts";
 import { createLabelField } from "../src/render/labels.ts";
 import { drawOp, opLabelPos, supplyTicks } from "../src/render/edges.ts";
 import { drawUnitUnder, drawUnits } from "../src/render/units.ts";
-import { addOp, applyUnitForm, opsOf, removeFaction, removeOp, setUnitFacing, setUnitWaypointArrow } from "../src/app/editops.ts";
+import { addOp, applyUnitForm, findOp, removeFaction, removeOp, setUnitFacing, setUnitWaypointArrow } from "../src/app/editops.ts";
 import { normalizeWorld } from "../src/core/world.ts";
 import { validateWorld } from "../src/core/validate.ts";
 import type { Meta, Op, Unit, World } from "../src/core/types.ts";
@@ -345,18 +345,17 @@ describe("独立的线（战术图的防线、轨迹与补给线）", () => {
   it("evId＝null 加进 world.ops，删光删键；挂在事件点上的照旧", () => {
     const w = mk([]);
     w.nodes.push({ id: "ev", type: "event", lon: 1, lat: 1 } as World["nodes"][number]);
-    assert.equal(addOp(w, null, "trail", [[1, 1], [2, 2]]), 0);
+    const own = addOp(w, null, "trail", [[1, 1], [2, 2]])!;
     assert.equal(w.ops![0].w, 1.5, "轨迹缺省细");
-    assert.equal(addOp(w, "ev", "attack", [[1, 1], [2, 2]]), 0);
-    assert.equal(opsOf(w, null), w.ops);
-    assert.equal(opsOf(w, "ev"), w.nodes[0].ops);
+    const hung = addOp(w, "ev", "attack", [[1, 1], [2, 2]])!;
+    assert.deepEqual([findOp(w, own), findOp(w, hung), findOp(w, "没有"), findOp(w, null)], [{ op: w.ops![0], ev: null }, { op: w.nodes[0].ops![0], ev: w.nodes[0] }, null, null]);
     assert.equal(addOp(w, "nope", "defense", [[1, 1], [2, 2]]), null);
     w.ops![0].side = "a";
     removeFaction(w, "a");
     assert.equal(w.ops![0].side, null, "删派系也清独立的线上的归属");
-    assert.ok(removeOp(w, null, 0));
+    assert.ok(removeOp(w, own));
     assert.ok(!("ops" in w), "删光删键");
-    assert.equal(removeOp(w, null, 0), false);
+    assert.equal(removeOp(w, own), false);
   });
   it("存档：独立的线照事件点上的线净化，剔光删键；校验报坏成员", () => {
     const raw = { meta: {}, nodes: [], ops: [{ kind: "trail", pts: [[1, 1], [2, "x"], [3, 3]] }, null, { kind: "defense", pts: [[1, 1]] }] };
@@ -364,12 +363,12 @@ describe("独立的线（战术图的防线、轨迹与补给线）", () => {
     const ok = { meta: {}, nodes: [], ops: [{ kind: "trail", pts: [[1, 1], [2, "x"], [3, 3]] }, { kind: "defense", pts: [[1, 1]] }] };
     assert.ok(validateWorld(ok).warnings.some(x => x.path === "ops[1]"));
     const w = normalizeWorld(ok);
-    assert.deepEqual(w.ops, [{ kind: "trail", pts: [[1, 1], [3, 3]] }]);
+    assert.deepEqual(w.ops, [{ id: "op_m0", kind: "trail", pts: [[1, 1], [3, 3]] }]);
     assert.ok(!("ops" in normalizeWorld({ meta: {}, nodes: [], ops: [{ pts: [] }] })));
   });
   it("补给线：缺省细，存档照存，掉头只改记号", () => {
     const w = mk([]);
-    assert.equal(addOp(w, null, "supply", [[1, 1], [2, 2]]), 0);
+    addOp(w, null, "supply", [[1, 1], [2, 2]]);
     assert.equal(w.ops![0].w, 2);
     w.ops![0].reverse = true;
     const back = normalizeWorld(JSON.parse(JSON.stringify(w)));

@@ -9,7 +9,7 @@ const w = {
   nodes: [{ id: "a", type: "city", 名称: "甲城", lon: 10, lat: 20 }, { id: "b", type: "city", 名称: "乙城", lon: 14, lat: 24, since: 50 },
     { id: "e", type: "event", 名称: "甲水之战", year: 30, lon: 11, lat: 21 }, { id: "o", type: "city", 名称: "故都", lon: 1, lat: 1, until: 20 }],
   factions: [{ id: "f", 名称: "甲国", since: 60 }],
-  edges: [{ type: "river", 名称: "甲水", pts: [[0, 0], [1, 0], [10, 0]] }, { type: "road", 名称: "甲道", from: "a", to: "b", since: 70 }, { type: "road", 名称: "断头路", from: "a", to: "没了" },
+  edges: [{ type: "river", 名称: "甲水", pts: [[0, 0], [1, 0], [10, 0]] }, { type: "road", 名称: "甲道", from: "a", to: "b", since: 70 }, { id: "cut", type: "road", 名称: "断头路", from: "a", to: "没了" },
     { type: "wall", 名称: "甲墙", pts: [[5, 5], [5, 5]] }]
 } as unknown as World;
 const hit = (q: string, i = 0) => searchAll(w, q)[i];
@@ -27,7 +27,7 @@ describe("搜索", () => {
   });
   it("找不着端点的连线不飞，照样选中", () => {
     const l = landing(w, hit("断头路"), 0);
-    assert.deepEqual([l.fly, l.sel], [undefined, { kind: "edge", idx: 2 }]);
+    assert.deepEqual([l.fly, l.sel], [undefined, { kind: "edge", id: "cut" }]);
   });
   it("这一刻不在场的，时间轴拨到它在的时候；在场的不动；事件跳到那一年", () => {
     assert.equal(landing(w, hit("乙城"), 0).year, 50);

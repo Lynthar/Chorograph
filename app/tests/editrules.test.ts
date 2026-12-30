@@ -3,7 +3,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import * as S from "../src/app/state.ts";
-import { type EraNew, NEW_FACTION, addEvent, addEventNear, addLabel, addNode, applyEdgeForm, applyFactionForm, applyNodeForm, applyUnitForm, factionPick, hideDecor, paintHeightPath, paintTerrainPath, removeFaction, wipeHeightPath, type TerrainStroke } from "../src/app/editops.ts";
+import { type EraNew, NEW_FACTION, addEvent, addEventNear, addFreeEdge, addLabel, addNode, applyEdgeForm, applyFactionForm, applyNodeForm, applyUnitForm, factionPick, hideDecor, paintHeightPath, paintTerrainPath, removeFaction, wipeHeightPath, type TerrainStroke } from "../src/app/editops.ts";
 import { buildGridCells, type Grid } from "../src/core/grid.ts";
 import { interpolatePath } from "../src/core/brush.ts";
 import { LANDFORM_ORDER, canonComposite, parseComposite } from "../src/core/constants.ts";
@@ -20,7 +20,7 @@ const city = (id: string, o: object = {}): object => ({ id, 名称: id, type: "c
 
 describe("撤销与重做之后的选中", () => {
   const all = (): object => ({ nodes: [city("a"), city("b")], factions: [{ id: "f", 名称: "甲", color: "#111111" }], units: [{ id: "u", lon: 1, lat: 1 }, { id: "v", lon: 2, lat: 2 }], decor: [{ id: "d", lon: 1, lat: 1, kind: "tree", size: 1 }] });
-  const river = (名称: string, x: number): object => ({ type: "river", 名称, pts: [[x, 0], [x, 9]] });
+  const river = (id: string, x: number): object => ({ id, type: "river", pts: [[x, 0], [x, 9]] });
   it("地点、部队、布景、派系：改了再撤、再重做，选中与开着的表单都在；撤到它还没有的时候＝不选", () => {
     for (const [kind, id, list] of [["node", "a", "nodes"], ["unit", "u", "units"], ["decor", "d", "decor"], ["faction", "f", "factions"]] as const) {
       open(all());
@@ -47,43 +47,36 @@ describe("撤销与重做之后的选中", () => {
     S.redoWorld(); S.selSig.value = { kind: "multi", ids: [id] }; S.undoWorld();
     assert.equal(S.selSig.value, null);
   });
-  it("连线没有 id：改的就是它、或它原样挪了位置，认得出；和别的一起变了、有两条一模一样的，认不准就不选", () => {
-    const pick = (idx: number): number => { S.selSig.value = { kind: "edge", idx }; S.inspEditSig.value = true; return S.selTurnSig.value; };
-    open({ edges: [river("一", 1), river("二", 2), river("三", 3)] });
-    let turn = pick(1);
-    S.mutateWorld(w => { w.edges[1].名称 = "改名"; });
-    S.undoWorld();
-    assert.deepEqual([S.selSig.value, S.inspEditSig.value, S.selTurnSig.value, now().edges[1].名称], [{ kind: "edge", idx: 1 }, true, turn, "二"]);
-    S.mutateWorld(w => { w.edges.shift(); });
-    turn = pick(1);
-    S.undoWorld();
-    assert.deepEqual([S.selSig.value, S.inspEditSig.value, S.selTurnSig.value], [{ kind: "edge", idx: 2 }, true, turn], "前面那条回来了：还是「三」");
-    S.mutateWorld(w => { w.edges[0].名称 = "甲"; w.edges[2].名称 = "丙"; });
-    S.undoWorld();
-    assert.equal(S.selSig.value, null);
-    open({ edges: [river("一", 1), river("同", 2), river("同", 2)] });
-    S.mutateWorld(w => { w.edges.splice(1, 1); w.edges.reverse(); });
-    pick(0);
+  it("连线：改了几条、挪了次序、有一模一样的，撤销之后选着的还是那一条；撤到它还没有的时候＝不选", () => {
+    open({ edges: [river("一", 1), river("二", 2), river("同", 2)] });
+    S.selSig.value = { kind: "edge", id: "二" }; S.inspEditSig.value = true;
+    const turn = S.selTurnSig.value, kept = () => assert.deepEqual([S.selSig.value, S.inspEditSig.value, S.selTurnSig.value], [{ kind: "edge", id: "二" }, true, turn]);
+    S.mutateWorld(w => { for (const e of w.edges) e.名称 = "改"; }); S.undoWorld(); kept();
+    S.mutateWorld(w => { w.edges.shift(); w.edges.reverse(); }); kept(); S.undoWorld(); kept(); S.redoWorld(); kept();
+    let id = "";
+    S.mutateWorld(w => { id = addFreeEdge(w, [[1, 1], [2, 2]], "wall").id!; });
+    S.selSig.value = { kind: "edge", id };
     S.undoWorld();
     assert.equal(S.selSig.value, null);
   });
   it("作战线与连线同一条规矩：线还在，悬浮框与挂着它的事件点都留着，再改另记一步；线没了才收", () => {
-    const line = (label: string, x: number): object => ({ kind: "defense", label, pts: [[x, 1], [x, 2]] });
+    const line = (id: string, x: number): object => ({ id, kind: "defense", label: id, pts: [[x, 1], [x, 2]] });
     for (const evId of ["ev", null]) {
       const three = [line("一", 1), line("二", 2), line("三", 3)];
       open(evId ? { nodes: [city("ev", { type: "event", year: 3, ops: three })] } : { nodes: [city("ev")], ops: three });
       const ops = () => (evId ? now().nodes[0].ops : now().ops)!, picked = () => [S.opSelSig.value, S.selSig.value], node = evId ? { kind: "node", id: "ev" } : null;
-      S.selectOp(evId, 1);
+      S.selectOp("二");
       S.opEdit(op => { op.label = "改"; });
-      S.undoWorld(); assert.deepEqual([...picked(), ops()[1].label], [{ evId, i: 1 }, node, "二"]);
-      S.redoWorld(); assert.deepEqual([...picked(), ops()[1].label], [{ evId, i: 1 }, node, "改"]);
+      S.undoWorld(); assert.deepEqual([...picked(), ops()[1].label], ["二", node, "二"]);
+      S.redoWorld(); assert.deepEqual([...picked(), ops()[1].label], ["二", node, "改"]);
       S.opEdit(op => { op.label = "再改"; });
       S.undoWorld(); assert.equal(ops()[1].label, "改", "撤销之后的改动另记了一步");
       S.mutateWorld(w => { w.nodes[0].名称 = "别处"; }); S.undoWorld();
-      assert.deepEqual(S.opSelSig.value, { evId, i: 1 }, "撤的是别处的改动");
-      S.mutateWorld(() => { ops().shift(); }); S.selectOp(evId, 0);
-      S.undoWorld(); assert.deepEqual(S.opSelSig.value, { evId, i: 1 }, "前面那条回来了：还是它");
-      S.mutateWorld(() => { ops().push(line("新", 9) as never); }); S.selectOp(evId, 3);
+      assert.equal(S.opSelSig.value, "二", "撤的是别处的改动");
+      S.mutateWorld(() => { ops().shift(); }); S.opEdit(op => { op.label = "又改"; });
+      assert.deepEqual(ops().map(o => o.label), ["又改", "三"], "前面删了一条，改的还是它");
+      S.undoWorld(); S.undoWorld(); assert.deepEqual([S.opSelSig.value, ops().length], ["二", 3]);
+      S.mutateWorld(() => { ops().push(line("新", 9) as never); }); S.selectOp("新");
       S.undoWorld(); assert.deepEqual(picked(), [null, node], "刚画的那条没了：收起");
     }
   });
@@ -135,13 +128,13 @@ describe("提交：改没改与撤销步", () => {
 });
 
 describe("换选与表单", () => {
-  it("换选别的对象＝表单收起、算一次换选；连线只是下标挪了（前面删了一条）＝还是同一条，表单不收", () => {
-    open({ nodes: [city("a"), city("b")], edges: [1, 2, 3].map(i => ({ type: "river", 名称: "河" + i, pts: [[100, 30], [101, 30 + i]] })) });
-    S.selSig.value = { kind: "edge", idx: 2 }; S.inspEditSig.value = true;
+  it("换选别的对象＝表单收起、算一次换选；前面删了一条连线＝选着的还是同一条，表单不收", () => {
+    open({ nodes: [city("a"), city("b")], edges: [1, 2, 3].map(i => ({ id: "河" + i, type: "river", pts: [[100, 30], [101, 30 + i]] })) });
+    S.selSig.value = { kind: "edge", id: "河3" }; S.inspEditSig.value = true;
     const turn = S.selTurnSig.value;
-    S.deleteEdgeIdx(0);
-    assert.deepEqual([S.selSig.value, S.inspEditSig.value, S.selTurnSig.value], [{ kind: "edge", idx: 1 }, true, turn]);
-    S.selSig.value = { kind: "edge", idx: 1 };
+    S.deleteEdgeAt("河1");
+    assert.deepEqual([S.selEdge(now(), S.selSig.value), S.inspEditSig.value, S.selTurnSig.value], [now().edges[1], true, turn]);
+    S.selSig.value = { kind: "edge", id: "河3" };
     assert.equal(S.inspEditSig.value, true, "重新选中同一条不算换");
     S.selSig.value = { kind: "node", id: "a" };
     assert.deepEqual([S.inspEditSig.value, S.selTurnSig.value], [false, turn + 1]);
