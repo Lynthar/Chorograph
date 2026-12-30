@@ -496,33 +496,23 @@ export async function createTerrainGL(canvas: HTMLCanvasElement, onRestoreFail: 
   let rseg: WebGLTexture | null = null, ridx: WebGLTexture | null = null, rivFor: RiverSet | null = null;
   /* 滩带场纹理（10 号单元）：只在画滩带的帧上建，按场数组的引用换代；不画时绑 1×1 占位 */
   let band: WebGLTexture | null = null, bandFor: Float32Array | null = null;
-  function bandTex(data: Float32Array | null, cols: number, rows: number): void {
-    if (band) gl.deleteTexture(band);
-    band = gl.createTexture();
-    gl.activeTexture(gl.TEXTURE10);
-    gl.bindTexture(gl.TEXTURE_2D, band);
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG32F, data ? cols : 1, data ? rows : 1, 0, gl.RG, gl.FLOAT, data || new Float32Array(2));
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.activeTexture(gl.TEXTURE0);
-    bandFor = data;
-  }
-  function zoneTex(unit: number, t: WebGLTexture | null, w: number, h: number, data: ArrayBufferView, float: boolean): WebGLTexture | null {
-    if (t) gl.deleteTexture(t);
-    const nt = gl.createTexture();
+  /** 在 unit 号单元上建一张 2D 纹理换掉 old，建完回到 0 号单元。linear＝双线性取、边上不绕回；缺省最近点（着色器按格 texelFetch） */
+  function tex2D(unit: number, old: WebGLTexture | null, ifmt: number, w: number, h: number, fmt: number, type: number, data: ArrayBufferView, linear = false): WebGLTexture | null {
+    if (old) gl.deleteTexture(old);
+    const t = gl.createTexture(), flt = linear ? gl.LINEAR : gl.NEAREST;
     gl.activeTexture(gl.TEXTURE0 + unit);
-    gl.bindTexture(gl.TEXTURE_2D, nt);
+    gl.bindTexture(gl.TEXTURE_2D, t);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    if (float) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, w, h, 0, gl.RGBA, gl.FLOAT, data);
-    else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
-    const flt = float ? gl.NEAREST : gl.LINEAR;
+    gl.texImage2D(gl.TEXTURE_2D, 0, ifmt, w, h, 0, fmt, type, data);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, flt);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, flt);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    if (linear) for (const wrap of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, wrap, gl.CLAMP_TO_EDGE);
     gl.activeTexture(gl.TEXTURE0);
-    return nt;
+    return t;
+  }
+  function bandTex(data: Float32Array | null, cols: number, rows: number): void {
+    band = tex2D(10, band, gl.RG32F, data ? cols : 1, data ? rows : 1, gl.RG, gl.FLOAT, data || new Float32Array(2));
+    bandFor = data;
   }
   const U = (n: string) => gl.getUniformLocation(pr!, n);
   /* 分块精修（core/tiles）：块放进纹理数组（6 号单元，一块一层），页表（7 号，R32I）记块号 → 层号；层按 LRU 复用，只给视口里的块，层数见 tileSlotsFor。
@@ -533,20 +523,13 @@ export async function createTerrainGL(canvas: HTMLCanvasElement, onRestoreFail: 
   let slotTile: number[] = [], slotArr: (Float32Array | null)[] = [], slotUse: number[] = [], useTick = 0;
   function placeTileTex(K: number, N: number, nx: number, ny: number): void {
     if (atlas) gl.deleteTexture(atlas);
-    if (page) gl.deleteTexture(page);
-    atlas = gl.createTexture(); page = gl.createTexture();
+    atlas = gl.createTexture();
     gl.activeTexture(gl.TEXTURE6);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, atlas);
     gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.R32F, K, K, N);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.activeTexture(gl.TEXTURE7);
-    gl.bindTexture(gl.TEXTURE_2D, page);
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32I, nx, ny, 0, gl.RED_INTEGER, gl.INT, new Int32Array(nx * ny).fill(-1));
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.activeTexture(gl.TEXTURE0);
+    page = tex2D(7, page, gl.R32I, nx, ny, gl.RED_INTEGER, gl.INT, new Int32Array(nx * ny).fill(-1));
     slotTile = new Array(N).fill(-1); slotArr = new Array(N).fill(null); slotUse = new Array(N).fill(0);
   }
   /** 视口里的块搬进显存并重写页表；块比层多先扩层（重建、全部重传）。扩到封顶也装不下＝false，这一帧整幅不用块 */
@@ -582,22 +565,11 @@ export async function createTerrainGL(canvas: HTMLCanvasElement, onRestoreFail: 
   }
 
   function riverTex(s: RiverSet | null): void {
-    for (const t of [rseg, ridx]) if (t) gl.deleteTexture(t);
     let T = s ? riverTexels(s) : null;
     if (T && Math.max(T.segRows, T.idxRows) > maxTex) { console.warn(`河段纹理 ${RIV_TEX_W}×${Math.max(T.segRows, T.idxRows)} 超出本机纹理上限 ${maxTex}，宽河照旧画成线`); T = null; }
-    const mk = (unit: number, ifmt: number, fmt: number, type: number, rows: number, data: ArrayBufferView): WebGLTexture | null => {
-      const t = gl.createTexture();
-      gl.activeTexture(gl.TEXTURE0 + unit);
-      gl.bindTexture(gl.TEXTURE_2D, t);
-      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-      gl.texImage2D(gl.TEXTURE_2D, 0, ifmt, T ? RIV_TEX_W : 1, rows, 0, fmt, type, data);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-      gl.activeTexture(gl.TEXTURE0);
-      return t;
-    };
-    rseg = mk(8, gl.RGBA32F, gl.RGBA, gl.FLOAT, T ? T.segRows : 1, T ? T.seg : new Float32Array(4));
-    ridx = mk(9, gl.R32I, gl.RED_INTEGER, gl.INT, T ? T.idxRows : 1, T ? T.idx : new Int32Array(1));
+    const w = T ? RIV_TEX_W : 1;
+    rseg = tex2D(8, rseg, gl.RGBA32F, w, T ? T.segRows : 1, gl.RGBA, gl.FLOAT, T ? T.seg : new Float32Array(4));
+    ridx = tex2D(9, ridx, gl.R32I, w, T ? T.idxRows : 1, gl.RED_INTEGER, gl.INT, T ? T.idx : new Int32Array(1));
     rivFor = s; rivOk = !!T;
   }
   let rivOk = false;
@@ -614,8 +586,8 @@ export async function createTerrainGL(canvas: HTMLCanvasElement, onRestoreFail: 
     gl.uniform1i(U("uTaps"), 5); gl.uniform1i(U("uZoneN"), ZONE_N); gl.uniform1i(U("uFloe"), 3);
     riverTex(null); bandTex(null, 1, 1);
     placeTileTex(1, 1, 1, 1); atlasFor = null;   // 占位；块层来了按它的几何重建
-    zw0 = zoneTex(3, null, 1, 1, new Uint8Array(4), false); zw1 = zoneTex(4, null, 1, 1, new Uint8Array(4), false);
-    zlook = zoneTex(5, null, 1, 1, new Float32Array(4), true); zwFor = null; zlKey = null;
+    zw0 = tex2D(3, null, gl.RGBA8, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4), true); zw1 = tex2D(4, null, gl.RGBA8, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4), true);
+    zlook = tex2D(5, null, gl.RGBA32F, 1, 1, gl.RGBA, gl.FLOAT, new Float32Array(4)); zwFor = null; zlKey = null;
     gl.uniform3f(U("uLight"), SHADE_LIGHT[0], SHADE_LIGHT[1], SHADE_LIGHT[2]);
     const comps = allComposites();   // 30 个复合，顺序与 compositeIndex 对齐（旧 8 类落在各自复合上、色/tint 逐位复现）
     gl.uniform3fv(U("uTColor[0]"), comps.flatMap(cc => hexV(terrainProps(cc).color)));
@@ -637,19 +609,9 @@ export async function createTerrainGL(canvas: HTMLCanvasElement, onRestoreFail: 
     if (!s) shrunk.set(f, s = shrinkField(f, Math.ceil(Math.max(f.cols, f.rows) / maxTex)));
     return s;
   };
-  /* 高程场纹理：R=高程。在 1 号单元上建、建完还原到 0 号 */
-  function fieldTex(field: ElevField): FieldTex {
-    const fc = field.cols, fr = field.rows, fd = field.data;
-    const t = gl.createTexture();
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, t);
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, fc, fr, 0, gl.RED, gl.FLOAT, fd);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.activeTexture(gl.TEXTURE0);   // 常规活动纹理还原到 0 号（类型纹理绑定预期）
-    return { tex: t, cols: fc, rows: fr, step: field.step, eroded: field.eroded ? 1 : 0, of: field };
-  }
+  /* 高程场纹理：R=高程 */
+  const fieldTex = (f: ElevField): FieldTex =>
+    ({ tex: tex2D(1, null, gl.R32F, f.cols, f.rows, gl.RED, gl.FLOAT, f.data), cols: f.cols, rows: f.rows, step: f.step, eroded: f.eroded ? 1 : 0, of: f });
   /* 场纹理按 ElevField 引用留用：只换画面场（叠涂改增量、精修）时规则场不动——不留用就是每次多传一份 8 MB 的规则场 */
   const heldTex = (f: ElevField): FieldTex | null => fDisp && fDisp.of === f ? fDisp : fRule && fRule.of === f ? fRule : null;
   const dropFieldTex = (): void => {
@@ -677,7 +639,6 @@ export async function createTerrainGL(canvas: HTMLCanvasElement, onRestoreFail: 
        网格也可能放不进纹理（从高程建的战略图到 3600 列）：每 gk×gk 格取正中一格 */
     const gk = Math.ceil(Math.max(grid.cols, grid.rows) / maxTex), gc = Math.ceil(grid.cols / gk), gr = Math.ceil(grid.rows / gk);
     if (!(tex && grid === texFor && wsurf === texWS)) {
-      if (tex) gl.deleteTexture(tex);
       const data = new Float32Array(gc * gr * 2), mid = gk >> 1;
       for (let r = 0; r < gr; r++) {
         const y = Math.min(grid.rows - 1, r * gk + mid), row = grid.cells[y];
@@ -689,13 +650,7 @@ export async function createTerrainGL(canvas: HTMLCanvasElement, onRestoreFail: 
           data[i + 1] = idx;
         }
       }
-      tex = gl.createTexture();
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, tex);
-      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG32F, gc, gr, 0, gl.RG, gl.FLOAT, data);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      tex = tex2D(0, tex, gl.RG32F, gc, gr, gl.RG, gl.FLOAT, data);
       texFor = grid; texWS = wsurf;
     }
     const nd = heldTex(field) || fieldTex(field);
@@ -796,10 +751,10 @@ export async function createTerrainGL(canvas: HTMLCanvasElement, onRestoreFail: 
       gl.uniform1i(U("uZone"), Z ? 1 : 0);
       if (Z) {
         if (Z.wt !== zwFor) {
-          zw0 = zoneTex(3, zw0, Z.wt.cols, Z.wt.rows, Z.wt.tex0, false); zw1 = zoneTex(4, zw1, Z.wt.cols, Z.wt.rows, Z.wt.tex1, false);
+          zw0 = tex2D(3, zw0, gl.RGBA8, Z.wt.cols, Z.wt.rows, gl.RGBA, gl.UNSIGNED_BYTE, Z.wt.tex0, true); zw1 = tex2D(4, zw1, gl.RGBA8, Z.wt.cols, Z.wt.rows, gl.RGBA, gl.UNSIGNED_BYTE, Z.wt.tex1, true);
           zwFor = Z.wt;
         }
-        if (Z.looks.key !== zlKey) { zlook = zoneTex(5, zlook, ZLOOK_W, ZONE_N, zoneLookTexels(Z.looks), true); zlKey = Z.looks.key; }
+        if (Z.looks.key !== zlKey) { zlook = tex2D(5, zlook, gl.RGBA32F, ZLOOK_W, ZONE_N, gl.RGBA, gl.FLOAT, zoneLookTexels(Z.looks)); zlKey = Z.looks.key; }
         gl.uniform4f(U("uZoneBB"), Z.wt.bb.lonMin - x0, Z.wt.bb.latMin - y0, Z.wt.cols * Z.wt.pd, Z.wt.rows * Z.wt.pd);
       }
       const tOn = !!TL && tw > 0 && residentTiles(TL, viewBB);

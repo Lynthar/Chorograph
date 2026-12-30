@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import { validateWorld } from "../src/core/validate.ts";
 import { normalizeWorld } from "../src/core/world.ts";
 import { packRiv, packSnap, snapField, snapHeights, snapOk } from "../src/core/snap.ts";
-import { GEO_CAPS, scanGeoJSON, simplifyLine } from "../src/core/geojson.ts";
+import { GEO_CAPS, scanGeoJSON } from "../src/core/geojson.ts";
+import { simplifyLine } from "../src/core/geometry.ts";
 import { openTiff, TiffError } from "../src/core/tiff.ts";
 import type { World } from "../src/core/types.ts";
 

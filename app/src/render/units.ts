@@ -5,8 +5,7 @@ import { project, projectSeq, visibleWorldCopies, type Camera } from "../core/pr
 import { kmPerDeg, lonCos } from "../core/geo.ts";
 import { isCmd, isModern, arcDegOf, nodeVisionKm, rangeDirect, unitArrowAt, unitFacingAt, unitFillAt, unitFactionAt, unitFireDirect, unitFireKmAt, unitForce, unitLegAt, unitMainAt, unitMoraleAt, unitPos, radarKmOf, unitRadarKmAt, unitsFillAt, unitsForce, unitShape, unitStateAt, unitVisionKmAt, unitWeightAt, type Leg } from "../core/units.ts";
 import { maskCoverage, maskOutline } from "./maskraster.ts";
-import { segInView, type Pt } from "../core/geometry.ts";
-import { simplifyLine } from "../core/geojson.ts";
+import { segInView, simplifyLine, type Pt } from "../core/geometry.ts";
 import { UNIT_STATUS } from "../core/constants.ts";
 import { flamePath } from "./notemarks.ts";
 import { activeAt, ownerAt } from "../core/time.ts";
@@ -677,39 +676,23 @@ export function pickFacingHandle(cam: Camera, meta: Meta | undefined, world: Wor
 export function pickRangeHandle(cam: Camera, meta: Meta | undefined, world: World, T: number, x: number, y: number,
   unitId: string | null, nodeId: string | null, opts: { fire?: boolean; vision?: boolean } = {}): RingHit | null {
   const fire = opts.fire !== false, vision = !!opts.vision, HIT = 7;   // 缺省与 drawRanges 同源（火力缺省开、视野缺省关），免两边各记一套
-  for (const shift of visibleWorldCopies(cam, meta)) {
-    const c2: Camera = { ...cam, lonShift: shift };
-    if (unitId) {
-      const u = (world.units || []).find(q => q.id === unitId);
-      const p = u ? unitPos(meta, u, T) : null;
-      if (u && p) {
-        const fk = unitFireKmAt(u, T);
-        if (fire && fk > 0) {
-          const [cx, cy, rx, ry] = ringPx(c2, meta, p.lon, p.lat, fk);
-          if (!(rx < 3 && ry < 3) && Math.abs(x - (cx + rx)) <= HIT && Math.abs(y - cy) <= HIT) return { owner: "unit", id: u.id, ring: "range", lon: p.lon, lat: p.lat };
-        }
-        const vk = unitVisionKmAt(u, T);
-        if (vision && vk > 0) {
-          const [cx, cy, rx, ry] = ringPx(c2, meta, p.lon, p.lat, vk);
-          if (!(rx < 3 && ry < 3) && Math.abs(x - (cx - rx)) <= HIT && Math.abs(y - cy) <= HIT) return { owner: "unit", id: u.id, ring: "vision", lon: p.lon, lat: p.lat };
-        }
-      }
-    }
-    const n = nodeId ? world.nodes.find(q => q.id === nodeId) : null;
-    if (n && activeAt(n, T)) {
-      const rs = fire ? n.ranges || [] : [];
-      for (let i = 0; i < rs.length; i++) {
-        const km = +rs[i].km || 0; if (!(km > 0)) continue;
-        const [cx, cy, rx, ry] = ringPx(c2, meta, n.lon, n.lat, km);
-        if (rx < 3 && ry < 3) continue;
-        if (Math.abs(x - (cx + rx)) <= HIT && Math.abs(y - cy) <= HIT) return { owner: "node", id: n.id, ring: i, lon: n.lon, lat: n.lat };
-      }
-      const vk = nodeVisionKm(n);
-      if (vision && vk > 0) {
-        const [cx, cy, rx, ry] = ringPx(c2, meta, n.lon, n.lat, vk);
-        if (!(rx < 3 && ry < 3) && Math.abs(x - (cx - rx)) <= HIT && Math.abs(y - cy) <= HIT) return { owner: "node", id: n.id, ring: "vision", lon: n.lon, lat: n.lat };
-      }
-    }
+  const rings: { hit: RingHit; km: number; side: 1 | -1 }[] = [];
+  const u = unitId ? (world.units || []).find(q => q.id === unitId) : null, p = u && unitPos(meta, u, T);
+  if (u && p) {
+    const at = { owner: "unit" as const, id: u.id, lon: p.lon, lat: p.lat };
+    if (fire) rings.push({ hit: { ...at, ring: "range" }, km: unitFireKmAt(u, T), side: 1 });
+    if (vision) rings.push({ hit: { ...at, ring: "vision" }, km: unitVisionKmAt(u, T), side: -1 });
+  }
+  const n = nodeId ? world.nodes.find(q => q.id === nodeId) : null;
+  if (n && activeAt(n, T)) {
+    const at = { owner: "node" as const, id: n.id, lon: n.lon, lat: n.lat };
+    if (fire) (n.ranges || []).forEach((r, i) => rings.push({ hit: { ...at, ring: i }, km: +r.km || 0, side: 1 }));
+    if (vision) rings.push({ hit: { ...at, ring: "vision" }, km: nodeVisionKm(n), side: -1 });
+  }
+  for (const shift of visibleWorldCopies(cam, meta)) for (const { hit, km, side } of rings) {
+    if (!(km > 0)) continue;
+    const [cx, cy, rx, ry] = ringPx({ ...cam, lonShift: shift }, meta, hit.lon, hit.lat, km);
+    if (!(rx < 3 && ry < 3) && Math.abs(x - (cx + side * rx)) <= HIT && Math.abs(y - cy) <= HIT) return hit;
   }
   return null;
 }

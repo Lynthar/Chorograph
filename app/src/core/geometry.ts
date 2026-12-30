@@ -28,12 +28,7 @@ export function edgeLenKm(
   a: { lon: number; lat: number }, b: { lon: number; lat: number },
   type: string, seed: string
 ): number {
-  if (type === "river") {
-    const pts = meander(a, b, seed);
-    let s = 0;
-    for (let i = 1; i < pts.length; i++) s += distKm(meta, pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1]);
-    return s;
-  }
+  if (type === "river") return polylineKm(meta, meander(a, b, seed));
   return distKm(meta, a.lon, a.lat, b.lon, b.lat);
 }
 /** 折线沿线长 km（自由画河道等自由折线）：逐段累加大圆里程 */
@@ -95,21 +90,47 @@ export function convexHull(pts: Pt[]): Pt[] {
   return lo.concat(up);
 }
 
-/** 折线简化（Ramer–Douglas–Peucker，度空间；逐字对齐旧 rdp）。
-   eps=容差：离首末弦距 ≤ eps 的中间点全部丢弃，否则以最远点递归分治。
-   只作用于新手绘作战线，不触旧存档几何。 */
-export function rdp(pts: Pt[], eps: number): Pt[] {
-  if (pts.length < 3) return pts.slice();
-  const [ax, ay] = pts[0], [bx, by] = pts[pts.length - 1];
-  let dmax = 0, idx = 0;
-  for (let i = 1; i < pts.length - 1; i++) {
-    const dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy || 1;
-    let t = ((pts[i][0] - ax) * dx + (pts[i][1] - ay) * dy) / L2; t = Math.max(0, Math.min(1, t));
-    const d = Math.hypot(pts[i][0] - (ax + dx * t), pts[i][1] - (ay + dy * t));
-    if (d > dmax) { dmax = d; idx = i; }
+/** 抽稀平均每个点最多比几次：正常的折线几十次；一路变窄的锯齿每次只切下一个点，不设限就随点数平方涨 */
+const SIMPLIFY_WORK = 200;
+/**
+ * Douglas–Peucker 抽稀（迭代式，不递归——真实河网单条能有几万点，递归会爆栈）。
+ * 比较次数用完了，剩下的段改成「离上一个留下的点超过容差才留」：点留得多些，偏差仍在容差之内。
+ * @param pts 折线点列
+ * @param tol 容差（与点同单位：导入时是度，掩膜轮廓是位图像素）；≤0 原样返回
+ */
+export function simplifyLine(pts: Pt[], tol: number): Pt[] {
+  const n = pts.length;
+  if (n < 3 || !(tol > 0)) return pts;
+  const keep = new Uint8Array(n);
+  keep[0] = keep[n - 1] = 1;
+  const t2 = tol * tol;
+  const stack: number[] = [0, n - 1];
+  let left = SIMPLIFY_WORK * n;
+  while (stack.length) {
+    const b = stack.pop()!, a = stack.pop()!;
+    if (b - a < 2) continue;
+    if ((left -= b - a) < 0) {
+      for (let i = a + 1, k = a; i < b; i++) { const ex = pts[i][0] - pts[k][0], ey = pts[i][1] - pts[k][1]; if (ex * ex + ey * ey > t2) { keep[i] = 1; k = i; } }
+      continue;
+    }
+    const ax = pts[a][0], ay = pts[a][1], dx = pts[b][0] - ax, dy = pts[b][1] - ay, dd = dx * dx + dy * dy;
+    let best = -1, bd = 0;
+    for (let i = a + 1; i < b; i++) {
+      const px = pts[i][0] - ax, py = pts[i][1] - ay;
+      let d2: number;
+      if (dd > 0) {
+        let t = (px * dx + py * dy) / dd;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        const ex = px - t * dx, ey = py - t * dy;
+        d2 = ex * ex + ey * ey;
+      } else d2 = px * px + py * py;
+      if (d2 > bd) { bd = d2; best = i; }
+    }
+    if (bd > t2 && best > 0) { keep[best] = 1; stack.push(a, best, best, b); }
   }
-  if (dmax <= eps) return [pts[0], pts[pts.length - 1]];
-  return rdp(pts.slice(0, idx + 1), eps).slice(0, -1).concat(rdp(pts.slice(idx), eps));
+  const out: Pt[] = [];
+  for (let i = 0; i < n; i++) if (keep[i]) out.push(pts[i]);
+  return out;
 }
 
 /** Chaikin 闭环平滑：每轮把每条边切成 1/4–3/4 两点 */

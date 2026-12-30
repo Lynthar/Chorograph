@@ -1,7 +1,8 @@
 /* 快照里的河道：把一组河（母图带过来的，或战场模板解出来的）在快照基底上重走一遍，定出每条的谷底线。
    只在生成战术图那一刻跑一次（core/tactical、core/battlefield），结果存进快照；刻谷与展开在 core/snap。 */
 import { carveChannel, chanCells, packRiv, rimFloor, SNAP_RIV_MAX_WORK, SNAP_VALLEY_SLOPE } from "./snap.ts";
-import { rdp } from "./geometry.ts";
+import { simplifyLine } from "./geometry.ts";
+import { Heap } from "./steady.ts";
 import type { BBox, SnapRiv } from "./types.ts";
 
 /** 重走时离原折线最远多少公里（母图半格：再远就不是母图画的那条河了） */
@@ -122,16 +123,7 @@ export function routeRivers(cols: number, rows: number, cellKm: number, z: Float
   for (let c = 0; c < cols; c++) { ring.push(c); if (rows > 1) ring.push((rows - 1) * cols + c); }
   for (let r = 1; r < rows - 1; r++) { ring.push(r * cols); if (cols > 1) ring.push(r * cols + cols - 1); }
   const rcv = new Int32Array(n), fill = new Float32Array(n), seen = new Uint8Array(n), seed = new Uint8Array(n), ok = new Uint8Array(n), dist = new Float32Array(n);
-  const hk = new Float64Array(n), hv = new Int32Array(n);
-  let hn = 0;
-  const less = (a: number, b: number): boolean => hk[a] < hk[b] || (hk[a] === hk[b] && hv[a] < hv[b]);
-  const swap = (a: number, b: number): void => { const k = hk[a], v = hv[a]; hk[a] = hk[b]; hv[a] = hv[b]; hk[b] = k; hv[b] = v; };
-  const push = (key: number, v: number): void => { let i = hn++; hk[i] = key; hv[i] = v; while (i > 0) { const p = (i - 1) >> 1; if (!less(i, p)) break; swap(i, p); i = p; } };
-  const pop = (): number => {
-    const v = hv[0]; hn--;
-    if (hn > 0) { hk[0] = hk[hn]; hv[0] = hv[hn]; let i = 0; for (;;) { const l = 2 * i + 1, r = l + 1; let m = i; if (l < hn && less(l, m)) m = l; if (r < hn && less(r, m)) m = r; if (m === i) break; swap(i, m); i = m; } }
-    return v;
-  };
+  const heap = new Heap(n);
   /* 走廊：到引导格的倒角距离（两趟，权 1 与 √2）不超过 lim 格 */
   const corridor = (guide: number[], lim: number): void => {
     const D = Math.SQRT2;
@@ -191,16 +183,16 @@ export function routeRivers(cols: number, rows: number, cellKm: number, z: Float
     else if (wat[lC]) { for (const i of bodyOf(lC)) seed[i] = 1; any = true; }
     else if (R) { for (const i of R.path) { seed[i] = 1; any = true; } }
     if (!any) seed[lC] = 1;
-    rcv.fill(-1); seen.fill(0); hn = 0;
-    for (let i = 0; i < n; i++) if (seed[i]) { seen[i] = 1; rcv[i] = i; fill[i] = zr[i]; push(zr[i], i); }
-    while (hn > 0) {
-      const i = pop(), r = (i / cols) | 0, c = i - r * cols;
+    rcv.fill(-1); seen.fill(0); heap.n = 0;
+    for (let i = 0; i < n; i++) if (seed[i]) { seen[i] = 1; rcv[i] = i; fill[i] = zr[i]; heap.push(zr[i], i); }
+    while (heap.n > 0) {
+      const i = heap.pop(), r = (i / cols) | 0, c = i - r * cols;
       for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
         const y = r + dy, x = c + dx;
         if ((!dx && !dy) || y < 0 || x < 0 || y >= rows || x >= cols) continue;
         const j = y * cols + x;
         if (seen[j] || !ok[j]) continue;
-        seen[j] = 1; rcv[j] = i; fill[j] = zr[j] > fill[i] ? zr[j] : fill[i]; push(zr[j], j);
+        seen[j] = 1; rcv[j] = i; fill[j] = zr[j] > fill[i] ? zr[j] : fill[i]; heap.push(zr[j], j);
       }
     }
     let st = fC;
@@ -331,7 +323,7 @@ const SNAP_RIVER_SIMPLIFY_CELLS = 0.2;
 export function channelLine(V: Float32Array, { lonMin, latMin }: BBox, step: number): { at: number[]; pts: [number, number][] } {
   const P: [number, number][] = [];
   for (let q = 0; q < V.length >> 2; q++) P.push([V[q * 4], V[q * 4 + 1]]);
-  const idx = new Map(P.map((p, q) => [p, q])), kept = rdp(P, SNAP_RIVER_SIMPLIFY_CELLS);
+  const idx = new Map(P.map((p, q) => [p, q])), kept = simplifyLine(P, SNAP_RIVER_SIMPLIFY_CELLS);
   return { at: kept.map(p => idx.get(p)!), pts: kept.map(p => [+(lonMin + p[0] * step).toFixed(5), +(latMin + p[1] * step).toFixed(5)]) };
 }
 /** 重走出来的一段河线：src＝rivers 的下标；pts 是这张图的经纬；w 逐点水面宽（米） */

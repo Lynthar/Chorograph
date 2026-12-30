@@ -182,8 +182,7 @@ describe("静态守卫：生成链只用四则、开方与整数哈希", () => {
     "core/gen2.ts": ["./constants.ts", "./gen2mesh.ts", "./steady.ts", "./types.ts { DEFAULT_BBOX }"],
     "core/nested.ts": ["./constants.ts", "./gen2.ts", "./gen2mesh.ts", "./steady.ts"],
     "core/snap.ts": ["./constants.ts"],
-    /* rdp 按 Math.hypot 比距离，是这条链上唯一的例外：它只定画出来的河线留哪些折点（容差 0.2 格），底稿与河道不读它的结果 */
-    "core/rivroute.ts": ["./geometry.ts { rdp }", "./snap.ts"],
+    "core/rivroute.ts": ["./geometry.ts { simplifyLine }", "./snap.ts", "./steady.ts"],
     "core/battlefield.ts": ["./constants.ts", "./gen2mesh.ts", "./geo.ts { kmPerDeg }", "./rivroute.ts", "./snap.ts", "./steady.ts", "./util.ts { tget }"]
   };
   const inChain = (f: string, from: string): boolean => Object.hasOwn(CHAIN, path.posix.join(path.posix.dirname(f), from));

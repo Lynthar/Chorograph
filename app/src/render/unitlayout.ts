@@ -2,7 +2,7 @@
    同一上级挨着的前沿线圈成的一组。绘制与拾取共用这一份——点你看得见的那一个。 */
 import { minDppFor, project, visibleWorldCopies, type Camera } from "../core/projection.ts";
 import { footCornersLL, isCmd, unitFacingAt, unitFactionAt, unitFootKmAt, unitOrgAt, unitPos, unitShape, unitWeightAt, type UnitPos } from "../core/units.ts";
-import { pointInPoly } from "../core/geometry.ts";
+import { convexHull, pointInPoly } from "../core/geometry.ts";
 import type { MarkShape, Meta, Unit, World } from "../core/types.ts";
 
 /** 足印够宽才另画前沿线：正面屏宽 ≤ 此值＝只有记号 */
@@ -125,14 +125,6 @@ export const stackStep = (k: UnitStack): number => k.r / 4;
 /** 一摞的外接盒（牌面加右上露出的两层） */
 export const stackBox = (k: UnitStack): Box => { const r = k.r + 1, o = 2 * stackStep(k); return { x0: k.x - r, y0: k.y - r - o, x1: k.x + r + o, y1: k.y + r }; };
 
-function convexHull(pts: [number, number][]): [number, number][] {
-  const p = pts.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  const cross = (o: number[], a: number[], b: number[]): number => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
-  const lo: [number, number][] = [], up: [number, number][] = [];
-  for (const q of p) { while (lo.length >= 2 && cross(lo[lo.length - 2], lo[lo.length - 1], q) <= 0) lo.pop(); lo.push(q); }
-  for (let i = p.length - 1; i >= 0; i--) { const q = p[i]; while (up.length >= 2 && cross(up[up.length - 2], up[up.length - 1], q) <= 0) up.pop(); up.push(q); }
-  return lo.slice(0, -1).concat(up.slice(0, -1));
-}
 /** 凸包自形心往外推 d */
 function inflate(h: [number, number][], d: number): [number, number][] {
   const cx = h.reduce((s, q) => s + q[0], 0) / h.length, cy = h.reduce((s, q) => s + q[1], 0) / h.length;

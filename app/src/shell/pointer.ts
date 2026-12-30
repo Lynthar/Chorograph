@@ -15,7 +15,7 @@ import { bedDepth, elevUnitM, elevSmooth, heightStepM, hovCover } from "../core/
 import { isGen2 } from "../core/gen2.ts";
 import { distKm, geoLon } from "../core/geo.ts";
 import { esc, fmtKm, tget } from "../core/util.ts";
-import { edgeLenKm, polylineKm, rdp } from "../core/geometry.ts";
+import { edgeLenKm, polylineKm, simplifyLine } from "../core/geometry.ts";
 import { pickEdge, pickNode, pickOp, nodesInBox, layerOn } from "../render/overlay.ts";
 import { FACE_HANDLE_PX, pickFacingHandle, pickRangeHandle, unitsInBox, type RingHit } from "../render/units.ts";
 import { pickUnit, unitSelSet, type UnitHit } from "../render/unitlayout.ts";
@@ -852,7 +852,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     if (opStroke) {   // 收笔：RDP 简化后入库并自动选中（<2 点=只点了一下，不成线/河）
       const raw = opStroke.pts, freeTp = opStroke.free; opStroke = null;
       const simp = raw.length >= 2 && world
-        ? rdp(raw, ctx.view.degPerPx * 2.5).map(p => [+p[0].toFixed(4), +p[1].toFixed(4)] as [number, number]) : [];
+        ? simplifyLine(raw, ctx.view.degPerPx * 2.5).map(p => [+p[0].toFixed(4), +p[1].toFixed(4)] as [number, number]) : [];
       if (simp.length >= 2 && freeTp) {            // 自由画线：入库为一条 pts 折线边（无端点），自动选中
         const end = snapNode(e, freeTp);
         if (raw[0]) simp[0] = raw[0];              // 起笔吸附的坐标不许被上面的取整挪开

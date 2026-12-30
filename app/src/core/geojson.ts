@@ -6,7 +6,7 @@ import { paintDims } from "./territory.ts";
 import { inFrame, type Frame } from "./frame.ts";
 import { tget } from "./util.ts";
 import { lonRefOf, mapLon } from "./geo.ts";
-import type { Pt } from "./geometry.ts";
+import { simplifyLine, type Pt } from "./geometry.ts";
 import type { BBox, CalendarCfg, Edge, Faction, Meta, PaintLayer, PaintRuns, WorldNode } from "./types.ts";
 
 /* eslint-disable @typescript-eslint/no-explicit-any -- 入参是任意外部 JSON，宽松索引即语义 */
@@ -277,49 +277,6 @@ export function parseGeoYear(v: unknown, earth: boolean): number | null {
 }
 
 /* —— 折线抽稀 —— */
-
-/** 抽稀平均每个点最多比几次：正常的折线几十次；一路变窄的锯齿每次只切下一个点，不设限就随点数平方涨 */
-const SIMPLIFY_WORK = 200;
-/**
- * Douglas–Peucker 抽稀（迭代式，不递归——真实河网单条能有几万点，递归会爆栈）。
- * 比较次数用完了，剩下的段改成「离上一个留下的点超过容差才留」：点留得多些，偏差仍在容差之内。
- * @param pts 折线点列
- * @param tol 容差（与点同单位：导入时是度，掩膜轮廓是位图像素）；≤0 原样返回
- */
-export function simplifyLine(pts: Pt[], tol: number): Pt[] {
-  const n = pts.length;
-  if (n < 3 || !(tol > 0)) return pts;
-  const keep = new Uint8Array(n);
-  keep[0] = keep[n - 1] = 1;
-  const t2 = tol * tol;
-  const stack: number[] = [0, n - 1];
-  let left = SIMPLIFY_WORK * n;
-  while (stack.length) {
-    const b = stack.pop()!, a = stack.pop()!;
-    if (b - a < 2) continue;
-    if ((left -= b - a) < 0) {
-      for (let i = a + 1, k = a; i < b; i++) if (Math.hypot(pts[i][0] - pts[k][0], pts[i][1] - pts[k][1]) > tol) { keep[i] = 1; k = i; }
-      continue;
-    }
-    const ax = pts[a][0], ay = pts[a][1], dx = pts[b][0] - ax, dy = pts[b][1] - ay, dd = dx * dx + dy * dy;
-    let best = -1, bd = 0;
-    for (let i = a + 1; i < b; i++) {
-      const px = pts[i][0] - ax, py = pts[i][1] - ay;
-      let d2: number;
-      if (dd > 0) {
-        let t = (px * dx + py * dy) / dd;
-        t = t < 0 ? 0 : t > 1 ? 1 : t;
-        const ex = px - t * dx, ey = py - t * dy;
-        d2 = ex * ex + ey * ey;
-      } else d2 = px * px + py * py;
-      if (d2 > bd) { bd = d2; best = i; }
-    }
-    if (bd > t2 && best > 0) { keep[best] = 1; stack.push(a, best, best, b); }
-  }
-  const out: Pt[] = [];
-  for (let i = 0; i < n; i++) if (keep[i]) out.push(pts[i]);
-  return out;
-}
 
 /* —— 多边形栅格化 —— */
 

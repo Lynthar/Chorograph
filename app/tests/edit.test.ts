@@ -977,16 +977,6 @@ describe("派系与涂域", () => {
 });
 
 describe("作战线", () => {
-  it("rdp：共线中间点全丢、离弦远的点保留、eps 阈值分界、<3 点原样副本", async () => {
-    const { rdp } = await import("../src/core/geometry.ts");
-    assert.deepStrictEqual(rdp([[0, 0], [1, 1], [2, 2], [3, 3]], 0.01), [[0, 0], [3, 3]], "共线只剩首末");
-    assert.deepStrictEqual(rdp([[0, 0], [1, 1], [2, 0]], 0.5), [[0, 0], [1, 1], [2, 0]], "尖点离弦=1>eps 保留");
-    assert.deepStrictEqual(rdp([[0, 0], [1, 1], [2, 0]], 2), [[0, 0], [2, 0]], "同尖点 eps=2 时丢弃");
-    const two: [number, number][] = [[0, 0], [1, 1]];
-    const r = rdp(two, 1);
-    assert.deepStrictEqual(r, two);
-    assert.notStrictEqual(r, two, "<3 点返回副本");
-  });
   it("addOp / removeOp：挂事件点 ops[]、返回下标、空则删键、非事件=null", async () => {
     const { addOp, removeOp } = await import("../src/app/editops.ts");
     const w = mkWorld({ nodes: [

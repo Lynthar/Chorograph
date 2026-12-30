@@ -20,24 +20,11 @@ export const tabMapKey = (source: string, mapId: string | null): string | null =
 export const TAB_WARN_OPEN = "这张图在另一个标签页也开着　两边各自保存会互相覆盖";
 export const TAB_WARN_SAVED = "这张图刚在另一个标签页被保存　这里显示的已不是最新";
 
-export interface TabWarned { open: boolean; saved: boolean }
-export interface TabView { tab: string; map: string | null; warned: TabWarned }
-
 /** 广播消息的形状校验（同源但仍可能来自旧版本页面／别的功能） */
-export function isTabMsg(v: unknown): v is TabMsg {
+function isTabMsg(v: unknown): v is TabMsg {
   if (!v || typeof v !== "object") return false;
   const m = v as Record<string, unknown>;
   return (m.t === "open" || m.t === "here" || m.t === "saved") && typeof m.map === "string" && typeof m.tab === "string";
-}
-
-/** 收到一条广播该做什么（纯函数）：他图与自己一律忽略；open 要回应 here 让对方也知道。
-    每类提醒**每张图只弹一次**——自动保存每次编辑都会广播 saved，不去重就成刷屏。 */
-export function onTabMsg(st: TabView, m: TabMsg): { reply?: TabMsg; warn?: string; warned: TabWarned } {
-  if (!st.map || m.map !== st.map || m.tab === st.tab) return { warned: st.warned };
-  if (m.t === "saved")
-    return { warn: st.warned.saved ? undefined : TAB_WARN_SAVED, warned: { ...st.warned, saved: true } };
-  const reply = m.t === "open" ? { t: "here" as const, map: st.map, tab: st.tab } : undefined;
-  return { reply, warn: st.warned.open ? undefined : TAB_WARN_OPEN, warned: { ...st.warned, open: true } };
 }
 
 export interface TabSync {
@@ -49,12 +36,12 @@ export interface TabSync {
   saved(): void;
   /** 开着这张图以来收到过别的标签存它的广播（换图复位） */
   savedElsewhere(): boolean;
-  /** 收到广播（raw 未校验） */
+  /** 收到广播（raw 未校验）：他图与自己发的一律忽略。每类提醒每张图只弹一次——自动保存每次编辑都会广播 saved */
   receive(raw: unknown): void;
 }
 
 export function createTabSync(tab: string, post: (m: TabMsg | TabHello) => void, warn: (text: string) => void): TabSync {
-  const st: TabView = { tab, map: null, warned: { open: false, saved: false } };
+  const st = { map: null as string | null, warned: { open: false, saved: false } };
   return {
     hello() { post({ t: "boot", tab }); },
     setMap(map) {
@@ -66,11 +53,12 @@ export function createTabSync(tab: string, post: (m: TabMsg | TabHello) => void,
     saved() { if (st.map) post({ t: "saved", map: st.map, tab }); },
     savedElsewhere() { return st.warned.saved; },
     receive(raw) {
-      if (!isTabMsg(raw)) return;
-      const act = onTabMsg(st, raw);
-      st.warned = act.warned;
-      if (act.reply) post(act.reply);
-      if (act.warn) warn(act.warn);
+      if (!isTabMsg(raw) || !st.map || raw.map !== st.map || raw.tab === tab) return;
+      if (raw.t === "open") post({ t: "here", map: st.map, tab });
+      const kind = raw.t === "saved" ? "saved" : "open";
+      if (st.warned[kind]) return;
+      st.warned[kind] = true;
+      warn(kind === "saved" ? TAB_WARN_SAVED : TAB_WARN_OPEN);
     }
   };
 }

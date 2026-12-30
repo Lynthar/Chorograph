@@ -5,8 +5,9 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   convertGeoJSON, GEO_CAPS, GEO_LINE_TYPES, guessMapping, guessNodeType, padBBox,
-  parseGeoYear, rasterizeMask, rasterizePolys, scanGeoJSON, simplifyLine, type GeoMapping
+  parseGeoYear, rasterizeMask, rasterizePolys, scanGeoJSON, type GeoMapping
 } from "../src/core/geojson.ts";
+import { simplifyLine } from "../src/core/geometry.ts";
 import { calOf, fmtYear } from "../src/core/calendar.ts";
 import { eachPaintCenter } from "../src/core/territory.ts";
 import { mapFrame } from "../src/core/frame.ts";

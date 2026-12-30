@@ -6,6 +6,7 @@
    改堆序/tie-break 即改平手路径。 */
 import { terrainProps, flattenTerrain, parseComposite } from "./constants.ts";
 import { distKm, shortLon } from "./geo.ts";
+import { polylineKm } from "./geometry.ts";
 import { activeAt } from "./time.ts";
 import { turnLon, type Grid } from "./grid.ts";
 import type { Arm, Meta, World, WorldNode } from "./types.ts";
@@ -138,9 +139,7 @@ export function astar(meta: Meta | undefined, grid: Grid, roads: Set<string> | u
       let k: number | undefined = ek;
       while (k !== undefined) { const r = Math.floor(k / grid.cols), c = k % grid.cols; path.push(cellCenter(grid, r, c)); k = came.get(k); }
       path.reverse();
-      let dist = 0;
-      for (let i = 1; i < path.length; i++) dist += distKm(meta, path[i - 1][0], path[i - 1][1], path[i][0], path[i][1]);
-      return { path, dist };
+      return { path, dist: polylineKm(meta, path) };
     }
     for (const [dr, dc] of dirs) {
       const nr = cur.r + dr, nc = grid.wrap ? (cur.c + dc + grid.cols) % grid.cols : cur.c + dc;
@@ -175,9 +174,7 @@ export function endToEnd(meta: Meta | undefined, res: RouteResult, A: LL, B: LL)
     const last = path[path.length - 1];
     if (!last || last[0] !== q[0] || last[1] !== q[1]) path.push(q);
   }
-  let dist = 0;
-  for (let i = 1; i < path.length; i++) dist += distKm(meta, path[i - 1][0], path[i - 1][1], path[i][0], path[i][1]);
-  return { path, dist };
+  return { path, dist: polylineKm(meta, path) };
 }
 
 /* ── 折合里程：平原上不走路 1 km 记 1 km，别处乘选路用的那份代价（cellCost，官道减半）——选路与耗时同一个量 ── */
