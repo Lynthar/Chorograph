@@ -7,7 +7,7 @@ import { GEO_CAPS } from "../src/core/geojson.ts";
 import { buildGridCells, gridGeom } from "../src/core/grid.ts";
 import { bedDepth, buildSurface, elevBilinear, elevUnitM } from "../src/core/elev.ts";
 import { distKm, geoLon } from "../src/core/geo.ts";
-import { packSnap, snapField, snapOk } from "../src/core/snap.ts";
+import { packSnap, snapField, snapHeights, snapOk } from "../src/core/snap.ts";
 import { terrainProps } from "../src/core/constants.ts";
 import { eachPaintCenter } from "../src/core/territory.ts";
 import { validateWorld } from "../src/core/validate.ts";
@@ -157,6 +157,41 @@ describe("core/demimport：导入高程栅格", () => {
     assert.ok(demFinish(w2, a2, null, "none").filled < d2.sc + d2.sr, "至多最边上那一行一列没有像素");
     const s2 = screen(w2), p = s2.at(11.03, 41.01);
     assert.ok(Math.abs(p.e - (100 + 103 + 41.01)) < 8, JSON.stringify(p));
+  });
+  it("像素与格子不成整倍：每格的高度是这一格的真均值，光滑的坡上没有一格高一格低的波纹；走水的细格同样", () => {
+    const ext: BBox = { lonMin: 10, lonMax: 10.3, latMin: 40, latMax: 40.2 }, z = (lon: number, lat: number): number => 1500 + 6000 * (lon - 10) + 4000 * (lat - 40);   // 每格升 7 与 4 米
+    for (const r of [1.08, 2.13, 3.24]) {
+      const w = demBlankWorld(ext, "tactical", "坡", "2026-12-30", 6371, 0.001), px = demGrid(w, 1e-9).sstep / r, d = demGrid(w, px), dx = px / d.cos, lon0 = d.real.lonMin - 0.4 * dx, lat0 = d.real.latMax + 0.4 * px;
+      const W = Math.ceil((d.real.lonMax - lon0) / dx), H = Math.ceil((lat0 - d.real.latMin) / px), vals = Float64Array.from({ length: W * H }, (_, i) => z(lon0 + (i % W + 0.5) * dx, lat0 - (Math.floor(i / W) + 0.5) * px)), a = demAcc(d, null);
+      demAdd(a, vals, W, H, 0, 0, { lon0, lat0, dx, dy: px, W, H }, null);
+      const m = a.m, low = Float64Array.from(a.low, (v, j) => v / a.lowW![j]);
+      demFinish(w, a, null, "none");
+      const h = snapHeights(w.terrainSnap!), off = (at: ArrayLike<number>, cols: number, rows: number, step: number): number => {
+        let worst = 0;
+        for (let q = 1; q < rows - 1; q++) for (let c = 1; c < cols - 1; c++) worst = Math.max(worst, Math.abs(at[q * cols + c] - z(d.clon + (d.bb.lonMin + (c + 0.5) * step - d.clon) / d.cos, d.bb.latMin + (q + 0.5) * step)));
+        return worst;
+      };
+      const rise = 6000 * d.sstep / d.cos + 4000 * d.sstep, lim = rise / (8 * r * r) + 0.02;   // 只剩半压着的像素里那点坡，不过 1/(8r²) 格
+      assert.ok(off(h, d.sc, d.sr, d.sstep) <= lim, `每格 ${r} 个像素：差 ${off(h, d.sc, d.sr, d.sstep).toFixed(2)} m，至多 ${lim.toFixed(2)}（一格升 ${rise.toFixed(1)}）`);
+      assert.ok(m === Math.floor(r) && off(low, d.sc * m, d.sr * m, d.sstep / m) <= rise * m / (8 * r * r) + 0.02, `走水的细格：差 ${off(low, d.sc * m, d.sr * m, d.sstep / m).toFixed(2)} m`);
+    }
+  });
+  it("像素比走水的细格细一倍以上：走水仍取最低点，窄谷不被抹平；块的先后不影响结果", () => {
+    const ext: BBox = { lonMin: 10, lonMax: 10.3, latMin: 40, latMax: 40.2 }, w0 = demBlankWorld(ext, "tactical", "谷", "2026-12-30", 6371, 0.001), px = demGrid(w0, 1e-9).sstep / 13.3, d = demGrid(w0, px), dx = px / d.cos;
+    const lon0 = d.real.lonMin, lat0 = (d.real.latMax + d.real.latMin) / 2 + 128 * px, W = Math.ceil((d.real.lonMax - lon0) / dx), H = 256, lg = { lon0, lat0, dx, dy: px, W, H }, cut = Math.floor(W / 2) + 0.5;   // 只铺中间一条，其余的格照补
+    const at = (x: number, y: number): number => (Math.abs(x - cut) < 1 ? 700 : 1000) + 0.013 * y + 0.0071 * x;   // 两个像素宽的峡谷
+    const make = (rev: boolean): { w: World; low: number } => {
+      const w = demBlankWorld(ext, "tactical", "谷", "2026-12-30", 6371, 0.001), a = demAcc(d, null), B = 100, todo: [number, number][] = [];
+      for (let y = 0; y < H; y += B) for (let x = 0; x < W; x += B) todo.push([x, y]);
+      for (const [x0, y0] of rev ? todo.reverse() : todo) demAdd(a, Float64Array.from({ length: B * B }, (_, i) => at(x0 + i % B, y0 + Math.floor(i / B))), B, B, x0, y0, lg, null);
+      const row = Math.floor(d.sr / 2) * a.m, cols = d.sc * a.m;
+      assert.strictEqual(a.lowW, null);
+      demFinish(w, a, null, "some");
+      return { w, low: Math.min(...a.low.subarray(row * cols, (row + 1) * cols)) };
+    };
+    const one = make(false), two = make(true);
+    assert.ok(one.low < 760, `谷底 ${one.low.toFixed(0)} m`);
+    assert.deepStrictEqual(two.w.terrainSnap, one.w.terrainSnap);
   });
   it("只靠一条比格还窄的海峡连到大洋的海也是海；不连大洋又深过 −500 m 的盆地当水体，湖面取岸格的低分位", () => {
     const w = demBlankWorld(EXT, "strategic", "s", "2026-11-29", 6371, 0.001), d = demGrid(w, 0.001), st = d.sstep;

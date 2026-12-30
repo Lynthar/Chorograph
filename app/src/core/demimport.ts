@@ -150,53 +150,85 @@ function blockMap(d: DemGrid, bw: number, bh: number, x0: number, y0: number, lg
   return { col, scx, row, scy };
 }
 
-/** 高程的累加：样点格上分「≥0 / <0 / 湖」三份，无数据另计 */
+/** 一排像素各压住哪几格、压在每一格里的占自己几成（整个在一格里＝1）：第 i 个像素的是 at[i] 到 at[i + 1] 之间那几条。edge(i)＝它的左沿在第几格 */
+function spans(n: number, cells: number, edge: (i: number) => number): { at: Int32Array; cell: Int32Array; part: Float64Array } {
+  const at = new Int32Array(n + 1), cell: number[] = [], part: number[] = [];
+  for (let i = 0; i < n; i++) {
+    const p = edge(i), q = edge(i + 1), lo = Math.min(p, q), hi = Math.max(p, q);
+    for (let c = Math.max(0, Math.floor(lo)); c < hi && c < cells; c++) {
+      const f = (Math.min(hi, c + 1) - Math.max(lo, c)) / (hi - lo);
+      if (f > 1e-6) { cell.push(c); part.push(f); }   // 再小的是边对着边时的舍入误差
+    }
+    at[i + 1] = cell.length;
+  }
+  return { at, cell: Int32Array.from(cell), part: Float64Array.from(part) };
+}
+
+/** 高程的累加，都在样点格上。均值按像素压住的面积摊给各格；判海陆的个数与最高最低按像素中心归格。
+    四块并发、先后不定，所以权重也用双精度：单精度的舍入随次序变，同一份文件两次导入会差一厘米 */
 export interface DemAcc {
   d: DemGrid;
   /** 水体掩膜（子格，行主序、行自南起，宽 sc×DEM_SUB）；没给水体＝null */
   lake: Uint8Array | null;
   /** 子格的「湿」票（低于 0 或无数据 +1、不低于 0 −1，饱和在 Int16）：判海在子格上连通，窄海峡才连得上大洋；子格超上限＝null，退回按格 */
   wet: Int16Array | null;
-  n: Int32Array; nd: Int32Array;
-  sP: Float64Array; cP: Int32Array; sN: Float64Array; cN: Int32Array; cZ: Int32Array; sL: Float64Array; cL: Int32Array;
+  /** 像素数：全部、无数据、不高于 0 */
+  n: Int32Array; nd: Int32Array; cN: Int32Array;
+  /** 高于 0（P）、低于 0（N）、湖上（L）的样点按面积的和与面积；恰为 0 的只有面积（Z）。没给水体时湖上两份是空数组 */
+  sP: Float64Array; wP: Float64Array; sN: Float64Array; wN: Float64Array; wZ: Float64Array; sL: Float64Array; wL: Float64Array;
+  /** 不在湖上的样点的最低与最高（没有＝±Infinity），后两份只看高于 0 的 */
   loA: Float32Array; hiA: Float32Array; loP: Float32Array; hiP: Float32Array;
   /** 每个样点格一边几个像素（读的那一层） */
   px: number;
-  /** 推河走水的细格：每个样点格分 m×m 块，low 是块里的最低点（Infinity＝没有样点）；m 随第一块定 */
-  m: number; low: Float32Array;
+  /** 推河走水的细格：每个样点格分 m×m 块，m 随第一块定。lowW 为 null 时 low 是块里的最低点（Infinity＝没有样点）；
+      像素不比块细一倍时最低点跟着像素落在哪里晃，光滑的坡上会走出一排假河，这时改取均值：low 是按面积的和、lowW 是面积 */
+  m: number; low: Float64Array; lowW: Float64Array | null;
 }
 export function demAcc(d: DemGrid, lake: Uint8Array | null): DemAcc {
-  const N = d.sc * d.sr, f = (v: number) => new Float32Array(N).fill(v);
-  return { d, lake, wet: lakeMaskOk(d) ? new Int16Array(N * DEM_SUB * DEM_SUB) : null, n: new Int32Array(N), nd: new Int32Array(N), sP: new Float64Array(N), cP: new Int32Array(N), sN: new Float64Array(N), cN: new Int32Array(N), cZ: new Int32Array(N),
-    sL: new Float64Array(N), cL: new Int32Array(N), loA: f(Infinity), hiA: f(-Infinity), loP: f(Infinity), hiP: f(-Infinity), px: 0, m: 0, low: new Float32Array(0) };
+  const N = d.sc * d.sr, f = (v: number) => new Float32Array(N).fill(v), sum = (n = N) => new Float64Array(n), nL = lake ? N : 0;
+  return { d, lake, wet: lakeMaskOk(d) ? new Int16Array(N * DEM_SUB * DEM_SUB) : null, n: new Int32Array(N), nd: new Int32Array(N), cN: new Int32Array(N),
+    sP: sum(), wP: sum(), sN: sum(), wN: sum(), wZ: sum(), sL: sum(nL), wL: sum(nL), loA: f(Infinity), hiA: f(-Infinity), loP: f(Infinity), hiP: f(-Infinity), px: 0, m: 0, low: sum(0), lowW: null };
 }
 /** 累加一块：vals 行主序 bw×bh，块左上像素在这一层的 (x0, y0) */
 export function demAdd(a: DemAcc, vals: Float64Array, bw: number, bh: number, x0: number, y0: number, lg: LevelGeo, nodata: number | null): void {
-  const { col, scx, row, scy } = blockMap(a.d, bw, bh, x0, y0, lg, DEM_SUB), sc = a.d.sc, lw = sc * DEM_SUB, lake = a.lake, wet = a.wet;
-  a.px = a.d.sstep / lg.dy;
-  if (!a.m) { a.m = Math.max(1, Math.min(flowSplit(a.n.length), Math.floor(a.px))); a.low = new Float32Array(a.n.length * a.m * a.m).fill(Infinity); }
-  const { m, low } = a, fine = blockMap(a.d, bw, bh, x0, y0, lg, m);
-  for (let y = 0; y < bh; y++) {
-    const r = row[y];
-    if (r < 0) continue;
-    const lrow = (r * DEM_SUB + scy[y]) * lw, frow = (r * m + fine.scy[y]) * sc * m;
-    for (let x = 0; x < bw; x++) {
-      const c = col[x];
-      if (c < 0) continue;
-      const i = r * sc + c, v = vals[y * bw + x], li = lrow + c * DEM_SUB + scx[x];
-      a.n[i]++;
-      if (!(v === v) || v === nodata || v > DEM_VALID_M || v < -DEM_VALID_M) { a.nd[i]++; if (wet && wet[li] < 32767) wet[li]++; continue; }
-      if (lake && lake[li]) {
-        a.sL[i] += v; a.cL[i]++;
-        continue;
-      }
-      /* 恰为 0 的不算陆：不少高程产品把海面写成 0，算成陆样点整片海就成了 0 m 的平原。cZ 记其中恰为 0 的个数（它们不给床面） */
-      if (v > 0) { a.sP[i] += v; a.cP[i]++; if (v < a.loP[i]) a.loP[i] = v; if (v > a.hiP[i]) a.hiP[i] = v; if (wet && wet[li] > -32767) wet[li]--; }
-      else { a.sN[i] += v; a.cN[i]++; if (v === 0) a.cZ[i]++; if (wet && wet[li] < 32767) wet[li]++; }
+  const { d, lake, wet } = a, { sc, sr } = d, { col, scx, row, scy } = blockMap(d, bw, bh, x0, y0, lg, DEM_SUB), lw = sc * DEM_SUB;
+  a.px = d.sstep / lg.dy;
+  if (!a.m) {
+    a.m = Math.max(1, Math.min(flowSplit(a.n.length), Math.floor(a.px)));
+    const n = a.n.length * a.m * a.m, mean = a.px < 2 * a.m;
+    a.low = new Float64Array(n).fill(mean ? 0 : Infinity); a.lowW = mean ? new Float64Array(n) : null;
+  }
+  const { m, low, lowW } = a, fine = blockMap(d, bw, bh, x0, y0, lg, m), fw = sc * m, nx = Math.min(bw, lg.W - x0), ny = Math.min(bh, lg.H - y0);
+  /* 每格分 u 份时，像素各压住哪几份 */
+  const lonAt = (i: number): number => (d.clon + (lg.lon0 + (x0 + i) * lg.dx - d.clon) * d.cos - d.bb.lonMin) / d.sstep, latAt = (i: number): number => (lg.lat0 - (y0 + i) * lg.dy - d.bb.latMin) / d.sstep;
+  const cover = (u: number) => ({ X: spans(nx, sc * u, i => lonAt(i) * u), Y: spans(ny, sr * u, i => latAt(i) * u), w: sc * u });
+  const cells = cover(1), subs = lowW && cover(m);
+  const spread = ({ X, Y, w }: ReturnType<typeof cover>, x: number, y: number, v: number, sum: Float64Array | null, area: Float64Array): void => {
+    for (let p = Y.at[y]; p < Y.at[y + 1]; p++) for (let q = X.at[x]; q < X.at[x + 1]; q++) {
+      const j = Y.cell[p] * w + X.cell[q], f = Y.part[p] * X.part[q];
+      area[j] += f;
+      if (sum) sum[j] += v * f;
+    }
+  };
+  for (let y = 0; y < ny; y++) {
+    if (cells.Y.at[y] === cells.Y.at[y + 1]) continue;
+    const r = row[y], lrow = (r * DEM_SUB + scy[y]) * lw, frow = (r * m + fine.scy[y]) * fw;
+    for (let x = 0; x < nx; x++) {
+      if (cells.X.at[x] === cells.X.at[x + 1]) continue;
+      const c = col[x], own = r >= 0 && c >= 0, i = r * sc + c, v = vals[y * bw + x], li = lrow + c * DEM_SUB + scx[x];   // own＝中心落在图幅里
+      if (own) a.n[i]++;
+      if (!(v === v) || v === nodata || v > DEM_VALID_M || v < -DEM_VALID_M) { if (own) { a.nd[i]++; if (wet && wet[li] < 32767) wet[li]++; } continue; }
+      if (own && lake && lake[li]) { spread(cells, x, y, v, a.sL, a.wL); continue; }
+      /* 恰为 0 的不算陆：不少高程产品把海面写成 0，算成陆样点整片海就成了 0 m 的平原。它们也不给床面 */
+      if (v > 0) spread(cells, x, y, v, a.sP, a.wP); else if (v < 0) spread(cells, x, y, v, a.sN, a.wN); else spread(cells, x, y, 0, null, a.wZ);
+      if (subs) spread(subs, x, y, v, low, lowW!);
+      if (!own) continue;
+      if (v > 0) { if (v < a.loP[i]) a.loP[i] = v; if (v > a.hiP[i]) a.hiP[i] = v; if (wet && wet[li] > -32767) wet[li]--; }
+      else { a.cN[i]++; if (wet && wet[li] < 32767) wet[li]++; }
       if (v < a.loA[i]) a.loA[i] = v;
-      const fi = frow + c * m + fine.scx[x];
-      if (v < low[fi]) low[fi] = v;
       if (v > a.hiA[i]) a.hiA[i] = v;
+      const fi = frow + c * m + fine.scx[x];
+      if (!lowW && v < low[fi]) low[fi] = v;
     }
   }
 }
@@ -306,6 +338,8 @@ export interface DemStats { cells: number; sea: number; lake: number; lakesSurfa
  */
 export function demFinish(w: World, a: DemAcc, cover: Uint32Array | null, rivers: DemRivers): DemStats {
   const d = a.d, { sc, sr } = d, N = sc * sr, half = DEM_SUB * DEM_SUB / 2;
+  /* 不在湖上的样点的均值，没有＝NaN */
+  const mean = (i: number): number => (a.sP[i] + a.sN[i]) / (a.wP[i] + a.wN[i] + a.wZ[i]);
   const lakeN = new Uint8Array(N);
   if (a.lake) {
     const lw = sc * DEM_SUB;
@@ -382,7 +416,7 @@ export function demFinish(w: World, a: DemAcc, cover: Uint32Array | null, rivers
     let lo = Infinity;
     for (let k = 0; k < comp.length; k++) {
       const i = comp[k];
-      if (a.cN[i] && a.sN[i] / a.cN[i] < lo) lo = a.sN[i] / a.cN[i];
+      if (a.wN[i]) lo = Math.min(lo, a.sN[i] / (a.wN[i] + a.wZ[i]));
       n4(i, j => { if (!kind[j] && !inland[j] && cand(j)) { inland[j] = 2; comp.push(j); } });
     }
     if (lo < DEM_DRY_MIN_M) for (const i of comp) { kind[i] = LAKE; inland[i] = 1; }
@@ -399,13 +433,12 @@ export function demFinish(w: World, a: DemAcc, cover: Uint32Array | null, rivers
   let noBedSea = 0, filled = 0;
   for (let i = 0; i < N; i++) {
     if (src[i] !== i) { filled++; continue; }
-    if (kind[i] === SEA) { const neg = a.cN[i] - a.cZ[i]; if (neg) hm[i] = a.sN[i] / neg; else noBedSea++; continue; }
-    if (kind[i] === LAKE) continue;
+    if (kind[i] === SEA) { if (a.wN[i]) hm[i] = a.sN[i] / a.wN[i]; else noBedSea++; continue; }
+    if (kind[i] === LAKE || a.loA[i] === Infinity) continue;
     let coast = false;
     n8(i, j => { if (kind[j] === SEA) coast = true; });
-    const useP = coast && a.cP[i] > 0, cnt = useP ? a.cP[i] : a.cP[i] + a.cN[i];
-    if (!cnt) continue;
-    hm[i] = useP ? a.sP[i] / a.cP[i] : (a.sP[i] + a.sN[i]) / cnt; lo[i] = useP ? a.loP[i] : a.loA[i]; hi[i] = useP ? a.hiP[i] : a.hiA[i];
+    const useP = coast && a.loP[i] < Infinity;
+    hm[i] = useP ? a.sP[i] / a.wP[i] : mean(i); lo[i] = useP ? a.loP[i] : a.loA[i]; hi[i] = useP ? a.hiP[i] : a.hiA[i];
     let e: Ecotype = "none";
     if (cover) { let best = 0; for (let k = 0; k < COVER_ECO.length; k++) { const v = cover[i * COVER_ECO.length + k]; if (v > best) { best = v; e = COVER_ECO[k]; } } }
     eco[i] = e;
@@ -424,7 +457,7 @@ export function demFinish(w: World, a: DemAcc, cover: Uint32Array | null, rivers
   for (const comp of comps) {
     lakeCells += comp.length;
     const means: number[] = [];
-    for (const i of comp) if (src[i] === i && a.cL[i]) means.push(a.sL[i] / a.cL[i]);
+    for (const i of comp) if (src[i] === i && a.wL[i]) means.push(a.sL[i] / a.wL[i]);
     means.sort((x, y) => x - y);
     const med = means[means.length >> 1];
     let near = 0;
@@ -444,12 +477,12 @@ export function demFinish(w: World, a: DemAcc, cover: Uint32Array | null, rivers
       let inl = false;
       for (const j of comp) {
         const i = src[j];
-        hm[j] = a.cL[i] ? a.sL[i] / a.cL[i] : inland[i] === 1 && a.cP[i] + a.cN[i] ? (a.sP[i] + a.sN[i]) / (a.cP[i] + a.cN[i]) : NaN;
+        hm[j] = a.wL[i] ? a.sL[i] / a.wL[i] : inland[i] === 1 ? mean(i) : NaN;
         if (inland[i] === 1) inl = true;
       }
       if (inl) {   // 推定的内陆水体：岸格混着水里的深样点，湖面改取岸格里不低于 0 的样点的均值、再取低分位（这类盆地都低于海面）
         const rim: number[] = [];
-        for (const i of comp) n8(i, j => { if (kind[j] === LAND) rim.push(a.cP[j] ? a.sP[j] / a.cP[j] : hm[j]); });
+        for (const i of comp) n8(i, j => { if (kind[j] === LAND) rim.push(a.wP[j] ? a.sP[j] / a.wP[j] : hm[j]); });
         rim.sort((x, y) => x - y);
         if (rim.length) pin(rim[Math.floor(rim.length * INLAND_RIM_Q)]);
       }
@@ -475,10 +508,10 @@ export function demFinish(w: World, a: DemAcc, cover: Uint32Array | null, rivers
   let sea = 0;
   for (let i = 0; i < N; i++) if (kind[i] === SEA) sea++;
   const share = DEM_RIVERS[rivers], r5 = (v: number): number => Math.round(v * 1e5) / 1e5;
-  if (share) {   // 走水看细格里的最低点，窄谷才不断；没有样点的看所在格补上的高程，海岸格里的海不算
+  if (share) {   // 没有样点的细格看所在格补上的高程，海岸格里的海不算
     const m = Math.max(1, a.m), cols = sc * m, rows = sr * m, h = d.sstep / m, z = new Float32Array(cols * rows), wet = new Uint8Array(cols * rows);
     for (let j = 0; j < z.length; j++) {
-      const r = (j / cols) | 0, i = Math.floor(r / m) * sc + Math.floor((j - r * cols) / m), v = a.low[j];
+      const r = (j / cols) | 0, i = Math.floor(r / m) * sc + Math.floor((j - r * cols) / m), v = a.lowW ? a.low[j] / a.lowW[j] : a.low[j];
       wet[j] = kind[i] === SEA ? 1 : kind[i] === LAKE ? 2 : 0;
       z[j] = wet[j] ? 0 : v < Infinity && !(v < 0 && hm[i] > 0) ? v : hm[i];
     }
