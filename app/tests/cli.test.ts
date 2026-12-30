@@ -313,6 +313,29 @@ describe("沿途地形", () => {
       assert.match(say({ ...w, terrainOverrides: [{ lon: 8, lat: 5, t: "mountain", step: 10 }] }), /难走的地方按倍数算/);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
+  it("route 的用时与网页量距同一个算法：半天的路报半天的时，不拿日行程直接除", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "cli-")), f = path.join(dir, "a.json"), w = strat(), k = 100;
+    const go = (km: number, ...o: string[]): string => execFileSync(process.execPath, ["cli/main.ts", "route", f, "4,5", `${(4 + km / k).toFixed(5)},5`, "--speed", "30", ...o], { cwd: ROOT, encoding: "utf8" });
+    try {
+      Object.assign(w.meta, { marchVer: 3 }); writeFileSync(f, JSON.stringify(w));
+      assert.match(go(15), /30 km\/日　4时/); assert.match(go(30), /30 km\/日　8时/); assert.match(go(45), /30 km\/日　1\.2日/);
+      const d = Object.values(JSON.parse(go(30, "--json")).天数 as Record<string, number>);
+      assert.ok(d.length === 1 && Math.abs(d[0] - 1 / 3) < 0.002, `${d}`);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  it("整球图跨 180°：路上过的河报得出，跨线的官道不算压在水上，180° 经线上那一点在图幅里", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "cli-")), f = path.join(dir, "a.json"), w = strat();
+    Object.assign(w.meta, { worldModel: "sphere", planetRadiusKm: 6371, bbox: { lonMin: -180, lonMax: 180, latMin: -60, latMax: 60 }, gridN: 360, marchVer: 3 });
+    w.terrainOverrides = [{ lon: 0, lat: 0, t: "water", step: 340 }];
+    w.nodes[0].lon = 175; w.nodes[0].lat = 5; w.nodes[1].lon = -175; w.nodes[1].lat = 5;
+    w.edges = [{ type: "road", from: "a", to: "b" }, { type: "river", 名称: "界河", pts: [[-177, 20], [-177, -20]] }];
+    try {
+      writeFileSync(f, JSON.stringify(w));
+      const run = (...a: string[]): string => execFileSync(process.execPath, ["cli/main.ts", ...a], { cwd: ROOT, encoding: "utf8" });
+      assert.match(run("route", f, "a", "b"), /过河　界河/); assert.doesNotMatch(run("at", f, "180,0"), /图幅外/);
+      assert.ok(!look(w).some(q => /压在水上/.test(q.msg)));
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
   it("高山单列，不算进平原", () => {
     const w = strat(); w.terrainOverrides = [{ lon: 6, lat: 6, t: "alpine", step: 4 }];
     const s = sceneAt(openWorld(w), 1000), r = computeRoute(s.w.meta, s.g, undefined, s.w, 1000, { lon: 5, lat: 6 }, { lon: 7, lat: 6 }, "land").report!;

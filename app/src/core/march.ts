@@ -3,8 +3,8 @@
 import { fmtBrushKm } from "./brush.ts";
 import { ARM_NAME, terrainProps } from "./constants.ts";
 import { distKm, kmPerDeg } from "./geo.ts";
-import { lonlatToCell, type RouteVia } from "./route.ts";
-import { forcedDayH, marchDayH, unitArm, type Leg, type MarchLeg } from "./units.ts";
+import { lonlatToCell, type ComputedRoute, type MarchRoute, type RouteVia } from "./route.ts";
+import { forcedDayH, marchDayH, marchNeed, unitArm, type Leg, type MarchLeg } from "./units.ts";
 import { tget } from "./util.ts";
 import type { Grid } from "./grid.ts";
 import type { Arm, Meta, TrackPt, Unit } from "./types.ts";
@@ -16,6 +16,14 @@ export interface MarchIssue { uid: string; i: number; t0: number; t1: number; fa
 
 /** 寻路折线只走八个方向，绕得最狠也只比直线长 8.3%；里程超过这个倍数才说得上绕行 */
 const DETOUR_MIN = 1.09;
+
+/** 按折合里程算的那份；旧口径的＝null */
+export const marchOf = (r: ComputedRoute): MarchRoute | null => "eff" in r ? r as MarchRoute : null;
+/** 日行程 v 走完要多久（日）。旧口径照旧的行程账：不足一个日行程按行军时速，超过按日配额——同 marchNeed 里飞行的那一支 */
+export function tierNeed(r: ComputedRoute, v: number): number {
+  const m = marchOf(r);
+  return m ? marchNeed(m.eff, v, m.arm) : marchNeed(r.dist ?? r.straight, v, "air");
+}
 
 /** 航段时长：满 1 日按日、不足 1 日按本历法的时（hpd＝每日时数），dg 位小数 */
 export const fmtDur = (d: number, hpd: number, dg = 1): string => d >= 1 - 1e-9 ? `${+d.toFixed(dg)}日` : `${+(d * hpd).toFixed(dg)}时`;

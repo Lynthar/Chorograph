@@ -3,7 +3,7 @@
 import { yearSpanT } from "../src/core/calendar.ts";
 import { ALL_KINDS, CLIMATE, ECO_ORDER, EDGE_STYLE, EVENT_TYPES, isValidTerrain, LANDFORM_ORDER, NODE_STYLE, OP_KIND, UNIT_STATUS } from "../src/core/constants.ts";
 import { inFrame, mapFrame } from "../src/core/frame.ts";
-import { distKm, geoLon } from "../src/core/geo.ts";
+import { distKm, geoLon, shortLon } from "../src/core/geo.ts";
 import { marchIssues } from "../src/core/march.ts";
 import { paintCellSet, paintStep } from "../src/core/territory.ts";
 import { phasesOf } from "../src/core/time.ts";
@@ -164,11 +164,11 @@ export function lintScene(s: Scene, raw?: unknown): Finding[] {
     const a = byId.get(e.from || ""), b = byId.get(e.to || "");
     return a && b ? [[a.lon, a.lat], [b.lon, b.lat]] : [];
   };
-  /** 沿折线每半格取一点 */
+  /** 沿折线每半格取一点；球面图上跨 180° 的走短边（画出来的就是那一边） */
   const walk = (pts: [number, number][]): [number, number][] => pts.flatMap((q, k): [number, number][] => {
     if (!k) return [q];
-    const p = pts[k - 1], n = Math.min(4000, Math.max(1, Math.ceil(Math.max(Math.abs(q[0] - p[0]), Math.abs(q[1] - p[1])) / (g.step / 2))));
-    return Array.from({ length: n }, (_, t) => [p[0] + (q[0] - p[0]) * (t + 1) / n, p[1] + (q[1] - p[1]) * (t + 1) / n]);
+    const p = pts[k - 1], dx = g.wrap ? shortLon(q[0] - p[0]) : q[0] - p[0], n = Math.min(4000, Math.max(1, Math.ceil(Math.max(Math.abs(dx), Math.abs(q[1] - p[1])) / (g.step / 2))));
+    return Array.from({ length: n }, (_, t) => [p[0] + dx * (t + 1) / n, p[1] + (q[1] - p[1]) * (t + 1) / n]);
   });
   const water = w.edges.filter(e => e.type === "river").map(e => ({ e, pts: ptsOf(e) }));
   let named = 0;

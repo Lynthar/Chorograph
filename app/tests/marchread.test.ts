@@ -1,12 +1,12 @@
 /* 行军读数的文案（ui/marchread）与图上选中部队的航迹标色（render/units）。算账本身在 marchledger.test */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { costNote, dayNote, hasFault, isForced, issueCount, legText, marchKmh, marchOf, pointName, routeText, shiftText, tierNeed } from "../src/ui/marchread.ts";
+import { costNote, dayNote, hasFault, isForced, issueCount, legText, marchKmh, pointName, routeText, shiftText } from "../src/ui/marchread.ts";
 import { FORCED_COLOR, drawUnits } from "../src/render/units.ts";
 import { layoutUnits } from "../src/render/unitlayout.ts";
 import { MARCH_STAMP, marchLegs, unitLegs, type Leg } from "../src/core/units.ts";
 import { computeMarch, computeRoute } from "../src/core/route.ts";
-import { fmtDur, type MarchIssue } from "../src/core/march.ts";
+import { fmtDur, type MarchIssue, marchOf, tierNeed } from "../src/core/march.ts";
 import type { Camera } from "../src/core/projection.ts";
 import type { Grid } from "../src/core/grid.ts";
 import type { Meta, Unit, World } from "../src/core/types.ts";

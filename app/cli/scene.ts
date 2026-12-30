@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { calOf, fmtWhen, parseWhenForm, ymdOverflow, type CalendarSpec } from "../src/core/calendar.ts";
 import { buildSurface, elevSmooth, elevUnitM, upliftCells, type Surface } from "../src/core/elev.ts";
 import { gen2Meso, gen2Uplift, isGen2, riverParams } from "../src/core/gen2.ts";
-import { buildGridCells, gridGeom, roadCellSet, type Grid } from "../src/core/grid.ts";
+import { buildGridCells, gridGeom, roadCellSet, turnLon, type Grid } from "../src/core/grid.ts";
 import { mapLon } from "../src/core/geo.ts";
 import { snapField } from "../src/core/snap.ts";
 import { yearRangeOf, type YearRange } from "../src/core/time.ts";
@@ -66,8 +66,10 @@ export function sceneAt(m: MapFile, T: number, fast = false): Scene {
   return { ...m, T, g, s: buildSurface(w.meta, w.heightOverrides, g, T), U: elevUnitM(w.meta), roads: roadCellSet(w.nodes, w.edges, T, g) };
 }
 
+/** 一点落在哪一格 [行, 列]；图幅外＝null。恰好压在东、北图边上的算最后一格 */
 export const cellOf = (g: Grid, lon: number, lat: number): [number, number] | null => {
-  const c = Math.floor((lon - g.bb.lonMin) / g.step), r = Math.floor((lat - g.bb.latMin) / g.step);
+  const x = (turnLon(g, lon) - g.bb.lonMin) / g.step, y = (lat - g.bb.latMin) / g.step, on = (v: number, n: number): number => Math.abs(v - n) < 1e-6 ? n - 1 : Math.floor(v);
+  const c = on(x, g.cols), r = on(y, g.rows);
   return c >= 0 && r >= 0 && c < g.cols && r < g.rows ? [r, c] : null;
 };
 export const isWater = (t: string): boolean => t === "water" || t.startsWith("water/");

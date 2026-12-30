@@ -27,7 +27,7 @@ description: 用舆图（Chorograph）按描述造地图、改地图、查错和
 4. 往 JSON 里加派系、地点、连线、部队。存盘是一行一个对象，写脚本改或直接改都行。疆域用 `fill territory`，每个时段各涂一整份；以河为界就加 `--by 河名 --side 同岸的地点`。
 5. `chorograph check 图.json`，错误全改掉，提醒逐条看是不是本意。
 6. `chorograph shot 图.json -o 图.png --when … --when …`，**打开图片自己看**：山在不在该在的一边，河有没有接上海，城在不在说的那一岸，字有没有压住。不对就回到第 4 步。
-7. 用户问多远、几天：`chorograph route 图.json 起点 终点`，船加 `--arm water --draft 吃水`。战术图用 `chorograph march 图.json` 看部队赶不赶得到。
+7. 用户问多远、几天：`chorograph route 图.json 起点 终点`，船加 `--arm water --draft 吃水`。用时按网页的算法：陆行一天只走 8 时，`--json` 里的「天数」是历法上的日，走满一天的行程是 0.333。战术图用 `chorograph march 图.json` 看部队赶不赶得到。
 
 ## 交给用户
 

@@ -4,11 +4,11 @@
 import { ARM_NAME, SPEEDS, terrainProps } from "../core/constants.ts";
 import { fmtBrushKm } from "../core/brush.ts";
 import { calOf } from "../core/calendar.ts";
-import { fmtDur } from "../core/march.ts";
+import { fmtDur, marchOf, tierNeed } from "../core/march.ts";
 import { distKm } from "../core/geo.ts";
 import { measureLegs } from "../core/route.ts";
 import { hasBed } from "../core/snap.ts";
-import { costNote, marchOf, pointName, routeText, tierNeed } from "./marchread.ts";
+import { costNote, pointName, routeText } from "./marchread.ts";
 import type { Arm, Meta } from "../core/types.ts";
 import { armSig, draftSig, modeSig, readOnlySig, routeBusySig, routePtsSig, routeResSig, routeStaleSig, setMode, setRailTool, editSubSig, worldSig } from "../app/state.ts";
 

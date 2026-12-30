@@ -7,12 +7,12 @@ import * as S from "../src/app/state.ts";
 import { switchMarch } from "../src/app/settingsform.ts";
 import { blankTacticalWorld } from "../src/core/tactical.ts";
 import { marchStamped, unitLegs } from "../src/core/units.ts";
-import { fmtDur } from "../src/core/march.ts";
+import { fmtDur, marchOf, tierNeed } from "../src/core/march.ts";
 import { kmPerDeg } from "../src/core/geo.ts";
 import { createHost } from "../src/shell/host.ts";
 import { landWorld, wireOrchestration, wireRoute } from "../src/shell/orchestrate.ts";
 import { wireMarchCheck } from "../src/shell/marchcheck.ts";
-import { isForced, issueCount, legText, marchOf, routeText, shiftText, tierNeed } from "../src/ui/marchread.ts";
+import { isForced, issueCount, legText, routeText, shiftText } from "../src/ui/marchread.ts";
 import type { ShellCtx } from "../src/shell/ctx.ts";
 import type { World } from "../src/core/types.ts";
 

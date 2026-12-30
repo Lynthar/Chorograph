@@ -1,11 +1,11 @@
 /* 行军读数的文案：动向、核对行军、量距面板、部队表单、设置里的口径切换同用。
    一份账、一条路线是哪种口径，看它自己带没带新口径的字段（pace / eff）：换过口径后新的到手之前，屏上还是旧的那份 */
 import { fmtBrushKm } from "../core/brush.ts";
-import { SAME_T, VIA_NAME, fmtDur, fmtMarchKm, paceText, type MarchIssue, type MarchShift } from "../core/march.ts";
-import { marchDayH, marchNeed, type Leg, type MarchLeg } from "../core/units.ts";
+import { marchOf, SAME_T, VIA_NAME, fmtDur, fmtMarchKm, paceText, type MarchIssue, type MarchShift } from "../core/march.ts";
+import { marchDayH, type Leg, type MarchLeg } from "../core/units.ts";
 import { FORCED_COLOR } from "../render/units.ts";
 import { dataLon, shownLon } from "../app/editops.ts";
-import type { ComputedRoute, MarchRoute, RoutePoint } from "../core/route.ts";
+import type { ComputedRoute, RoutePoint } from "../core/route.ts";
 import type { Arm, Meta } from "../core/types.ts";
 
 /** 强行军那几行的样子：左边一道黄，字照常——黄字在两套主题上都不够清楚 */
@@ -45,18 +45,11 @@ export const dayNote = (hpd: number): string => `一天按行军${hpd === 24 ? "
 /** 量测点的名字：地点用名称，空地用经纬度。整球图上越过 180° 点下的经度折回来（点本身不折，折了连线就绕地球一圈），经度压过的战术图写真实经度 */
 export const pointName = (meta: Meta, p: RoutePoint): string =>
   p.node ? p.node.名称 || "" : `${+shownLon(meta, dataLon(meta, p.lon)).toFixed(4)}°,${p.lat}°`;
-/** 按折合里程算的那份；旧口径的＝null */
-export const marchOf = (r: ComputedRoute): MarchRoute | null => "eff" in r ? r as MarchRoute : null;
 /** 里程、怎么走的、比直线长多少（两点重合时不报倍数） */
 export function routeText(r: ComputedRoute): string {
   const d = r.dist ?? r.straight, m = marchOf(r);
   const how = r.arm === "air" ? "直飞" : m && m.via === "line" ? "直线" : d > 0 && r.straight > 0 ? `${m ? VIA_NAME[m.via] : ""}迂回 ×${(d / r.straight).toFixed(2)}` : "";
   return fmtBrushKm(d) + (how && ` · ${how}`);
-}
-/** 日行程 v 走完要多久（日）。旧口径照旧的行程账：不足一个日行程按行军时速，超过按日配额——同 marchNeed 里飞行的那一支 */
-export function tierNeed(r: ComputedRoute, v: number): number {
-  const m = marchOf(r);
-  return m ? marchNeed(m.eff, v, m.arm) : marchNeed(r.dist ?? r.straight, v, "air");
 }
 /** 耗时拿什么算的（只陆行说：水行每格一样好走，飞行不看地形）。roads＝图上有没有路 */
 export function costNote(r: ComputedRoute, roads: boolean): string {

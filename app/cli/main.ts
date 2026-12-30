@@ -8,9 +8,9 @@ import { ARM_NAME, isValidTerrain, LANDFORM_ORDER, ECO_ORDER, SPEEDS, terrainPro
 import { DEM_CELLS, demBlankWorld, demGridN, extKm } from "../src/core/demimport.ts";
 import { bedDepth, waterSurface } from "../src/core/elev.ts";
 import { mapFrame, inFrame } from "../src/core/frame.ts";
-import { distKm, geoLon, kmPerDeg, lonCos, mapLon } from "../src/core/geo.ts";
+import { distKm, geoLon, kmPerDeg, lonCos, mapLon, shortLon } from "../src/core/geo.ts";
 import { fitGridN, gridGeom } from "../src/core/grid.ts";
-import { fmtDur, RIVER_FREE } from "../src/core/march.ts";
+import { fmtDur, RIVER_FREE, tierNeed } from "../src/core/march.ts";
 import { computeMarch, computeRoute, shoalCells, withShoals, type MarchRoute } from "../src/core/route.ts";
 import { scaleProfile } from "../src/core/scale.ts";
 import { eachPaintCenter } from "../src/core/territory.ts";
@@ -72,13 +72,13 @@ export function pretty(w: unknown): string {
   });
   return `{\n${body.join(",\n")}\n}\n`;
 }
-/** 这条路跨过哪几条河（按图上画的河线），没起名的写「无名河」 */
-function riversCrossed(w: World, path: [number, number][], T: number): string[] {
-  const side = (p: number[], q: number[], r: number[]): boolean => (q[0] - p[0]) * (r[1] - p[1]) > (q[1] - p[1]) * (r[0] - p[0]);
+/** 这条路跨过哪几条河（按图上画的河线），没起名的写「无名河」。铺满一圈的球面图上路线的经度接着往外数，河段先挪到路边上那一周再比 */
+function riversCrossed(w: World, wrap: boolean, path: [number, number][], T: number): string[] {
+  const by = (x: number, to: number): number => wrap ? to + shortLon(x - to) : x, side = (p: number[], q: number[], r: number[]): boolean => (q[0] - p[0]) * (r[1] - p[1]) > (q[1] - p[1]) * (r[0] - p[0]);
   return w.edges.filter(e => e.type === "river" && activeAt(e, T) && (e.pts || []).some((d, j, all) => j > 0 && path.some((b, i) => {
     if (!i) return false;
-    const a = path[i - 1], c = all[j - 1];
-    return side(a, b, c) !== side(a, b, d) && side(c, d, a) !== side(c, d, b);
+    const a = path[i - 1], c = [by(all[j - 1][0], a[0]), all[j - 1][1]], e = [by(d[0], c[0]), d[1]];
+    return side(a, b, c) !== side(a, b, e) && side(c, e, a) !== side(c, e, b);
   }))).map(e => e.名称 || "无名河");
 }
 /** 给人看的样例：长串的数与成百上千条的涂改只留开头，注明略去多少 */
@@ -319,6 +319,7 @@ const CMDS: Record<string, Cmd> = {
   },
   route: {
     use: "route 图.json 起点 终点", what: "寻路：里程、要走几天、沿途什么地形、经过哪些地方", opts: { when: WHEN, arm: "移动方式 land（缺省）/ water / air", draft: "船的吃水（米），配 --arm water：绕开比它浅的水", speed: "每天走多少公里；不写＝列出几档", path: "JSON 里带上路线的坐标", json: "输出 JSON" },
+    more: "用时和网页的量距、march 命令同一个算法：陆行每天只走一天的三分之一（一天 24 时就是 8 时），走满就歇到第二天。\nJSON 里的「天数」是历法上的日：一天的行程走完是 0.333，两天的是 1.333。",
     run([file, a, b], o) {
       need([file, a, b].filter(Boolean), 3, this.use);
       const m = load(file), s = sceneAt(m, whenIn(m, one(o, "when"))), A = spotOf(m.w, a), B = spotOf(m.w, b), arm = armOf(o), v = num(o, "speed"), draft = num(o, "draft") ?? 0;
@@ -328,13 +329,13 @@ const CMDS: Record<string, Cmd> = {
       const r = (m.w.meta.marchVer ? computeMarch : computeRoute)(m.w.meta, shoal ? withShoals(s.g, shoal) : s.g, s.roads, m.w, s.T, A, B, arm);
       if (r.fail || r.dist == null) { process.exitCode = 1; if (!json(o, { ok: false })) print(`${ARM_NAME[arm]}走不通：${A.name} → ${B.name}${shoal ? `。吃水 ${draft} 米，两头太浅，或者路上没有够深的水` : ""}`); return; }
       const bare = arm === "land" && m.w.meta.marchVer && s.roads.size ? computeMarch(m.w.meta, s.g, undefined, m.w, s.T, A, B, arm).eff : null;
-      const eff = (r as MarchRoute).eff ?? r.dist, slow = bare != null && isFinite(bare) && bare > eff * 1.001 ? bare : null, days = (x: number, per: number): number => +(x / per).toFixed(1), tiers = v ? [{ 名: "", v }] : SPEEDS[arm] || SPEEDS.land;
-      const over = arm === "land" && r.path ? riversCrossed(m.w, r.path, s.T) : [];
-      const res = { ok: true, 起: A.name, 终: B.name, ...(shoal ? { 吃水: draft } : {}), 里程km: Math.round(r.dist), 直线km: Math.round(r.straight), 折合里程km: Math.round(eff), 天数: Object.fromEntries(tiers.map(t => [`${t.名.replace(/[（(].*/, "")}${t.名 ? " " : ""}${t.v} km/日`, days(eff, t.v)])), ...(slow ? { 没有道路时: { 折合里程km: Math.round(slow), 天数: Object.fromEntries(tiers.map(t => [`${t.v} km/日`, days(slow, t.v)])) } } : {}),
+      const eff = (r as MarchRoute).eff ?? r.dist, slow = bare != null && isFinite(bare) && bare > eff * 1.001 ? bare : null, lasts = (v: number, bareEff?: number): number => tierNeed(bareEff == null ? r : { ...r, eff: bareEff } as MarchRoute, v), days = (d: number): number => +d.toFixed(3), tiers = v ? [{ 名: "", v }] : SPEEDS[arm] || SPEEDS.land;
+      const over = arm === "land" && r.path ? riversCrossed(m.w, !!s.g.wrap, r.path, s.T) : [];
+      const res = { ok: true, 起: A.name, 终: B.name, ...(shoal ? { 吃水: draft } : {}), 里程km: Math.round(r.dist), 直线km: Math.round(r.straight), 折合里程km: Math.round(eff), 天数: Object.fromEntries(tiers.map(t => [`${t.名.replace(/[（(].*/, "")}${t.名 ? " " : ""}${t.v} km/日`, days(lasts(t.v))])), ...(slow ? { 没有道路时: { 折合里程km: Math.round(slow), 天数: Object.fromEntries(tiers.map(t => [`${t.v} km/日`, days(lasts(t.v, slow))])) } } : {}),
         沿途地形km: Object.fromEntries(Object.entries(r.report?.terr || {}).sort((x, y) => y[1] - x[1]).map(([t, d]) => [terrainProps(t).名, Math.round(d)])), 途经: (r.report?.via || []).map(n => n.名称 || n.id), ...(has(o, "path") && r.path ? { 路线: r.path.map(q => [lonOut(m.w, q[0]), +q[1].toFixed(4)]) } : {}), ...(over.length ? { 过河: over } : {}) };
       if (json(o, res)) return;
       print(`${res.起} → ${res.终}（${ARM_NAME[arm]}${shoal ? `，吃水 ${draft} 米` : ""}）　里程 ${res.里程km} km，直线 ${res.直线km} km${Math.round(eff) !== res.里程km ? `，折合 ${res.折合里程km} km（${eff < r.dist ? "走道路省下来的" : "难走的地方按倍数算"}），天数按折合的算` : ""}`);
-      Object.entries(res.天数).forEach(([k, d], i) => print(`  ${k}　${fmtDur(d, m.cal.hpd)}${slow ? `（没有道路时 ${fmtDur(days(slow, tiers[i].v), m.cal.hpd)}）` : ""}`));
+      Object.keys(res.天数).forEach((k, i) => print(`  ${k}　${fmtDur(lasts(tiers[i].v), m.cal.hpd)}${slow ? `（没有道路时 ${fmtDur(lasts(tiers[i].v, slow), m.cal.hpd)}）` : ""}`));
       if (Object.keys(res.沿途地形km).length) print(`沿途　${Object.entries(res.沿途地形km).map(([k, d]) => `${k} ${d} km`).join(" · ")}`);
       if (res.途经.length) print(`途经　${res.途经.join(" → ")}`);
       if (over.length) print(`过河　${over.join("、")}（${RIVER_FREE}）`);
