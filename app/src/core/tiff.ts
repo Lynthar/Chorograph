@@ -30,7 +30,8 @@ export interface GeoTiff {
 
 const MAX_TAGS = 4096, MAX_BLOCKS = 4_000_000, MAX_DIM = 4_000_000;
 /** 全部目录里标签值的总个数上限（几十个目录可以指着同一张大块表）与一块的像素数上限（解出来按双精度存，八倍字节） */
-const MAX_VALUES = 4 * MAX_BLOCKS, MAX_BLOCK_PX = 1 << 25;
+const MAX_VALUES = 4 * MAX_BLOCKS;
+export const MAX_BLOCK_PX = 1 << 25;
 /** 不压缩、整幅一条的影像切成每段约这么多像素 */
 const STRIP_PX = 1 << 20;
 /** 用得到的标签：别的不读，文件里挂多大的无关标签都不占内存 */
@@ -91,12 +92,14 @@ async function readIfds(read: TiffRead, size: number): Promise<{ ifds: Ifd[]; le
 function imageOf(t: Map<number, number[] | string>, le: boolean, size: number): TiffImage {
   const num = (k: number, d?: number): number => { const v = t.get(k); if (Array.isArray(v) && v.length) return v[0]; if (d === undefined) throw new TiffError(`缺标签 ${k}`); return d; };
   const W = num(256), H = num(257), spp = num(277, 1), bits = num(258, 1), fmt = num(339, 1), comp = num(259, 1), pred = num(317, 1);
-  if (!(W >= 1 && H >= 1 && W <= MAX_DIM && H <= MAX_DIM)) throw new TiffError("影像尺寸不对");
+  const whole = (v: number, max: number): boolean => Number.isInteger(v) && v >= 1 && v <= max;
+  if (!whole(W, MAX_DIM) || !whole(H, MAX_DIM)) throw new TiffError("影像尺寸不对");
   if (spp !== 1) throw new TiffError(`只认单波段（这个文件有 ${spp} 个波段）`);
   if (![8, 16, 32, 64].includes(bits) || (bits === 64 && fmt !== 3) || ![1, 2, 3].includes(fmt) || (fmt === 3 && bits < 32)) throw new TiffError(`不认的样点类型（${bits} 位、格式 ${fmt}）`);
   if (![1, 5, 8, 32946].includes(comp)) throw new TiffError(`不认的压缩方式（${comp}）：只认不压缩、LZW 与 deflate`);
   if (![1, 2, 3].includes(pred) || (pred === 3 && fmt !== 3)) throw new TiffError(`不认的预测器（${pred}）`);
   const tiled = t.has(322), BW = tiled ? num(322) : W;
+  if (!whole(BW, MAX_DIM) || !whole(tiled ? num(323) : num(278, H), 2 ** 32)) throw new TiffError("分块的尺寸不对");
   let BH = tiled ? num(323) : Math.min(H, num(278, H)), offs = t.get(tiled ? 324 : 273), lens = t.get(tiled ? 325 : 279);
   if (!tiled && comp === 1 && Array.isArray(offs) && Array.isArray(lens) && offs.length === 1 && lens[0] >= W * H * bits / 8) {   // 不压缩、整幅一条：按行切开读，不必一次搬进内存
     const row = W * bits / 8, at = offs[0];
@@ -108,6 +111,7 @@ function imageOf(t: Map<number, number[] | string>, le: boolean, size: number): 
   if (BW * BH > MAX_BLOCK_PX) throw new TiffError(`一块有 ${BW}×${BH} 像素，太大：先用 GDAL 重新分块（gdal_translate -co TILED=YES）`);
   const BX = Math.ceil(W / BW), BY = Math.ceil(H / BH);
   if (!Array.isArray(offs) || !Array.isArray(lens) || offs.length < BX * BY || lens.length < BX * BY || BX * BY > MAX_BLOCKS) throw new TiffError("块表对不上");
+  for (let k = 0; k < BX * BY; k++) if (!(offs[k] >= 0 && lens[k] >= 0)) throw new TiffError("块表坏了：有的块位置是负数或不是数");
   for (let k = 0; k < BX * BY; k++) if (offs[k] + lens[k] > size) throw new TiffError("文件不完整，可能没下载完：高程数据缺了一截");
   return { W, H, bps: bits / 8, fmt, comp, pred, le, BW, BH, BX, BY, strips: !tiled, offs, lens };
 }

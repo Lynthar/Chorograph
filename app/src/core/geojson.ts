@@ -74,9 +74,11 @@ function asLine(cs: unknown, budget: { left: number }): Pt[] {
   return out;
 }
 
-/** 递归收集一个 geometry 的几何（GeometryCollection 就地展开进同一个收集器） */
-function collect(g: any, acc: { pts: Pt[]; lines: Pt[][]; polys: Pt[][][] }, budget: { left: number }): void {
-  if (!g || typeof g !== "object" || budget.left <= 0) return;
+/** GeometryCollection 最多套几层：真实数据一两层，套上千层的一路递归会爆栈 */
+const NEST_MAX = 32;
+/** 递归收集一个 geometry 的几何（GeometryCollection 就地展开进同一个收集器；套得过深的那一截不要） */
+function collect(g: any, acc: { pts: Pt[]; lines: Pt[][]; polys: Pt[][][] }, budget: { left: number }, depth = 0): void {
+  if (!g || typeof g !== "object" || budget.left <= 0 || depth > NEST_MAX) return;
   const t = String(g.type || ""), c = g.coordinates;
   if (t === "Point") { budget.left--; const p = asPt(c); if (p) acc.pts.push(p); }
   else if (t === "MultiPoint") { for (const p of asLine(c, budget)) acc.pts.push(p); }
@@ -90,7 +92,7 @@ function collect(g: any, acc: { pts: Pt[]; lines: Pt[][]; polys: Pt[][][] }, bud
       if (rs.length) acc.polys.push(rs);
     }
   }
-  else if (t === "GeometryCollection" && Array.isArray(g.geometries)) { for (const sub of g.geometries) collect(sub, acc, budget); }
+  else if (t === "GeometryCollection" && Array.isArray(g.geometries)) { for (const sub of g.geometries) collect(sub, acc, budget, depth + 1); }
 }
 
 /** 一份 JSON 里的要素列表：FeatureCollection / 单个 Feature / 裸 geometry / 要素数组都认 */
@@ -276,8 +278,11 @@ export function parseGeoYear(v: unknown, earth: boolean): number | null {
 
 /* —— 折线抽稀 —— */
 
+/** 抽稀平均每个点最多比几次：正常的折线几十次；一路变窄的锯齿每次只切下一个点，不设限就随点数平方涨 */
+const SIMPLIFY_WORK = 200;
 /**
  * Douglas–Peucker 抽稀（迭代式，不递归——真实河网单条能有几万点，递归会爆栈）。
+ * 比较次数用完了，剩下的段改成「离上一个留下的点超过容差才留」：点留得多些，偏差仍在容差之内。
  * @param pts 折线点列
  * @param tol 容差（与点同单位：导入时是度，掩膜轮廓是位图像素）；≤0 原样返回
  */
@@ -288,9 +293,14 @@ export function simplifyLine(pts: Pt[], tol: number): Pt[] {
   keep[0] = keep[n - 1] = 1;
   const t2 = tol * tol;
   const stack: number[] = [0, n - 1];
+  let left = SIMPLIFY_WORK * n;
   while (stack.length) {
     const b = stack.pop()!, a = stack.pop()!;
     if (b - a < 2) continue;
+    if ((left -= b - a) < 0) {
+      for (let i = a + 1, k = a; i < b; i++) if (Math.hypot(pts[i][0] - pts[k][0], pts[i][1] - pts[k][1]) > tol) { keep[i] = 1; k = i; }
+      continue;
+    }
     const ax = pts[a][0], ay = pts[a][1], dx = pts[b][0] - ax, dy = pts[b][1] - ay, dd = dx * dx + dy * dy;
     let best = -1, bd = 0;
     for (let i = a + 1; i < b; i++) {

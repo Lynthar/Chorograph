@@ -15,7 +15,7 @@ import { paintStep } from "../core/territory.ts";
 import { frameBoxPx, frameFitView, frameView, mapFrame, type FrameRect } from "../core/frame.ts";
 import { FAC_PALETTE, outsideCount, pullIntoFrame } from "../app/editops.ts";
 import { phasesIn, phasesOf } from "../core/time.ts";
-import { validateWorld, formatIssues, spanIssue, worldCap, type Issue } from "../core/validate.ts";
+import { validateWorld, formatIssues, spanIssue, worldCap, type Issue, type ValidateResult } from "../core/validate.ts";
 import { createTacticalWorld, tacCarried } from "../core/tactical.ts";
 import { demActions } from "./demimport.ts";
 import { tplOf } from "../core/battlefield.ts";
@@ -57,7 +57,9 @@ const today = (): string => new Date().toISOString().slice(0, 10);
 /** 外来数据进图之前的那道闸，每条入口共用：致命项弹框（cant 起头）、返回 null＝不许进；
     提示进控制台（found 起头）并返回——要不要另出轻提示由调用方定 */
 function admit(w: unknown, cant: string, found: (n: number) => string): Issue[] | null {
-  const v = validateWorld(w), n = v.warnings.length;
+  let v: ValidateResult;
+  try { v = validateWorld(w); } catch (e) { alert(`${cant}：\n文件里的数据坏了（${errText(e)}）`); return null; }
+  const n = v.warnings.length;
   if (!v.ok) { alert(`${cant}：\n` + formatIssues(v.fatal)); return null; }
   if (n) console.warn(`${found(n)}：\n` + formatIssues(v.warnings));
   return v.warnings;

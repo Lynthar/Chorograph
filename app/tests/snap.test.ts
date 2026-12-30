@@ -80,7 +80,7 @@ describe("母图快照的存档形态（packSnap / snapOk / snapField）", () =>
     for (const s of bad) { assert.ok(!snapOk(s)); assert.strictEqual(snapField(s, gridGeom(M)), null); }
     const w = (s: unknown): World => ({ meta: { ...M }, factions: [], nodes: [], edges: [], decor: [], terrainOverrides: [], units: [], terrainSnap: s as TerrainSnap });
     assert.ok(validateWorld(w(ok)).warnings.every(x => x.path !== "terrainSnap"));
-    assert.ok(validateWorld(w(bad[0])).warnings.some(x => x.path === "terrainSnap"));
+    for (const s of bad) assert.ok(validateWorld(w(s)).fatal.some(x => x.path === "terrainSnap"), "用着它的图不许照开成整幅平原");
     assert.ok(gridOf(M, bad[0]).cells.every(row => row.every(t => t === "plain")), "快照用不了的图整幅平原");
     assert.ok(gridOf(M, undefined).cells.every(row => row.every(t => t === "plain")));
   });

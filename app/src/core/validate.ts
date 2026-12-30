@@ -11,7 +11,7 @@ import { ERODE_MODES } from "./erode.ts";
 import { MAX_RUN_DIM, runsDims } from "./territory.ts";
 import { DH_MAX_M, elevUnitM, upliftOn } from "./elev.ts";
 import { DEFAULT_BBOX, type BBox, type Meta, type PaintRuns, type TerrainMode, type World } from "./types.ts";
-import { gridGeom } from "./grid.ts";
+import { gridGeom, stampRect } from "./grid.ts";
 import { snapOk, snapRivOk } from "./snap.ts";
 import { lonRefOf } from "./geo.ts";
 import { COORD_ABS, KM_ABS, KM_KEYS, POS_KEYS, RIVER_W_MAX, WORLD_KM_PER_DEG, WORLD_RADIUS_KM } from "./world.ts";
@@ -26,6 +26,8 @@ const isObj = (x: unknown): x is Rec =>
   !!x && typeof x === "object" && !Array.isArray(x);
 const isNum = (x: unknown): x is number => typeof x === "number" && isFinite(x);
 
+/** 几份涂改加起来最多往网格上盖多少格：正常的图铺满几十遍也远够不到，过线的每重建一次地形要好几秒 */
+const STAMP_CELLS_MAX = 5e8;
 /** 顶层数组的量级上限（校验闸）。往当前图并入 GeoJSON 也按它预算——能保存出的档必须能再导入。 */
 const WORLD_CAPS: Record<string, number> = { factions: 20000, terrainOverrides: 4000000, heightOverrides: 4000000, upliftOverrides: 4000000, upliftDraft: 4000000, climateZones: 64, genRiverOff: 4000000 };
 export const worldCap = (k: string): number => WORLD_CAPS[k] ?? 200000;
@@ -344,9 +346,10 @@ export function validateWorld(w: unknown): ValidateResult {
     else if (typeof t === "string") W(`${p}.t`, `相位的时刻存成了文本（现为 ${JSON.stringify(t)}），打开时转成数`);
   });
 
-  if (o.terrainSnap != null && !snapOk(o.terrainSnap))
-    W("terrainSnap", "母图快照的数据对不上（按没有处理：地形初稿是「母图快照」的图会变成整幅平原）");
-  else if (o.terrainSnap != null && !snapRivOk(o.terrainSnap, gridGeom(meta as Meta)))
+  if (o.terrainSnap != null && !snapOk(o.terrainSnap)) {
+    if (meta.terrain === "snapshot") F("terrainSnap", "地形底稿的数据坏了，读不出来：照开就是一整幅平原");
+    else W("terrainSnap", "地形底稿的数据坏了（这张图没有用它，按没有处理）");
+  } else if (o.terrainSnap != null && !snapRivOk(o.terrainSnap, gridGeom(meta as Meta)))
     W("terrainSnap.riv", "母图快照里的河道数据不合理（顶点隔得太远、格边太小或谷坡太平），这些河道不刻进地形");
 
   const factionIds = new Set<string>(), nodeIds = new Set<string>();
@@ -431,6 +434,16 @@ export function validateWorld(w: unknown): ValidateResult {
       }
     }
   }
+
+  /* —— 涂改一共要往网格上盖多少格：条数过得了闸、每条却都盖满整幅的，几百条就能把页面卡死 —— */
+  const G = gridGeom(meta as Meta), one = G.step * 1.001;
+  let laid = 0;
+  for (const list of [o.terrainOverrides, o.heightOverrides, o.upliftOverrides, o.upliftDraft, ...(isObj(bo) ? [bo.terrain, bo.height, bo.uplift] : [])]) for (const m of Array.isArray(list) ? list : []) {
+    if (!isObj(m) || !(+(m.step as number) > one)) { laid++; continue; }
+    const q = stampRect(m as unknown as Parameters<typeof stampRect>[0], G);
+    if (q) laid += (q.r1 - q.r0 + 1) * (q.c1 - q.c0 + 1);
+  }
+  if (laid > STAMP_CELLS_MAX) F("terrainOverrides", `地形涂改叠起来要盖 ${(laid / 1e8).toFixed(1)} 亿格，超出可处理上限（疑损坏或恶意档）`);
 
   /* —— 生成河的删改记录（格号；normalize 剔非整数、升序去重）—— */
   const off = o.genRiverOff;

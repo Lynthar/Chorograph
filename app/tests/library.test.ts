@@ -478,7 +478,7 @@ describe("生成战术图之后", () => {
 });
 
 describe("导入 JSON 替换当前图", () => {
-  const snap = (h: string) => ({ bb: { lonMin: 0, lonMax: 1, latMin: 0, latMax: 1 }, step: 1, cols: 1, rows: 1, names: [], sea: 0, runs: [], hstep: 1, hcols: 1, hrows: 1, h });
+  const snap = (h: string) => ({ bb: { lonMin: 0, lonMax: 1, latMin: 0, latMax: 1 }, step: 1, cols: 1, rows: 1, names: ["plain"], sea: -1, runs: [0, 1], hstep: 1, hcols: 1, hrows: 1, h });
   const img = (名称: string, h: string) => ({ meta: { 名称, terrain: "snapshot", bbox: { lonMin: 0, lonMax: 1, latMin: 0, latMax: 1 } }, nodes: [], terrainSnap: snap(h) });
   it("只读态：世界一字不动，只说改不了，不说已导入", () => {
     mk();
@@ -505,9 +505,9 @@ describe("导入 JSON 替换当前图", () => {
   });
   it("两份只有地形底稿不同：替换与撤销都让地形重建", () => {
     mk();
-    setWorldState(normalizeWorld(img("图", "AAAA")));
+    setWorldState(normalizeWorld(img("图", btoa("\0\0\0\0"))));
     const s0 = worldSig.peek()!.terrainSnap, v0 = gridVerSig.peek();
-    act().replaceCurrent(img("图", "AAAB"), "甲.json");
+    act().replaceCurrent(img("图", btoa("\0\0\x80?")), "甲.json");
     assert.strictEqual(gridVerSig.peek(), v0 + 1);
     undoWorld();
     assert.strictEqual(worldSig.peek()!.terrainSnap, s0);

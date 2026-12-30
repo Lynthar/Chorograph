@@ -23,7 +23,7 @@ const CASES: Record<string, { w: unknown; fatal?: string[]; warnings?: string[] 
       "meta.planetRadiusKm|须为正数（现为 -1），将按默认值处理",
       "meta.kmPerDeg|须为正数（现为 \"x\"），将按默认值处理",
       "meta.elevUnitM|须为正数（现为 0），将按默认值处理",
-      "terrainSnap|母图快照的数据对不上（按没有处理：地形初稿是「母图快照」的图会变成整幅平原）"
+      "terrainSnap|地形底稿的数据坏了（这张图没有用它，按没有处理）"
     ]
   },
   "派系：范围地点表里悬空的引用排在地点之后": {

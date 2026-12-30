@@ -1,6 +1,6 @@
 /* 导入高程栅格的编排：读文件（按块、流式）、挑概览层、把块喂给 core/demimport 累加、报进度、可取消。
    不碰图库与信号——入库、开图与回执由调用方给（shell/library 经 demActions 接上）。 */
-import { openTiff, readBlock, type GeoTiff, type TiffImage, type TiffInflate, type TiffRead } from "../core/tiff.ts";
+import { MAX_BLOCK_PX, openTiff, readBlock, type GeoTiff, type TiffImage, type TiffInflate, type TiffRead } from "../core/tiff.ts";
 import { blocksIn, COVER_MIN_PX, coverAcc, coverAdd, demAcc, demAdd, demBlankWorld, demFinish, demGrid, demLonIssue, demMinPx, demTacSide, lakeMask, lakeMaskOk,
   levelGeo, pickLevel, rasterExt, type DemEstimate, type DemFileInfo, type DemGrid, type DemImportReq, type DemKind, type DemProgress, type DemRivers, type DemStats } from "../core/demimport.ts";
 import { GEO_CAPS, scanGeoJSON } from "../core/geojson.ts";
@@ -16,7 +16,7 @@ const inflate: TiffInflate = async (b, need) => {
     if ((n += value.length) > need) { await r.cancel(); return out; }
   }
 };
-/** 同时在读、在解的块数 */
+/** 同时在读、在解的块数：至多这么多，加起来的像素也不过一块的上限——四块最大的一起解要占 2 GB */
 const POOL = 4;
 
 /** 打开的一份栅格：文件、解析结果与给界面看的摘要 */
@@ -62,7 +62,7 @@ async function eachBlock(src: DemSource, plan: ReadPlan, fn: (v: Float64Array, L
       onProgress({ stage, done: ++done, total: plan.blocks.length });
     }
   };
-  await Promise.all(Array.from({ length: Math.min(POOL, todo.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(POOL, todo.length, Math.max(1, Math.floor(MAX_BLOCK_PX / (L.BW * L.BH)))) }, worker));
 }
 
 /**

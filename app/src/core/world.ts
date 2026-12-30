@@ -232,7 +232,8 @@ export function normalizeWorld(w: unknown): World {
   }
   // v0.9 迁移：旧 events[](挂靠地点的战役) → 独立"事件点"地点(type:event)；arrows(两端=地点) → 自由折线 ops
   if (Array.isArray(o.events) && o.events.length) {
-    const byId = (id: unknown) => (o.nodes || []).find((n: any) => n.id === id);
+    const ids = new Map<unknown, any>(), add = (n: any): void => { if (!ids.has(n.id)) ids.set(n.id, n); }, byId = (id: unknown) => ids.get(id);   // 重号取头一个
+    (o.nodes || []).forEach(add);
     o.events.forEach((ev: any, k: number) => {
       if (!isRec(ev) || byId(ev.id)) return;        // 非对象成员跳过（旧档迁移不经 validate）；已迁移过则跳过＝幂等
       text(ev, ["名称", "result"]);
@@ -251,7 +252,7 @@ export function normalizeWorld(w: unknown): World {
         }).filter(Boolean);
         if (ops.length) nd.ops = ops;
       }
-      o.nodes.push(nd);
+      o.nodes.push(nd); add(nd);
     });
   }
   delete o.events;
