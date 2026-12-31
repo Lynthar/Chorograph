@@ -19,7 +19,7 @@ const META: Meta = { terrain: "plain", gridN: 48, mapKind: "tactical", markPx: 2
 const cam: Camera = { lon0: 100, lat0: 30, degPerPx: 0.01, w: 800, h: 600, flat: false, lonShift: 0 };
 const mk = (units: Unit[]): World => ({ meta: META, factions: [{ id: "a", 名称: "甲", color: "#2255aa" }], nodes: [], edges: [], decor: [], terrainOverrides: [], units } as unknown as World);
 /** 视心正北 dy 像素处的一支，四个时刻原地不动 */
-const U = (id: string, over: Partial<Unit> = {}, dy = 0): Unit => ({ id, 名称: id, kind: "marmor", faction: "a", track: [0, 1, 2, 3].map(t => ({ t, lon: 100, lat: 30 + dy * 0.01 })), ...over });
+const U = (id: string, over: Partial<Unit> = {}, dy = 0): Unit => ({ id, 名称: id, kind: "army", faction: "a", track: [0, 1, 2, 3].map(t => ({ t, lon: 100, lat: 30 + dy * 0.01 })), ...over });
 const at = (u: Unit, i: number, o: object): Unit => { u.track[i] = { ...u.track[i], ...o }; return u; };
 /** 这一刻部队层写出来的字 */
 function texts(w: World, T = 0, sel?: ReadonlySet<string>): string[] {
@@ -136,8 +136,8 @@ describe("装备：写端、清洗与校验", () => {
     assert.equal(trackNumIssue("gearN", "0", false), null); assert.equal(trackNumIssue("gearN", "0.2", false), "不足一件"); assert.equal(trackNumIssue("gearN", "-2", false), "不能是负数");
   });
   it("存档：坏的删键并各报一声，好的原样；没有装备的部队一个键都不多", () => {
-    const raw = { meta: {}, nodes: [], units: [{ id: "a", kind: "linf", gear: 7, gearN: -3, gearFull: "x", lead: "men", track: [{ t: 0, lon: 1, lat: 1, gearN: -1 }] },
-      { id: "b", kind: "linf", gear: " 船 ", gearN: "40", gearFull: 50, lead: "gear", track: [{ t: 0, lon: 1, lat: 1, gearN: 0 }] }, { id: "c", kind: "linf", track: [] }] };
+    const raw = { meta: {}, nodes: [], units: [{ id: "a", kind: "army", gear: 7, gearN: -3, gearFull: "x", lead: "men", track: [{ t: 0, lon: 1, lat: 1, gearN: -1 }] },
+      { id: "b", kind: "army", gear: " 船 ", gearN: "40", gearFull: 50, lead: "gear", track: [{ t: 0, lon: 1, lat: 1, gearN: 0 }] }, { id: "c", kind: "army", track: [] }] };
     const ws = validateWorld(raw).warnings.map(x => x.path);
     assert.deepEqual(ws.filter(p => p.startsWith("units[0]")).sort(), ["units[0].gear", "units[0].gearFull", "units[0].gearN", "units[0].lead", "units[0].track[0].gearN"]);
     assert.ok(!ws.some(p => p.startsWith("units[1]")));

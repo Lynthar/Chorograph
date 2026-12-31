@@ -73,7 +73,6 @@ export interface BlankTacSpec {
   relief?: number;
   contourM?: number;             // 最细等高距 米（战场常用 10~100；缺省不落盘=10m）
   vault?: string;
-  period?: "modern";             // 时代：现代解锁雷达等近现代账目；缺省不落盘＝古代
   lonRef?: boolean;              // 经度换算：按图幅中心纬度记经度压缩（meta.lonRef），读数与键入走真实经度；缺省不记
   tpl?: TplKind; tplSeed?: number;   // 战场模板与种子：给了就是模板图（terrain＝snapshot），底稿由 core/battlefield 另行生成后挂上；边长过 TPL_DIA_MAX_KM 时不认，按 terrain 建
 }
@@ -110,7 +109,6 @@ export function blankTacticalWorld(s: BlankTacSpec, today: string): World {
   if (relief > 0) meta.relief = relief;
   if (s.contourM != null && s.contourM > 0) meta.contourM = s.contourM;
   if (s.vault) meta.vault = s.vault;
-  if (s.period === "modern") meta.period = "modern";
   if (s.lonRef) meta.lonRef = frameLonRef(bbox);
   meta.gridN = autoGridN(meta);   // 尺度身份盖章（创建时定形）：此后法则常数演进不动旧图
   meta.erodeVer = ERODE_STAMP;    // 侵蚀的版本章（同 blankWorld）
@@ -532,7 +530,6 @@ export function createTacticalWorld(src: World, ev: WorldNode, dia: number, opts
   if (m.contourM != null) meta.contourM = m.contourM;
   const clim = climateAt(src, ev.lon, ev.lat);
   if (clim) meta.climate = clim;                          // 气候档继承母图在战场中心处那一档（涂的分区 > v2 派生 > 母图档；子图恒平面＝只取档值）
-  if (m.period === "modern") meta.period = "modern";      // 时代随图继承（母图一般没有；设置里可改）
   if (m.outside === "land") meta.outside = "land";        // 图幅外随图继承：母图声明内陆，切边的湖在子图仍是湖（不继承＝水面沉回 0）
   const er = opts.erode ?? erodeMode(m);
   if (er !== "all") meta.erode = er;                      // 缺键＝自动档（同设置的写法）

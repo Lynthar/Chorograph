@@ -17,10 +17,10 @@ import { GEN2_SEED_MAX, isGen2, LAND_RANGE, landFrac, type Gen2Style } from "../
 import { calOf, yearEg } from "../core/calendar.ts";
 import { DEFAULT_BBOX } from "../core/types.ts";
 import type { MarkShape, Meta } from "../core/types.ts";
-import { CLIMATE, CLIMATE_ORDER, MARK_PX, MARK_SHAPES, PERIOD_NAME } from "../core/constants.ts";
+import { CLIMATE, CLIMATE_ORDER, MARK_PX, MARK_SHAPES } from "../core/constants.ts";
 import { SNOW_M, exagFor, exagSetOf } from "../render/material.ts";
 import { errText } from "../core/util.ts";
-import { MARCH_STAMP, marchStamped } from "../core/units.ts";
+import { MARCH_STAMP, marchStamped, zoneFront } from "../core/units.ts";
 import { shiftText } from "./marchread.ts";
 import { gridGeom, gridStepDeg } from "../core/grid.ts";
 import { frameLonRef, kmPerDeg, flatKmPerDeg, lonRefOf } from "../core/geo.ts";
@@ -41,9 +41,9 @@ const GEN2_STYLES: [Gen2Style, string][] = [["mono", "单块大陆"], ["multi", 
 const CTRL: Record<FormKey, string> = {
   名称: "#sw_name", vault: "#sw_vault", terrain: "[name=sw_terr]:checked", genStyle: "#sw_genstyle", genSeed: "#sw_genseed",
   genLand: "#sw_genland", genMtn: "#sw_genmtn", genIsl: "#sw_genisl", genRiv: "#sw_genriv", genWater: "#sw_genwater",
-  relief: "#sw_relief", climate: "#sw_climate", contourM: "#sw_contourm", period: "[name=sw_period]:checked", lonRef: "#sw_lonref",
+  relief: "#sw_relief", climate: "#sw_climate", contourM: "#sw_contourm", lonRef: "#sw_lonref",
   outside: "[name=sw_out]:checked", exag: "#sw_exag", erode: "[name=sw_erode]:checked", mark: "[name=sw_mark]:checked", markPx: "#sw_markpx",
-  mn_sq: "#sw_mn_sq", mn_ci: "#sw_mn_ci", mn_tri: "#sw_mn_tri", era: "#sw_era_app",
+  mn_sq: "#sw_mn_sq", mn_ci: "#sw_mn_ci", mn_tri: "#sw_mn_tri", front: "[name=sw_front]:checked", era: "#sw_era_app",
   model: "[name=sw_model]:checked", radius: "#sw_radius", kmdeg: "#sw_kmdeg", lonMin: "#sw_lonmin", lonMax: "#sw_lonmax", latMin: "#sw_latmin", latMax: "#sw_latmax",
   clon: "#sw_clon", clat: "#sw_clat", dia: "#sw_dia", byear: "#sw_byear", tpl: "#sw_tpl", tplSeed: "#sw_tplseed", cal: "#sw_calkind"
 };
@@ -59,18 +59,7 @@ function readForm(box: HTMLElement | null): Form {
 /** 「晕渲夸张」下拉的档（倍）；档外的存档值另立「（自定义）」一项 */
 const EXAG_CHOICES = [1, 2, 4, 8, 16, 32, 64, 128];
 
-/** 时代（战术图专有；创建与设置同一行）：现代解锁雷达等近现代账目。普通函数直接返回节点，不是组件（同 KeyRow 之训） */
-function PeriodRow({ modern }: { modern: boolean }) {
-  return (
-    <div class="setrow" role="group" aria-labelledby="sw_period_lab"><label id="sw_period_lab">时代</label>
-      <label><input type="radio" name="sw_period" value="ancient" defaultChecked={!modern} /> {PERIOD_NAME.ancient}</label>
-      <label><input type="radio" name="sw_period" value="modern" defaultChecked={modern} /> {PERIOD_NAME.modern}</label>
-      <span class="sub" title="现代：部队表单多出雷达（探测半径 / 天线高度 / 目标高度），层面板多「雷达覆盖」；改回古代只收起这些行，已填的数据不丢">现代多出雷达；随时可改</span>
-    </div>
-  );
-}
-
-/** 部队记号（既有图可改）：大小自动 / 手动（手动出一个滑杆，定值、不随缩放）与三种形状各代表什么。
+/** 部队记号（既有图可改）：大小自动 / 手动（手动出一个滑杆，定值、不随缩放）、三种形状各代表什么、正面怎么画。
     模块级组件（手动与否要受控，滑杆才跟着出没）；值在 apply 里按 id 读 */
 function MarkRows({ m, tac }: { m: Meta; tac: boolean }) {
   const [hand, setHand] = useState(m.markPx != null);
@@ -90,6 +79,11 @@ function MarkRows({ m, tac }: { m: Meta; tac: boolean }) {
           placeholder={MARK_SHAPES[k]} defaultValue={names[k] || ""} title={`${MARK_SHAPES[k]}代表什么（如 步兵）：部队表单的形状下拉跟着写${tac ? "；填了的进出图的图例" : ""}`} />)}
         {tac && <span class="sub">填了的进出图图例</span>}
       </div>
+      {tac && <div class="setrow" role="group" aria-labelledby="sw_front_lab"><label id="sw_front_lab">正面画法</label>
+        <label><input type="radio" name="sw_front" value="line" defaultChecked={!zoneFront(m)} /> 前沿线</label>
+        <label><input type="radio" name="sw_front" value="zone" defaultChecked={zoneFront(m)} /> 防区</label>
+        <span class="sub" title="填了正面的部队，放大到够宽时按比例画出来。前沿线＝一道粗线、两端折回；防区＝一个方框">线列对阵用前沿线，守一片地方用防区</span>
+      </div>}
     </>
   );
 }
@@ -502,7 +496,6 @@ function SettingsCard({ mode, from }: { mode: SettingsMode; from?: Meta }) {
           {yearWarn ? <span class="sub" role="alert" style={{ color: "var(--q-zhu)" }}>⚠ {yearWarn}</span>
             : <span class="sub">{yearSaid && <><b>{yearSaid}</b>，排一年；</>}写年或年-月，具体日子落图后在时间轴上拨</span>}</div>
       )}
-      {(create ? tacNew : m.mapKind === "tactical") && <PeriodRow modern={shown.period === "modern"} />}
 
       <h4>其它</h4>
       {!create && m.mapKind === "tactical" && m.marchVer !== MARCH_STAMP && <MarchRow byEffort={marchStamped(m)} />}

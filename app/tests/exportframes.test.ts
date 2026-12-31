@@ -62,7 +62,7 @@ describe("出图：分帧与单张", () => {
     off = () => { for (const f of offs) f(); };
     const w = normalizeWorld({ meta: { 名称: "战", worldModel: "flat", kmPerDeg: 111.19, terrain: "plain", mapKind: "tactical", tacSpan: [0, 20], bbox: { lonMin: 100, lonMax: 101, latMin: 30, latMax: 31 },
       phases: [10, 11, 12].map((t, i) => ({ t, 名称: "相位" + "甲乙丙"[i] })) }, nodes: [],
-      units: [{ id: "u", kind: "rng", vision: 3, track: [10, 11, 12].map((t, i) => ({ t, lon: LON[i], lat: 30.5 })) }] });
+      units: [{ id: "u", kind: "army", vision: 3, track: [10, 11, 12].map((t, i) => ({ t, lon: LON[i], lat: 30.5 })) }] });
     landWorld(ctx, w, "m", 3);
     ctx.grid = buildGridCells(ctx.meta, [], 3); ctx.wsurf = waterSurface(ctx.meta, ctx.grid);
     ruleFieldSig.value = ctx.ruleField = coarseField(ctx.grid, new Float32Array(ctx.grid.cols * ctx.grid.rows));

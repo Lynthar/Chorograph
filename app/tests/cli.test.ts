@@ -41,7 +41,7 @@ const tac = (): any => {
   const w: any = blankTacticalWorld({ 名称: "t", lon: 116, lat: 32, diaKm: 40, battleYear: 383, calendar: { kind: "earth" } }, "2026-01-01");
   w.meta.erode = "none"; const d = w.meta.tacSpan[0];
   w.factions = [{ id: "f", 名称: "甲" }]; w.nodes = [{ id: "c", 名称: "营", type: "camp", lon: 116, lat: 32, faction: "f" }];
-  w.units = [{ id: "u", 名称: "前军", kind: "hinf", faction: "f", strength: 5000, track: [{ t: d, lon: 116, lat: 32 }, { t: d + 2, lon: 116.1, lat: 32.05 }] }];
+  w.units = [{ id: "u", 名称: "前军", kind: "army", faction: "f", strength: 5000, track: [{ t: d, lon: 116, lat: 32 }, { t: d + 2, lon: 116.1, lat: 32.05 }] }];
   return w;
 };
 
@@ -128,7 +128,7 @@ describe("check 报得出常见的错", () => {
   for (const [name, f, level, at, what] of T) it(`战术图：${name}`, () => { const w = tac(); f(w); says(w, level, at, what); });
   it("船停在沿海、沼泽不算在陆上（寻路走得过去），停在平原才报", () => {
     const ashore = (t: string): number => {
-      const w = tac(), q = w.units[0].track[0]; w.units[0].kind = "navy"; w.units[0].arm = "water";
+      const w = tac(), q = w.units[0].track[0]; w.units[0].kind = "fleet"; w.units[0].arm = "water";
       w.terrainOverrides = [...(w.terrainOverrides || []), { lon: q.lon, lat: q.lat, t, step: 0.05 }];
       return look(w).filter(x => x.path === "units[0].track[0]" && /却在陆上/.test(x.msg)).length;
     };

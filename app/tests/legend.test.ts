@@ -30,7 +30,7 @@ describe("屏上图例的条目", () => {
       { id: "e", type: "event", year: 1, lon: 0, lat: 0, tacmap: { id: "m" }, ops: [{ kind: "attack", pts: [[0, 0], [1, 1]] }] }],
     edges: [{ type: "rail", pts: [[0, 0], [1, 1]] }, { type: "wall", pts: [[0, 0], [1, 1]], since: 5 }],
     ops: [{ kind: "supply", pts: [[0, 0], [1, 1]], since: 5 }, { kind: "fire", pts: [[0, 0], [1, 1]] }],
-    units: [{ id: "u", kind: "rng", range: 2, vision: 9, track: [{ t: 0, lon: 0, lat: 0, facing: 90 }] }]
+    units: [{ id: "u", kind: "army", range: 2, vision: 9, track: [{ t: 0, lon: 0, lat: 0, facing: 90 }] }]
   });
   it("地点类型、线型、作战线、圈都只列这一刻在场的", () => {
     const at0 = legendItems(full, 0, {}, tac);
@@ -44,24 +44,20 @@ describe("屏上图例的条目", () => {
     assert.deepEqual([at5.edges, at5.ops, at5.nodeRange], [["rail", "wall"], ["supply", "fire"], true]);
     assert.deepEqual(legendItems(full, 1, {}, tac).ops, ["attack", "fire"]);
   });
-  it("关掉的层不列；火力与视野只在战术图上有，雷达只在现代图上有", () => {
+  it("关掉的层不列；火力与视野只在战术图上有", () => {
     const off = legendItems(full, 5, { nodes: false, rail: false, arrows: false, ranges: false, range: false }, tac);
     assert.deepEqual([off.nodeTypes, off.edges, off.ops, off.rings, off.nodeRange, off.tacEv], [[], ["wall"], [], ["vision"], false, false]);
     assert.deepEqual(legendItems(full, 5, { events: false }, tac).nodeTypes, ["capital", "ford"]);
     const strat = world({ units: full.units }, { worldModel: "flat" } as Meta);
     assert.deepEqual(legendItems(strat, 0, {}, strat.meta).rings, []);
-    const radar = world({ units: [{ id: "u", kind: "maa", radar: 30, track: [{ t: 0, lon: 0, lat: 0 }] }] });
-    assert.deepEqual(legendItems(radar, 0, {}, tac).rings, []);
-    assert.deepEqual(legendItems(radar, 0, {}, { ...tac, period: "modern" }).rings, ["radar"]);
   });
-  it("火力写成 0 的、没有投射能力的兵种不算有火力圈；地点的圈同算", () => {
-    const u = (o: object) => world({ units: [{ id: "u", kind: "rng", track: [{ t: 0, lon: 0, lat: 0 }], ...o }] });
+  it("火力写成 0 的不算有火力圈；地点的圈同算", () => {
+    const u = (o: object) => world({ units: [{ id: "u", kind: "army", track: [{ t: 0, lon: 0, lat: 0 }], ...o }] });
     assert.deepEqual(legendItems(u({ range: 0 }), 0, {}, tac).rings, []);
-    assert.deepEqual(legendItems(u({ range: 5, kind: "lcav" }), 0, {}, tac).rings, []);
     assert.deepEqual(legendItems(world({ nodes: [{ id: "a", type: "fortress", lon: 0, lat: 0, ranges: [{ km: 3 }], vision: 8 }] }), 0, {}, tac).rings, ["fire", "vision"]);
   });
   it("探测圈只在真有飞机被看见时列", () => {
-    const see = (seen: boolean) => new Map([["u", [{ owner: "unit", id: "x", ring: "radar", hit: { inRange: true, seen } } as unknown as SightRes]]]);
+    const see = (seen: boolean) => new Map([["u", [{ owner: "unit", id: "x", ring: "vision", hit: { inRange: true, seen } } as unknown as SightRes]]]);
     assert.equal(legendItems(full, 0, {}, tac, { detect: see(true) }).detect, true);
     assert.equal(legendItems(full, 0, {}, tac, { detect: see(false) }).detect, false);
     assert.equal(legendItems(full, 0, { units: false }, tac, { detect: see(true) }).detect, false);
@@ -76,7 +72,7 @@ describe("屏上图例的条目", () => {
   it("部队记号的读法四样都有：形状、填充、深浅、角上的图标；朝向无从可取时不提箭头", () => {
     const row = labels(full, 0);
     for (const k of ["形状", "填充", "深浅", "箭头"]) assert.ok(row.some(t => t.startsWith(k)), `缺「${k}」：${row.join(" / ")}`);
-    const still = world({ units: [{ id: "u", kind: "rng", track: [{ t: 0, lon: 0, lat: 0, st: "hold" }] }] });
+    const still = world({ units: [{ id: "u", kind: "army", track: [{ t: 0, lon: 0, lat: 0, st: "hold" }] }] });
     const r2 = labels(still, 0);
     assert.ok(r2.includes("防御") && !r2.some(t => t.startsWith("箭头")));
     assert.ok(!labels(world({}), 0).some(t => t.startsWith("填充")), "没有部队就不讲部队");
@@ -132,7 +128,7 @@ describe("图例里的派系：这一刻图上有它的东西才列", () => {
     assert.deepEqual([facs(reach({}), 0), facs(reach({}), 5)], [[], ["f"]]);
   });
   it("部队未入场不算、改属了归新的；部队层关了还画着它的圈就仍列", () => {
-    const w = two({ units: [{ id: "u", kind: "rng", range: 2, faction: "f", track: [{ t: 1, lon: 0, lat: 0 }, { t: 5, lon: 0, lat: 0, faction: "g" }] }] });
+    const w = two({ units: [{ id: "u", kind: "army", range: 2, faction: "f", track: [{ t: 1, lon: 0, lat: 0 }, { t: 5, lon: 0, lat: 0, faction: "g" }] }] });
     assert.deepEqual([facs(w, 0), facs(w, 1), facs(w, 5)], [[], ["f"], ["g"]]);
     assert.deepEqual([facs(w, 1, { units: false }), facs(w, 1, { units: false, ranges: false })], [["f"], []]);
   });
@@ -183,13 +179,13 @@ describe("图样分得清", () => {
     assert.deepEqual(rows(core), [k], "浅芯恰好一行");
     assert.deepEqual(rows(edge), [k - 1, k, k + 1]);
   });
-  it("火力圈、视野圈、雷达圈、探测圈、地点范围五样两两不同，斜纹只有火力圈有", () => {
+  it("火力圈、视野圈、探测圈、地点范围四样两两不同，斜纹只有火力圈有", () => {
     const w = world({
       nodes: [{ id: "a", type: "city", lon: 0, lat: 0, radiusKm: 3 }],
-      units: [{ id: "u", kind: "rng", range: 2, vision: 9, radar: 30, track: [{ t: 0, lon: 0, lat: 0 }] }]
-    }, { ...tac, period: "modern" });
-    const it0 = legendItems(w, 0, {}, w.meta, { detect: new Map([["u", [{ owner: "unit", id: "x", ring: "radar", hit: { inRange: true, seen: true } } as unknown as SightRes]]]) });
-    const ids = ["r:fire", "r:vision", "r:radar", "detect", "range"], got = ids.map(id => pens(id, it0)), logs = got.map(q => q.log);
+      units: [{ id: "u", kind: "army", range: 2, vision: 9, track: [{ t: 0, lon: 0, lat: 0 }] }]
+    }, tac);
+    const it0 = legendItems(w, 0, {}, w.meta, { detect: new Map([["u", [{ owner: "unit", id: "x", ring: "vision", hit: { inRange: true, seen: true } } as unknown as SightRes]]]) });
+    const ids = ["r:fire", "r:vision", "detect", "range"], got = ids.map(id => pens(id, it0)), logs = got.map(q => q.log);
     assert.equal(new Set(logs).size, ids.length, logs.join("\n"));
     assert.deepEqual(ids.filter((_, i) => got[i].pens.some(p => p.ys.length >= 8)), ["r:fire"], "一笔描出四道以上的线＝斜纹");
   });

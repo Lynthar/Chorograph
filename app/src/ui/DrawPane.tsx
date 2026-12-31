@@ -5,7 +5,7 @@
 import { CLIMATE_SWATCH } from "../core/climzone.ts";
 import { embeddedSrc } from "../core/util.ts";
 import { isGen2 } from "../core/gen2.ts";
-import { CLIMATE, CLIMATE_ORDER, DECOR, ECO, ECO_ORDER, EDGE_STYLE, LANDFORM, LANDFORM_ORDER, NODE_CATS, NODE_CAT_ORDER, NODE_STYLE, nodeCatOf, noteMarkChoices, parseComposite } from "../core/constants.ts";
+import { CLIMATE, CLIMATE_ORDER, DECOR, ECO, ECO_ORDER, EDGE_STYLE, LANDFORM, LANDFORM_ORDER, NODE_CATS, NODE_CAT_ORDER, NODE_STYLE, nodeCatOf, NOTE_MARKS, parseComposite } from "../core/constants.ts";
 import { calOf, fmtWhenForm } from "../core/calendar.ts";
 import { fmtPeriod } from "../core/time.ts";
 import { DH_MAX_M, UPLIFT_FLOORS_M, UPLIFT_PEAKS_M, aimOn, heightStepM, raiseOn, upliftOn } from "../core/elev.ts";
@@ -21,7 +21,6 @@ import { paintCount } from "../core/territory.ts";
 import { addFaction, applyUplift, discardUplift, foldIntoErosion, idleBasins, putSpan, removePaintLayer } from "../app/editops.ts";
 import { SpanOwn } from "./FormParts.tsx";
 import { stampPoolSig, poolAdd, poolGet, poolRemove, fileToAsset } from "../app/stamps.ts";
-import { isModern } from "../core/units.ts";
 import type { Asset, Edge, Ecotype, Landform, Meta, NoteMark } from "../core/types.ts";
 import { addTypeSig, brushEraseSig, canRedoSig, canUndoSig, climPaintSig, commitEdit, decorKindSig, deleteAssetAt, editSubSig, eraNewSig, eraSinceNow, erodePhaseSig, heightStepMSig, heightWipeSig, raiseReqSig, raisingSig, upliftModeOf, upliftPeakMSig, upliftModeSig, basinFloorMSig, isTacSig, landedRuleField, linkFreeSig, linkFromSig, linkTypeSig, noteMarkSig,
   mutateWorld, noteFormWarn, paintFactionSig, paintLayerSig, paintTerrainSig, pickAddType, pickEditSub, pickLinkType, redoWorld, selSig, setLinkFree, showToast, terrainAxisOf, terrainAxisSig, undoWorld, worldSig, yearSig,
@@ -447,7 +446,7 @@ export function DrawPane() {
       {sub === "link" && <LinkCtx />}
       {sub === "label" && isTacSig.value && (
         <div class="chips" role="group" aria-label="落什么">
-          {[["", "文字"] as const, ...noteMarkChoices(isModern(worldSig.value?.meta), noteMarkSig.value)].map(([k, t]) => (
+          {[["", "文字"] as const, ...(Object.keys(NOTE_MARKS) as NoteMark[]).map(k => [k, NOTE_MARKS[k].名] as const)].map(([k, t]) => (
             <button key={k} type="button" class="ch tr" aria-pressed={noteMarkSig.value === k} onClick={() => { noteMarkSig.value = k; }}>{t}</button>
           ))}
         </div>

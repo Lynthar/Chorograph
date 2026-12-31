@@ -218,7 +218,7 @@ describe("按面板建新图", () => {
     const s = create(null, false).meta, t = create(null, true).meta;
     assert.deepStrictEqual([s.名称, s.worldModel, s.planetRadiusKm, s.bbox, s.terrain, s.genVer, s.genSeed, s.relief, s.climate, s.calendar],
       ["新地图", "sphere", 10000, { lonMin: 82, lonMax: 130, latMin: 22, latMax: 54 }, "auto", 2, SEED0, 0.7, undefined, undefined]);
-    assert.deepStrictEqual([t.名称, t.mapKind, t.terrain, t.relief, t.reliefSeed, t.kmPerDeg, t.period, !!t.lonRef, t.tpl], ["新战场", "tactical", "plain", 0.7, SEED0, 111.19, undefined, true, undefined]);
+    assert.deepStrictEqual([t.名称, t.mapKind, t.terrain, t.relief, t.reliefSeed, t.kmPerDeg, t.frontStyle, !!t.lonRef, t.tpl], ["新战场", "tactical", "plain", 0.7, SEED0, 111.19, undefined, true, undefined]);
     assert.deepStrictEqual(validateWorld(create(null, true)).fatal, []);
   });
   it("「以此参数新建」原样建出来：尺度、生成参数、起伏、气候、等高距、历法都跟着", () => {

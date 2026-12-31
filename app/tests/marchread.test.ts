@@ -17,7 +17,7 @@ const gridOf = (cols: number, rows: number, at: (r: number, c: number) => string
   ({ bb: { lonMin: 0, lonMax: cols / 100, latMin: 0, latMax: rows / 100 }, step: 0.01, cols, rows, cells: Array.from({ length: rows }, (_, r) => Array.from({ length: cols }, (_, c) => at(r, c))) });
 const PLAIN = gridOf(120, 20), road = (row: number): Set<string> => new Set(Array.from({ length: 120 }, (_, c) => `${row},${c}`));
 /** 日行程 24 km，自 (1.5, 5.5) 起向东；hops＝[时刻（时）, 里程] */
-const U = (hops: [number, number][], over: object = {}): Unit => ({ id: "u", 名称: "甲", kind: "linf", speed: 24, track: hops.map(([h, x]) => ({ t: h / 24, lon: 0.015 + x / 100, lat: 0.055 })), ...over }) as unknown as Unit;
+const U = (hops: [number, number][], over: object = {}): Unit => ({ id: "u", 名称: "甲", kind: "army", speed: 24, track: hops.map(([h, x]) => ({ t: h / 24, lon: 0.015 + x / 100, lat: 0.055 })), ...over }) as unknown as Unit;
 
 describe("检查器顶上那几句", () => {
   it("两个航点同一时刻不算超速，分开说；都没有就一句不说；只读的图不教怎么改", () => {
@@ -45,7 +45,7 @@ describe("动向里一段行程的那句话", () => {
     assert.equal(say(10, 24, gridOf(120, 20, () => "hill")), "10 km（折合 16 km）/1日·需5.3时");
   });
   it("走不通按直线记；两个航点同一时刻只说这一句", () => {
-    assert.equal(say(24, 24, PLAIN, undefined, { kind: "navy" }), "24 km/1日·需8时 · 走不通，按直线记");
+    assert.equal(say(24, 24, PLAIN, undefined, { kind: "fleet" }), "24 km/1日·需8时 · 走不通，按直线记");
     assert.equal(say(5, 0), "⚠ 两个航点在同一时刻，中间没有时间走");
   });
   it("旧口径的账逐字照旧", () => {

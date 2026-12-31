@@ -1,9 +1,10 @@
 /* 世界数据的规范化与构造（自 v0.14 index.html 原样迁移，黄金基准平价锁定）。
    normalizeWorld 是"单点迁移"哲学的载体：外部导入/旧存档缺什么补什么、旧字段就地升级，
    改这里的任何分支都是行为变更——旧档打开后的内容会跟着变，先想兼容。 */
-import { ALL_KINDS, ARR_L, ARR_W, LEGACY_KIND, LEGACY_TYPE, ERODE_STAMP, EVENT_TYPES, MARK_PX, MARK_SHAPES, MZ_MAX, OP_W, UNIT_KINDS } from "./constants.ts";
+import { ARR_L, ARR_W, GEAR_TYPES, LEGACY_TYPE, ERODE_STAMP, EVENT_TYPES, MARK_PX, MARK_SHAPES, MZ_MAX, OP_W, UNIT_KINDS } from "./constants.ts";
 import { autoGridN, gridGeom, segInGrid, turnCol, wrapsRound } from "./grid.ts";
 import { gen2Params, gen2Rivers, isGen2, type GenRiver } from "./gen2.ts";
+import { upgradeMeta, upgradeNode, upgradeUnit } from "./oldunits.ts";
 import { MARCH_STAMP, marchKnown, parseStrength } from "./units.ts";
 import { phasesOf, spanOk, timeOver, TIME_MAX } from "./time.ts";
 import { HEX6, hexRGB, noText, overMag, tget } from "./util.ts";
@@ -76,6 +77,8 @@ export function normalizeWorld(w: unknown): World {
     for (const k of keys) if (m[k] != null && !Array.isArray(m[k])) delete m[k];
   };
   saneGeom(o.meta);
+  upgradeMeta(o.meta);
+  if (o.meta.frontStyle != null && o.meta.frontStyle !== "zone") delete o.meta.frontStyle;
   // 侵蚀的版本章只收认得的值：别的删键＝按没盖章的旧图处理
   if (o.meta.erodeVer != null && o.meta.erodeVer !== ERODE_STAMP) delete o.meta.erodeVer;
   if (o.meta.marchVer != null && !marchKnown(o.meta.marchVer)) delete o.meta.marchVer;   // 行程账的版本章同理
@@ -132,22 +135,16 @@ export function normalizeWorld(w: unknown): World {
     if (u.ranges) for (const r of u.ranges) if (isRec(r)) capKeys(r, ["km"], KM_ABS);
     for (const q of u.track) { capKeys(q, POS_KEYS, COORD_ABS); capKeys(q, KM_KEYS, KM_ABS); }
     u.track.sort((a: any, b: any) => a.t - b.t);
-    /* 旧兵种键就地升级（2026-07-30 整表换代，同上面 LEGACY_TYPE 之例）：旧速度/军种与新键不同者
-       落成显式 speed/arm——否则旧档的行军里程账会因换表凭空变快变慢。 */
-    const lg = tget(LEGACY_KIND, u.kind);
-    if (lg) {
-      if (!(+u.speed > 0) && lg.v !== UNIT_KINDS[lg.to].v) u.speed = lg.v;
-      if (!u.arm) u.arm = lg.arm;
-      u.kind = lg.to;
-    }
-    if (!u.arm) u.arm = (tget(ALL_KINDS, u.kind) || {}).arm || "land";
+    upgradeUnit(u);
+    if (!u.arm) u.arm = tget(UNIT_KINDS, u.kind)?.arm || "land";
     if (u.org != null) { const o = typeof u.org === "string" ? u.org.trim() : ""; if (o) u.org = o; else delete u.org; }   // 上级只收非空文本
     for (const q of u.track) for (const k of ["org", "faction"] as const)   // 航点上的上级与阵营只收文本（空串＝明写成没有，留着）
       if (q[k] != null) { if (typeof q[k] === "string") q[k] = q[k].trim(); else delete q[k]; }
     /* 记号三键缺省不落盘：方块是缺省形状、满编只收正数、颜色只收 #rrggbb；认不得的删键＝按缺省画 */
     if (u.shape != null && u.shape !== "ci" && u.shape !== "tri") delete u.shape;
     for (const k of ["full", "gearN", "gearFull"] as const) if (u[k] != null) { const v = parseStrength(u[k]); if (v != null) u[k] = v; else delete u[k]; }
-    /* 装备名只收非空文本；以谁为主只认「gear」 */
+    /* 装备类型只收表里的，型号只收非空文本；以谁为主只认「gear」 */
+    if (u.gearT != null && !tget(GEAR_TYPES, u.gearT)) delete u.gearT;
     if (u.gear != null) { const g = typeof u.gear === "string" ? u.gear.trim() : ""; if (g) u.gear = g; else delete u.gear; }
     if (u.lead != null && u.lead !== "gear") delete u.lead;
     if (u.color != null && !(typeof u.color === "string" && HEX6.test(u.color))) delete u.color;
@@ -197,6 +194,7 @@ export function normalizeWorld(w: unknown): World {
     if (Array.isArray(n.ranges)) n.ranges = n.ranges.filter(isRec);   // 含 null 的防御圈会让 drawRanges 读 null.km 抛
     capKeys(n, POS_KEYS, COORD_ABS); capKeys(n, KM_KEYS, KM_ABS);
     if (n.ranges) for (const r of n.ranges) { capKeys(r, ["km"], KM_ABS); text(r, ["名称"]); }
+    upgradeNode(n);
     const lt = tget(LEGACY_TYPE, n.type); if (lt) n.type = lt;                  // 旧地点类型自动升级
     if (n.type === "event" && !tget(EVENT_TYPES, n.evtype)) n.evtype = "battle";   // v0.11：旧事件点默认=战役
     if (Array.isArray(n.owners)) n.owners = n.owners.filter(isRec);

@@ -21,7 +21,7 @@ const META: Meta = { terrain: "plain", gridN: 48, mapKind: "tactical", markPx: 2
 const cam: Camera = { lon0: 100, lat0: 30, degPerPx: 0.01, w: 800, h: 600, flat: false, lonShift: 0 };
 const mk = (units: Unit[]): World => ({ meta: META, factions: [{ id: "a", 名称: "甲", color: "#2255aa" }, { id: "b", 名称: "乙", color: "#aa2222" }], nodes: [], edges: [], decor: [], terrainOverrides: [], units } as unknown as World);
 /** 在视心正北 dy 像素处放一支 */
-const U = (id: string, dy: number, over: Partial<Unit> = {}): Unit => ({ id, 名称: id, kind: "linf", faction: "a", strength: 1000, track: [{ t: 0, lon: 100, lat: 30 + dy * 0.01 }], ...over });
+const U = (id: string, dy: number, over: Partial<Unit> = {}): Unit => ({ id, 名称: id, kind: "army", faction: "a", strength: 1000, track: [{ t: 0, lon: 100, lat: 30 + dy * 0.01 }], ...over });
 const ids = (ss: { u: Unit }[]): string[] => ss.map(s => s.u.id);
 
 /** 垫底那趟里每次 fill() 用的颜色 */
@@ -31,8 +31,8 @@ function underFills(meta: Meta, u: Unit, T: number): string[] {
   drawUnitUnder(g as unknown as CanvasRenderingContext2D, cam, meta, w, T, layoutUnits(cam, meta, w, T));
   return fills;
 }
-describe("现代图防区的底色", () => {
-  const MOD: Meta = { ...META, period: "modern" }, FOOT = { frontKm: 80, depthKm: 20 };
+describe("防区的底色", () => {
+  const MOD: Meta = { ...META, frontStyle: "zone" }, FOOT = { frontKm: 80, depthKm: 20 };
   it("没填士气与士气满＝三成的派系色；士气越低越淡，0 仍留一点", () => {
     assert.deepEqual(underFills(MOD, U("x", 0, FOOT), 0), ["rgba(34,85,170,0.3)"]);
     assert.deepEqual(underFills(MOD, U("x", 0, { ...FOOT, morale: 100 }), 0), ["rgba(34,85,170,0.3)"]);
@@ -44,7 +44,7 @@ describe("现代图防区的底色", () => {
     assert.equal(underFills(MOD, u, 4)[0], "rgba(34,85,170,0.3)");
     assert.notEqual(underFills(MOD, u, 5)[0], "rgba(34,85,170,0.3)");
   });
-  it("溃退照旧用纸色底；古代图只画前沿线、不填底色", () => {
+  it("溃退照旧用纸色底；前沿线画法、不填底色", () => {
     const rout = U("x", 0, { ...FOOT, morale: 20, track: [{ t: 0, lon: 100, lat: 30, st: "rout" }] });
     assert.deepEqual(underFills(MOD, rout, 0), ["rgba(246,243,234,.5)"]);
     assert.deepEqual(underFills(META, U("x", 0, { ...FOOT, morale: 20 }), 0), []);
@@ -58,7 +58,7 @@ describe("部队的小工具（core/units）", () => {
     assert.equal(unitOrg(U("x", 0, { org: 7 } as unknown as Partial<Unit>)), "");
   });
   it("所在航段：两端不同点才算在走；停在末航点、原地不动、未入场都不算", () => {
-    const u: Unit = { id: "u", kind: "linf", track: [{ t: 0, lon: 1, lat: 1 }, { t: 2, lon: 2, lat: 1 }, { t: 4, lon: 2, lat: 1 }] };
+    const u: Unit = { id: "u", kind: "army", track: [{ t: 0, lon: 1, lat: 1 }, { t: 2, lon: 2, lat: 1 }, { t: 4, lon: 2, lat: 1 }] };
     assert.deepEqual(unitLegAt(u, 1)!.map(q => q.t), [0, 2]);
     assert.equal(unitLegAt(u, 3), null, "两端同点＝驻止");
     assert.equal(unitLegAt(u, 9), null, "末航点之后");
@@ -72,18 +72,18 @@ describe("部队的小工具（core/units）", () => {
   it("满编：自己填的优先，再兵力基线，再入场时的兵力；都没有＝null", () => {
     assert.equal(unitFull(U("x", 0, { full: 5000 })), 5000);
     assert.equal(unitFull(U("x", 0)), 1000, "取兵力基线");
-    assert.equal(unitFull({ id: "n", kind: "linf", track: [{ t: 0, lon: 1, lat: 1, strength: 800 }] }), 800, "取入场时航点上的兵力");
-    assert.equal(unitFull({ id: "n", kind: "linf", track: [] }), null);
+    assert.equal(unitFull({ id: "n", kind: "army", track: [{ t: 0, lon: 1, lat: 1, strength: 800 }] }), 800, "取入场时航点上的兵力");
+    assert.equal(unitFull({ id: "n", kind: "army", track: [] }), null);
   });
   it("填到几成：当前 ÷ 满编，超过按满；当前或满编无从可取按满", () => {
-    const u: Unit = { id: "u", kind: "linf", full: 1000, track: [{ t: 0, lon: 1, lat: 1, strength: 1000 }, { t: 1, lon: 1, lat: 1, strength: 250 }, { t: 2, lon: 1, lat: 1, strength: 1500 }] };
+    const u: Unit = { id: "u", kind: "army", full: 1000, track: [{ t: 0, lon: 1, lat: 1, strength: 1000 }, { t: 1, lon: 1, lat: 1, strength: 250 }, { t: 2, lon: 1, lat: 1, strength: 1500 }] };
     assert.equal(unitFillAt(u, 0), 1);
     assert.equal(unitFillAt(u, 1.5), 0.25, "存量回溯：没重新声明＝没变");
     assert.equal(unitFillAt(u, 2), 1, "超编按满");
-    assert.equal(unitFillAt({ id: "n", kind: "linf", track: [{ t: 0, lon: 1, lat: 1 }] }, 0), 1, "没填兵力算满");
+    assert.equal(unitFillAt({ id: "n", kind: "army", track: [{ t: 0, lon: 1, lat: 1 }] }, 0), 1, "没填兵力算满");
   });
   it("状态：航点上写的优先，旧档的对峙照读；没写而在走＝行进，驻止＝null", () => {
-    const u: Unit = { id: "u", kind: "linf", track: [{ t: 0, lon: 1, lat: 1 }, { t: 2, lon: 2, lat: 1, st: "hold" }, { t: 4, lon: 2, lat: 1, st: "standoff" }, { t: 6, lon: 3, lat: 1 }, { t: 8, lon: 3, lat: 1 }] };
+    const u: Unit = { id: "u", kind: "army", track: [{ t: 0, lon: 1, lat: 1 }, { t: 2, lon: 2, lat: 1, st: "hold" }, { t: 4, lon: 2, lat: 1, st: "standoff" }, { t: 6, lon: 3, lat: 1 }, { t: 8, lon: 3, lat: 1 }] };
     assert.equal(unitStateAt(u, 1), "march");
     assert.equal(unitStateAt(u, 3), "hold");
     assert.equal(unitStateAt(u, 5), "standoff", "旧值不改写");
@@ -91,7 +91,7 @@ describe("部队的小工具（core/units）", () => {
     assert.equal(unitStateAt(u, -1), null, "未入场");
   });
   it("箭头长短粗细：取所处航段起点上记的，钳进 0.5–3 与 1–3，没记＝1", () => {
-    const u: Unit = { id: "u", kind: "linf", track: [{ t: 0, lon: 1, lat: 1, arrL: 2, arrW: 1.5 }, { t: 2, lon: 2, lat: 1 }, { t: 4, lon: 3, lat: 1, arrL: 9, arrW: 0.2 }] };
+    const u: Unit = { id: "u", kind: "army", track: [{ t: 0, lon: 1, lat: 1, arrL: 2, arrW: 1.5 }, { t: 2, lon: 2, lat: 1 }, { t: 4, lon: 3, lat: 1, arrL: 9, arrW: 0.2 }] };
     assert.deepEqual(unitArrowAt(u, 1), { L: 2, W: 1.5 });
     assert.deepEqual(unitArrowAt(u, 3), { L: 1, W: 1 }, "不回溯：同朝向，只管这一段");
     assert.deepEqual(unitArrowAt(u, 5), { L: 3, W: 1 }, "档外钳回");
@@ -121,7 +121,7 @@ describe("记号大小", () => {
   });
   it("有前沿线的记号贴在线中点的后侧，离线一个半径加 2 px", () => {
     const near: Camera = { ...cam, degPerPx: 0.0004 };
-    const w = mk([{ id: "p", kind: "linf", faction: "a", frontKm: 4, depthKm: 1, track: [{ t: 0, lon: 100, lat: 30, facing: 0 }] }]);
+    const w = mk([{ id: "p", kind: "army", faction: "a", frontKm: 4, depthKm: 1, track: [{ t: 0, lon: 100, lat: 30, facing: 0 }] }]);
     const s = layoutUnits(near, META, w, 0).singles[0];
     assert.ok(s.foot);
     const [mx, my] = markAt(s), frontY = (s.foot![0][1] + s.foot![1][1]) / 2;
@@ -131,7 +131,7 @@ describe("记号大小", () => {
   it("有前沿线的记号转到对着线：朝北不转、朝东转 90°；三角的角顶着线，离线 2 px；没有前沿线的不转", () => {
     const near: Camera = { ...cam, degPerPx: 0.0004 };
     const at = (facing: number, shape?: "tri"): ReturnType<typeof layoutUnits>["singles"][number] =>
-      layoutUnits(near, META, mk([{ id: "p", kind: "linf", faction: "a", frontKm: 4, depthKm: 1, ...(shape ? { shape } : {}), track: [{ t: 0, lon: 100, lat: 30, facing }] }]), 0).singles[0];
+      layoutUnits(near, META, mk([{ id: "p", kind: "army", faction: "a", frontKm: 4, depthKm: 1, ...(shape ? { shape } : {}), track: [{ t: 0, lon: 100, lat: 30, facing }] }]), 0).singles[0];
     assert.ok(Math.abs(markTurn(at(0))) < 1e-6);
     assert.ok(Math.abs(markTurn(at(90)) - Math.PI / 2) < 1e-3, "朝东＝顺时针转 90°");
     const t = at(0, "tri"), [mx, my] = markAt(t), frontY = (t.foot![0][1] + t.foot![1][1]) / 2;
@@ -141,7 +141,7 @@ describe("记号大小", () => {
   });
   it("转过的记号外接盒罩住转后的轮廓（三角斜着时比正着宽）", () => {
     const near: Camera = { ...cam, degPerPx: 0.0004 };
-    const s = layoutUnits(near, META, mk([{ id: "p", kind: "linf", faction: "a", shape: "tri", frontKm: 4, depthKm: 1, track: [{ t: 0, lon: 100, lat: 30, facing: 45 }] }]), 0).singles[0];
+    const s = layoutUnits(near, META, mk([{ id: "p", kind: "army", faction: "a", shape: "tri", frontKm: 4, depthKm: 1, track: [{ t: 0, lon: 100, lat: 30, facing: 45 }] }]), 0).singles[0];
     const b = spotBox(s), [mx, my] = markAt(s), a = markTurn(s);
     for (const [u, v] of markPoly("tri", s.r)!) {
       const x = mx + u * Math.cos(a) - v * Math.sin(a), y = my + u * Math.sin(a) + v * Math.cos(a);
@@ -151,7 +151,7 @@ describe("记号大小", () => {
   });
   it("两条前沿线挨着时，压着别的记号的那一个沿自己的线挪开", () => {
     const near: Camera = { ...cam, degPerPx: 0.0004 };
-    const bar = (id: string, lat: number, strength: number, faction = "a"): Unit => ({ id, kind: "linf", faction, strength, frontKm: 8, depthKm: 0.4, track: [{ t: 0, lon: 100, lat, facing: 0 }] });
+    const bar = (id: string, lat: number, strength: number, faction = "a"): Unit => ({ id, kind: "army", faction, strength, frontKm: 8, depthKm: 0.4, track: [{ t: 0, lon: 100, lat, facing: 0 }] });
     const lay = layoutUnits(near, META, mk([bar("big", 30, 5000), bar("sml", 30.0005, 100, "b")]), 0);
     const [a, b] = lay.singles.map(spotBox);
     assert.ok(a.x1 <= b.x0 || b.x1 <= a.x0 || a.y1 <= b.y0 || b.y1 <= a.y0, "两个记号不相压");
@@ -176,7 +176,7 @@ describe("部队摆位（一摞、军级记号、圈组）", () => {
     assert.ok(a.y1 <= b.y0 || b.y1 <= a.y0 || a.x1 <= b.x0 || b.x1 <= a.x0, "两个框不相交");
   });
   it("指挥部不起摞也不计支数：指挥部加一支不成摞，加两支成摞并带上它", () => {
-    const cmd = U("hq", 0, { kind: "cmd", strength: undefined });
+    const cmd = U("hq", 0, { kind: "hq", strength: undefined });
     assert.ok(isCmd(cmd));
     assert.equal(layoutUnits(cam, META, mk([cmd, U("x", 5)]), 0).stacks.length, 0);
     const lay = layoutUnits(cam, META, mk([cmd, U("x", 5), U("y", -5)]), 0);
@@ -200,7 +200,7 @@ describe("部队摆位（一摞、军级记号、圈组）", () => {
   });
   it("同一上级、挨着的阵位条圈成一组，阵位条不并摞", () => {
     const near: Camera = { ...cam, degPerPx: 0.0004 };
-    const bar = (id: string, lat: number, org?: string): Unit => ({ id, kind: "linf", faction: "a", frontKm: 4, depthKm: 1, ...(org ? { org } : {}), track: [{ t: 0, lon: 100, lat, facing: 0 }] });
+    const bar = (id: string, lat: number, org?: string): Unit => ({ id, kind: "army", faction: "a", frontKm: 4, depthKm: 1, ...(org ? { org } : {}), track: [{ t: 0, lon: 100, lat, facing: 0 }] });
     const lay = layoutUnits(near, META, mk([bar("p", 30, "一军"), bar("q", 30.012, "一军"), bar("r", 30.2, "一军"), bar("s", 30.024)]), 0);
     assert.equal(lay.stacks.length, 0);
     assert.equal(lay.singles.length, 4);
@@ -295,9 +295,9 @@ describe("作战线说明文字的落点", () => {
 });
 
 describe("记号几栏与箭头的读写", () => {
-  const base = { 名称: "", faction: "", kind: "linf", strength: "", speed: "", note: "" };
+  const base = { 名称: "", faction: "", kind: "army", strength: "", speed: "", note: "" };
   it("表单：满编随兵力的单位折人数，空＝删；方块与认不得的形状删键；颜色只收 #rrggbb，空＝跟派系；没传＝不动", () => {
-    const u: Unit = { id: "u", kind: "linf", track: [] };
+    const u: Unit = { id: "u", kind: "army", track: [] };
     applyUnitForm(u, { ...base, full: "1.2", strengthUnit: "10000", shape: "tri", color: "#336699" });
     assert.deepEqual([u.full, u.shape, u.color], [12000, "tri", "#336699"]);
     applyUnitForm(u, base);
@@ -307,8 +307,8 @@ describe("记号几栏与箭头的读写", () => {
   });
   it("存档：认不得的形状、非正的满编、不是 #rrggbb 的颜色删键；箭头倍数钳进范围、非正删键；校验各报一声", () => {
     const raw = { meta: { markPx: 99, markNames: { sq: " 步兵 ", ci: "", hex: "x" } }, nodes: [], units: [
-      { id: "a", kind: "linf", shape: "hex", full: -3, color: "red", track: [{ t: 0, lon: 1, lat: 1, arrL: 7, arrW: -1 }] },
-      { id: "b", kind: "linf", shape: "ci", full: "800", color: "#AABBCC", track: [{ t: 0, lon: 1, lat: 1, arrL: 0.8 }] }] };
+      { id: "a", kind: "army", shape: "hex", full: -3, color: "red", track: [{ t: 0, lon: 1, lat: 1, arrL: 7, arrW: -1 }] },
+      { id: "b", kind: "army", shape: "ci", full: "800", color: "#AABBCC", track: [{ t: 0, lon: 1, lat: 1, arrL: 0.8 }] }] };
     const ws = validateWorld(raw).warnings.map(x => x.path);
     for (const k of ["units[0].shape", "units[0].full", "units[0].color"]) assert.ok(ws.includes(k), k);
     const w = normalizeWorld(raw);
@@ -330,7 +330,7 @@ describe("记号几栏与箭头的读写", () => {
     assert.equal(setUnitWaypointArrow(w, "u", 3, "arrL", "2"), false, "没有这一行");
   });
   it("拖箭头尖：朝向与长短写在所处航段起点上，1 倍不落键，别的键不掉", () => {
-    const w = mk([{ id: "u", kind: "linf", track: [{ t: 0, lon: 1, lat: 1, st: "hold", strength: 900 }, { t: 2, lon: 2, lat: 1 }] }]);
+    const w = mk([{ id: "u", kind: "army", track: [{ t: 0, lon: 1, lat: 1, st: "hold", strength: 900 }, { t: 2, lon: 2, lat: 1 }] }]);
     setUnitFacing(w, "u", 1, 45.4, 2.333);
     assert.deepEqual(w.units[0].track[0], { t: 0, lon: 1, lat: 1, st: "hold", strength: 900, facing: 45, arrL: 2.33 });
     setUnitFacing(w, "u", 1, 90, 1);
@@ -441,8 +441,8 @@ describe("补给线的沿线小箭头", () => {
 
 describe("上级这一栏的读写", () => {
   it("表单：填了就存（去两头空白），清空＝删键，没传＝不动", () => {
-    const u: Unit = { id: "u", kind: "linf", track: [] };
-    const base = { 名称: "", faction: "", kind: "linf", strength: "", speed: "", note: "" };
+    const u: Unit = { id: "u", kind: "army", track: [] };
+    const base = { 名称: "", faction: "", kind: "army", strength: "", speed: "", note: "" };
     applyUnitForm(u, { ...base, org: " 第 I 军 " });
     assert.equal(u.org, "第 I 军");
     applyUnitForm(u, base);
@@ -451,7 +451,7 @@ describe("上级这一栏的读写", () => {
     assert.ok(!("org" in u));
   });
   it("存档：不是文本或只有空白的上级，归一时删掉、校验报一声", () => {
-    const raw = { meta: {}, nodes: [], units: [{ id: "a", kind: "linf", org: 5, track: [] }, { id: "b", kind: "linf", org: " ", track: [] }, { id: "c", kind: "linf", org: " 近卫军 ", track: [] }] };
+    const raw = { meta: {}, nodes: [], units: [{ id: "a", kind: "army", org: 5, track: [] }, { id: "b", kind: "army", org: " ", track: [] }, { id: "c", kind: "army", org: " 近卫军 ", track: [] }] };
     assert.ok(validateWorld(raw).warnings.some(x => x.path === "units[0].org"));
     const w = normalizeWorld(raw);
     assert.deepEqual(w.units!.map(u => u.org), [undefined, undefined, "近卫军"]);

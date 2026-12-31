@@ -70,7 +70,7 @@ export interface Meta {
   mapKind?: "tactical";
   outside?: "land";           // 图幅外是陆地：碰到图幅边、没指定过的水按内陆湖定水面，图幅外铺纸色（缺键=海）
   waters?: WaterMark[];       // 图上指定过海湖、或起过名的水，一片一条（core/waters.seaOf）
-  period?: "modern";          // 时代（战术图）：现代解锁雷达等近现代账目；缺键＝古代＝既有图一字不变。⚠ 与 calendar.era（纪元前缀）无关
+  frontStyle?: "zone";        // 填了正面的部队怎么画（战术图）：zone＝防区（方框）；缺键＝前沿线。读端只经 core/units.zoneFront
   climate?: Climate;          // 气候档：陆地配色、林线与雪线，球面图再随纬度在图幅内变化（缺键=出厂配色、2050 m 雪线、无林线，旧图观感不变）
   erode?: "base" | "none";    // 侵蚀计算档（core/erode.erodeMode）：缺键＝自动（涂改后自动重算，旧图逐位不变）；base＝手动（只侵蚀 world.baseOverrides 记的那份，之后的涂改叠在其上）；none＝不侵蚀
   erodeVer?: number;          // 侵蚀的版本章（core/constants.ERODE_STAMP，建图时盖）：缺键＝没盖章的旧图，侵蚀逐位照旧
@@ -134,6 +134,8 @@ export interface Op extends Timed {
 
 /** 标注可带的战场记号（core/constants.NOTE_MARKS 的键） */
 export type NoteMark = "fire" | "sunk" | "death" | "strike";
+/** 装备类型：名字在 constants.GEAR_TYPES */
+export type GearType = "armor" | "vehicle" | "amphib" | "ship" | "aircraft" | "fires";
 
 export interface WorldNode extends Timed {
   id: string; 名称?: string;
@@ -153,13 +155,11 @@ export interface WorldNode extends Timed {
   evtype?: string; year?: number; sides?: string; result?: string;
   ops?: Op[];
   tacmap?: { id?: string; file?: string; name?: string };
-  /* 战术图地点的视域（同部队各键语义；炮台/雷达站只是记号，任何地点都可填） */
+  /* 战术图地点的视域（同部队各键语义；炮台、雷达站只是记号，任何地点都可填） */
   ranges?: NodeRange[];       // 防御火力多圈：每圈各自直射/曲射
   vision?: number;            // 视野半径 km（按视线裁）
   eyeM?: number;              // 观察高度 m；缺键＝core/units.nodeEyeM 按类型
-  radar?: number;             // 雷达探测半径 km（现代图）
-  radarM?: number;            // 天线高度 m；缺键＝RADAR_M
-  radarTgtM?: number;         // 假定目标高度 m；缺键＝RADAR_TGT_M
+  tgtM?: number;              // 视野看的目标离地多高（米）；缺键＝地面上的人
   [k: string]: unknown;
 }
 
@@ -235,15 +235,14 @@ export interface TrackPt {
   speed?: number;             // 行军速度 km/日
   morale?: number;            // 士气 0–100
   altM?: number;              // 飞行高度（海拔 m）：同为存量；航点间按两端生效值线性插值（core/units.unitAltAt）
-  /* 下面七样也是存量：没声明＝沿用上一次声明，都没有才回落部队上的同名基线；数值 0 与空串＝明写成「没有」。
-     读端只经 core/units 的 unitOrgAt / unitFactionAt / unitFootKmAt / unitFireKmAt / unitVisionKmAt / unitRadarKmAt */
+  /* 下面六样也是存量：没声明＝沿用上一次声明，都没有才回落部队上的同名基线；数值 0 与空串＝明写成「没有」。
+     读端只经 core/units 的 unitOrgAt / unitFactionAt / unitFootKmAt / unitFireKmAt / unitVisionKmAt */
   org?: string;               // 上级：自该航点起改隶；""＝脱离上级
   faction?: string;           // 阵营（派系 id）：自该航点起改属；""＝无所属
   frontKm?: number;           // 正面 km；0＝收起阵形（只画记号）
   depthKm?: number;           // 纵深 km；0＝按正面 ÷ DEPTH_RATIO
   range?: number;             // 火力半径 km；0＝没有火力
   vision?: number;            // 视野半径 km；0＝没有
-  radar?: number;             // 雷达探测半径 km；0＝没有
 }
 
 export interface Unit extends Timed {
@@ -251,14 +250,15 @@ export interface Unit extends Timed {
   kind: string; arm?: Arm;
   /* 兵力/速度/士气三者都是**基线**：航点上未声明的时段用它；string 仅旧档未经 normalizeWorld 的只读回退 */
   strength?: string | number;
-  speed?: number;             // 可覆速度 km/日（缺省用兵种表默认 v）
+  speed?: number;             // 速度 km/日；缺键＝陆行按兵种，水行与飞行没有缺省（读端只经 core/units.unitSpeed）
   morale?: number;            // 士气 0–100（缺省＝未记录，不显示不落盘）
   faction?: string | null;
   org?: string;               // 上级（自由文本，如「第 I 军」）：同阵营同名的部队在图上按一组汇总；读端只经 core/units.unitOrg
   shape?: MarkShape;          // 记号形状（含义由用户约定，见 Meta.markNames）；缺键＝方块，读端只经 core/units.unitShape
   full?: number;              // 满编（人）：记号按 当前 ÷ 满编 填色；缺键＝取兵力基线，读端只经 core/units.unitFull
   /* 装备：人数之外的一项数，从不与人数相加。读端只经 core/units 的 unitGear / unitGearAt / unitGearFull / unitMainAt */
-  gear?: string;              // 名字（自由文本，如「坦克」「船」）；缺键＝「装备」。合计按它分开
+  gearT?: GearType;           // 类型（constants.GEAR_TYPES）；合计按它归类，缺键＝没分类
+  gear?: string;              // 型号（自由文本，如「T-34」）；缺键＝只报类型
   gearN?: number;             // 数量的基线：航点上未声明的时段用它
   gearFull?: number;          // 装备满编；缺键＝取数量基线
   lead?: "gear";              // 记号的填充与单支的标签以装备为主；缺键＝以人数为主（没记人数的看装备）
@@ -268,13 +268,10 @@ export interface Unit extends Timed {
   range?: number;             // 火力投射半径 km（与 vision 同机制：数字输入+圈上手柄拖动、拖近零清除）
   vision?: number;            // 视野/侦察半径 km（浅色半透明圆；选中后圈左手柄可拖动调节）
   /* 视域：视野圈按视线裁；火力圈直射按视线裁、曲射按固定射角的弹道裁（缺键＝曲射 45°）。 */
-  fire?: "direct" | "arc";    // 直射＝火力圈按视线裁、曲射＝按射角弹道裁；缺键＝按兵种缺省（FIRE_DIRECT_KIND，古代兵种一律曲射）
+  fire?: "direct" | "arc";    // 直射＝火力圈按视线裁、曲射＝按射角弹道裁；缺键＝曲射（飞行部队恒直射）
   arcDeg?: number;            // 曲射射角（度，0–90 开区间）；缺键＝ARC_DEG（core/units.unitArcDeg）
-  eyeM?: number;              // 观察高度（地面以上，米）；缺键＝兵种缺省（core/units.unitEyeM）
-  /* 雷达（现代战术图 meta.period==="modern" 才出表单行与图层）：视线判定换折射系数 1/4，眼位＝天线高度，目标＝假定高度 */
-  radar?: number;             // 探测半径 km（缺键＝无雷达）
-  radarM?: number;            // 天线高度 m；缺键＝RADAR_M
-  radarTgtM?: number;         // 假定目标高度 m；缺键＝RADAR_TGT_M
+  eyeM?: number;              // 观察高度（地面以上，米）；缺键＝按移动方式（core/units.unitEyeM）
+  tgtM?: number;              // 视野看的目标离地多高（米，0 合法）；缺键＝地面上的人。雷达看飞机，填飞机的高度
   altM?: number;              // 飞行高度基线（海拔 m，飞行部队）：航点与基线都没有＝不判视线
   /* 阵形足印：正面宽与纵深（km），缺省＝无足印。放大到正面够宽（render/unitlayout.BAR_MIN_PX）才另画前沿线，记号贴在线后 */
   frontKm?: number;

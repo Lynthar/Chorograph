@@ -7,7 +7,7 @@
    战术图另有「线」一节：防线、轨迹、补给线与开火线是独立的线（world.ops），在这里直接画；战略图的作战线挂在战役事件点上、在事件点表单里画。 */
 import { calOf, fmtWhenRange } from "../core/calendar.ts";
 import { OP_KIND } from "../core/constants.ts";
-import { marchStamped, unitForce, unitKind, unitMoraleAt, unitPos, unitSpeedAt, unitFactionAt } from "../core/units.ts";
+import { marchStamped, unitForce, unitKind, unitMoraleAt, unitPos, unitSpeed, unitSpeedAt, unitFactionAt } from "../core/units.ts";
 import { addUnitUnplaced } from "../app/editops.ts";
 import { editVerSig, flyReqSig, isTacSig, marchCheckSig, marchReqSig, modeSig, mutateWorld, opDrawSig, opSelSig, selSig, selectOp, setMode, showToast, startOpDraw, worldSig, yearSig } from "../app/state.ts";
 import { activeAt } from "../core/time.ts";
@@ -67,6 +67,8 @@ function MarchCheckBox({ issues, byId }: { issues: MarchIssue[]; byId: Map<strin
   const stale = !!chk && !chk.run && chk.ver !== editVerSig.value;
   const failed = chk && !chk.run ? chk.failed : [];
   const n = chk ? chk.total - failed.length : 0;
+  /* 水行与飞行没有缺省速度：没填的只核得了路线 */
+  const bare = [...byId.values()].filter(u => u.track.length > 1 && unitSpeed(u) == null && !u.track.some(q => (q.speed as number) > 0));
   return (
     <>
       <div class="seg">
@@ -77,6 +79,7 @@ function MarchCheckBox({ issues, byId }: { issues: MarchIssue[]; byId: Map<strin
       {chk && !chk.run && <>
         {stale && <div class="hint">图改过了，下面的结果可能已过期</div>}
         {failed.length > 0 && <div class="err">有 {failed.length} 支没算出来：{failed.map(id => { const u = byId.get(id); return u ? unitName(u) : id; }).join("、")}</div>}
+        {bare.length > 0 && <div class="hint">{bare.length} 支没填速度，只核了路线，没核时间：{bare.slice(0, 6).map(unitName).join("、")}{bare.length > 6 && " 等"}</div>}
         {!issues.length && (chk.legs > 0
           ? <div class="hint">{n} 支部队、{chk.legs} 段行程都对得上（{RIVER_FREE}）</div>
           : !failed.length && <div class="hint">没有行程可核对：还没有哪支部队有两个以上航点</div>)}
@@ -151,7 +154,7 @@ export function UnitsPane() {
                 onClick={() => goUnit(u, T)}>
                 <span class="bs" style={own ? { background: own, color: inkOn(own) } : { background: "var(--tg-kind)" }}>{k ? k.glyph : "旅"}</span>
                 <span class="un"><b>{unitName(u)}</b>
-                  <span>{men && men + " · "}{gear && gear + " · "}{morale != null ? `士气 ${morale} · ` : ""}{unitSpeedAt(u, T)} km/日{unplaced ? " · 未入场·拖入地图放置" : ` · ${u.track.length} 航点`}{bad ? <i class="bad" title={`${bad} 段行程有问题，见上面的核对结果`}> ⚠</i> : null}</span></span>
+                  <span>{men && men + " · "}{gear && gear + " · "}{morale != null ? `士气 ${morale} · ` : ""}{unitSpeedAt(u, T) ?? "没填速度"}{unitSpeedAt(u, T) != null && " km/日"}{unplaced ? " · 未入场·拖入地图放置" : ` · ${u.track.length} 航点`}{bad ? <i class="bad" title={`${bad} 段行程有问题，见上面的核对结果`}> ⚠</i> : null}</span></span>
               </button>
             );
           })}

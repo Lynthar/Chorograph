@@ -5,7 +5,7 @@
 import { effect } from "@preact/signals-core";
 import { unproject, zoomAtView, panByView, viewCosK, type ViewState } from "../core/projection.ts";
 import { frameRectsPx, inFrame, mapFrame } from "../core/frame.ts";
-import { nodeTitle, ALL_KINDS, CERTAINTY, EDGE_STYLE, EVENT_TYPES, NODE_STYLE, UNIT_STATUS, DECOR_BASE, ECO, OP_KIND, canonComposite, parseComposite, terrainProps } from "../core/constants.ts";
+import { nodeTitle, CERTAINTY, EDGE_STYLE, EVENT_TYPES, NODE_STYLE, UNIT_STATUS, DECOR_BASE, ECO, OP_KIND, canonComposite, parseComposite, terrainProps } from "../core/constants.ts";
 import { paintStep } from "../core/territory.ts";
 import { climateAt, zoneIndex, zoneStep } from "../core/climzone.ts";
 import { BRUSH_NOTCHES, brushRadiusCells, brushDabStepDeg, interpolatePath } from "../core/brush.ts";
@@ -21,7 +21,7 @@ import { pickEdge, pickNode, pickOp, nodesInBox, layerOn } from "../render/overl
 import { FACE_HANDLE_PX, pickFacingHandle, pickRangeHandle, unitsInBox, type RingHit } from "../render/units.ts";
 import { pickUnit, unitSelSet, type UnitHit } from "../render/unitlayout.ts";
 import { pickLineHandle } from "../render/linehandles.ts";
-import { bearingDeg, isCmd, unitForce, unitMoraleAt, unitOrg, unitPos, unitsForce, unitStateAt, unitOrgAt, unitFactionAt } from "../core/units.ts";
+import { bearingDeg, isCmd, unitForce, unitKind, unitMoraleAt, unitOrg, unitPos, unitsForce, unitStateAt, unitOrgAt, unitFactionAt } from "../core/units.ts";
 import { pickDecor, decorIdsInRadius, decorsInBox, ecoForeignIdsInDisc } from "../render/decor.ts";
 import { worldSig, yearSig, selSig, hoverSig, layersSig, selNode, selUnit, selMembers,
   modeSig, editSubSig, linkTypeSig, linkFromSig, linkFreeNow, noteMarkSig, isTacSig, setRailTool, pickEditSub, showToast,
@@ -123,11 +123,11 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
       html = `<b>${esc(org || "一摞")}</b> ×${body.length}${f ? ` · ${esc(f.名称 || f.id)}` : ""}${sum.men && ` · 兵力 ${esc(sum.men)}`}${sum.gear && ` · ${esc(sum.gear)}`}` +
         `<br>${ms.slice(0, 6).map(q => esc(q.名称 || q.id)).join("、")}${ms.length > 6 ? ` 等 ${ms.length} 支` : ""}<br>点一下选中一支，再点换下一支`;
     } else if (un) {
-      const k = tget(ALL_KINDS, un.kind), fid = unitFactionAt(un, yearNow), f = fid ? world.factions.find(q => q.id === fid) : null;
+      const k = unitKind(un), fid = unitFactionAt(un, yearNow), f = fid ? world.factions.find(q => q.id === fid) : null;
       const st = tget(UNIT_STATUS, unitStateAt(un, yearNow) || "");
       const { men, gear } = unitForce(un, yearNow, true), str = (men && ` · 兵力 ${esc(men)}`) + (gear && ` · ${esc(gear)}`);
       const mo = unitMoraleAt(un, yearNow);
-      html = `<b>${esc(un.名称 || un.id)}</b> ${k ? `${esc(k.glyph)} ${esc(k.名)}` : "部队"}` +
+      html = `<b>${esc(un.名称 || un.id)}</b> ${k ? esc(k.名) : "部队"}` +
         `${f ? ` · ${esc(f.名称 || f.id)}` : ""}${str}${mo != null ? ` · 士气 ${mo}` : ""}${st ? ` · ${esc(st.名)}` : ""}`;
     } else if (nd) {
       const isEv = nd.type === "event";

@@ -21,7 +21,7 @@ export interface Observer {
   eyeM: number;                  // 观察高度／发射高度（地面以上，米）
   tgtM: number;                  // 目标高度（地面以上，米）；弹道判定不用（炮弹落在地面）
   km: number;                    // 半径
-  refract: number;               // 大气折射系数 k（光学 1/7、雷达 1/4）
+  refract: number;               // 大气折射系数 k
   arcDeg?: number;               // 曲射射角（度）：有值＝弹道判定，否则视线判定
   vantageM?: number;             // 眼位可挑的驻地半径（米）：取此范围内最高的格心；0/缺＝原地
   gainM?: number;                // 挪眼位的最小抬升（米）：不足就留在原地；0/缺＝任何抬升都挪
@@ -29,9 +29,9 @@ export interface Observer {
 }
 /** 视线掩膜：窗口 bb（度）内 rows×cols 格，行 0 在南；vis 1＝视线可达。nIn＝圈内格数、nVis＝其中可达；eyeOff＝眼位离部队的水平距离（米），0＝原地 */
 export interface VisMask { bb: BBox; cols: number; rows: number; vis: Uint8Array; nVis: number; nIn: number; eyeOff: number }
-/** 一个观察者的掩膜：视野圈、火力圈（直射按视线、曲射按弹道）、雷达各按自己的半径与眼位判，互不裁切——看得见不等于打得到。
+/** 一个观察者的掩膜：视野圈、火力圈（直射按视线、曲射按弹道）各按自己的半径与眼位判，互不裁切——看得见不等于打得到。
     火力按圈下标（部队只有第 0 圈，地点可多圈） */
-export interface RingMasks { vision?: VisMask; fire?: (VisMask | undefined)[]; radar?: VisMask }
+export interface RingMasks { vision?: VisMask; fire?: (VisMask | undefined)[] }
 /** 部队与地点各一张表（id 取自存档，两类之间可能重名） */
 export interface VisMasks { unit: Map<string, RingMasks>; node: Map<string, RingMasks> }
 export function noMasks(): VisMasks { return { unit: new Map(), node: new Map() }; }
@@ -40,8 +40,6 @@ export function noMasks(): VisMasks { return { unit: new Map(), node: new Map() 
 export const TARGET_M = 2;
 /** 光学视线的大气折射系数（GRASS r.viewshed 缺省 1/7） */
 export const REFRACT_OPTICAL = 1 / 7;
-/** 雷达的大气折射系数（4/3 地球半径） */
-export const REFRACT_RADAR = 1 / 4;
 
 /** 规则场上的地面取样：surface＝格 (c,r) 里高程 e 处的地面（米），水格抬到水面——观察者与目标同一判据，
     船在湖面上、不在湖底；bil＝细格坐标 (px,py) 的格心双线性高程——观察者与沿线采样同一张面 */

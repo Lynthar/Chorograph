@@ -1,9 +1,9 @@
 /* 部队渲染：记号（方块 / 圆 / 三角：填充＝兵力或装备，深浅＝士气）、阵位的前沿线、一摞与军级记号、朝向箭头、状态小图标、
-   选中部队的全程路线、火力/视野/雷达圈与各手柄。日戳 T 即 yearNow。各绘制函数按单相机工作——由 overlay 的世界拷贝循环逐拷贝调用；
+   选中部队的全程路线、火力/视野圈与各手柄。日戳 T 即 yearNow。各绘制函数按单相机工作——由 overlay 的世界拷贝循环逐拷贝调用；
    摆位与拾取在 unitlayout，标签在 unitlabels。 */
 import { project, projectSeq, visibleWorldCopies, type Camera } from "../core/projection.ts";
 import { kmPerDeg, lonCos } from "../core/geo.ts";
-import { isCmd, isModern, arcDegOf, nodeVisionKm, rangeDirect, unitArrowAt, unitFacingAt, unitFillAt, unitFactionAt, unitFireDirect, unitFireKmAt, unitForce, unitLegAt, unitMainAt, unitMoraleAt, unitPos, radarKmOf, unitRadarKmAt, unitsFillAt, unitsForce, unitShape, unitStateAt, unitVisionKmAt, unitWeightAt, type Leg } from "../core/units.ts";
+import { isCmd, arcDegOf, nodeVisionKm, rangeDirect, unitArrowAt, unitFacingAt, unitFillAt, unitFactionAt, unitFireDirect, unitFireKmAt, unitForce, unitLegAt, unitMainAt, unitMoraleAt, unitPos, unitsFillAt, unitsForce, unitShape, unitStateAt, unitVisionKmAt, unitWeightAt, type Leg, zoneFront } from "../core/units.ts";
 import { maskCoverage, maskOutline, type Coverage } from "./maskraster.ts";
 import { unionOutline, type Reach } from "./ringunion.ts";
 import { segInView, simplifyLine, type Pt } from "../core/geometry.ts";
@@ -103,7 +103,7 @@ export function drawMark(ctx: CanvasRenderingContext2D, x: number, y: number, r:
 }
 
 /** 阵位的前沿线。战列（frontEdge）：前缘一道粗线、两端各折回一小段表示翼，纵深不画；溃退＝虚线，交战＝前缘外侧一道红线。
-    现代图的防区是地段不是战列，画轮廓：三成填色（再乘记号同一个浓度 k）加描边，溃退虚边，交战外扩一圈红线。pts＝前左→前右→后右→后左 */
+    防区是地段不是战列，画轮廓：三成填色（再乘记号同一个浓度 k）加描边，溃退虚边，交战外扩一圈红线。pts＝前左→前右→后右→后左 */
 export function drawBarBody(ctx: CanvasRenderingContext2D, pts: [number, number][], col: string, st: string | null | undefined, selMe: boolean, frontEdge: boolean, k: number): void {
   const [a, b, c, d] = pts, rout = st === "rout", cx = (a[0] + c[0]) / 2, cy = (a[1] + c[1]) / 2;
   const red = hexA(UNIT_STATUS.battle.color, .9);
@@ -337,7 +337,7 @@ export function drawUnitUnder(ctx: CanvasRenderingContext2D, _cam: Camera, meta:
   const isSel = (u: Unit): boolean => !!opts.sel && opts.sel.has(u.id);
   for (const g of lay.groups) drawHull(ctx, g.hull, boxColor(world, g.members[0].u, T));
   for (const k of lay.stacks) if (k.hull) drawHull(ctx, k.hull, boxColor(world, k.members[0].u, T));
-  for (const s of lay.singles) if (s.foot) drawBarBody(ctx, s.foot, boxColor(world, s.u, T), unitStateAt(s.u, T), isSel(s.u), !isModern(meta), moraleK(s.u, T));
+  for (const s of lay.singles) if (s.foot) drawBarBody(ctx, s.foot, boxColor(world, s.u, T), unitStateAt(s.u, T), isSel(s.u), !zoneFront(meta), moraleK(s.u, T));
 }
 
 /** 前沿线沿线切成小段各占一块：斜着的长线整块外接盒占位会吃掉一大片空地。离视口 400 px 开外的不占——标签没有那么长 */
@@ -365,7 +365,7 @@ export function drawUnits(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta
   };
   const halo = (u: Unit, x: number, y: number, foot: [number, number][] | null): void => {
     const seen = opts.detect ? detectedBy(opts.detect.get(u.id)) : [];
-    if (seen.length) drawDetectHalo(ctx, x, y, foot, observerColor(world, T, seen.find(r => r.ring === "radar") || seen[0]), seen.some(r => r.ring === "radar"));
+    if (seen.length) drawDetectHalo(ctx, x, y, foot, observerColor(world, T, seen[0]));
   };
   /** 一摞与组的标签：名字加合计；带装备的字长，放不下时只写名字 */
   const sumLabel = (名: string, ss: UnitSpot[]): Pick<UnitLabel, "text" | "short"> => { const { men, gear } = unitsForce(ss.map(s => s.u), T); return { text: 名 + tail(men, gear), ...(gear ? { short: 名 } : {}) }; };
@@ -411,8 +411,8 @@ function observerColor(world: World, T: number, r: SightRes): string {
   const n = world.nodes.find(q => q.id === r.id), fid = n ? ownerAt(n, T) : null;
   return (fid && world.factions.find(f => f.id === fid)?.color) || "#8a6a2a";
 }
-/** 探测圈：部队框（或阵位条外接盒）外一圈椭圆，虚线式样同看见它的圈（雷达点划、视野点线），色＝看见它的那一方 */
-function drawDetectHalo(ctx: CanvasRenderingContext2D, x: number, y: number, foot: [number, number][] | null | undefined, col: string, radar: boolean): void {
+/** 探测圈：部队框（或阵位条外接盒）外一圈椭圆，虚线式样同视野圈，色＝看见它的那一方 */
+function drawDetectHalo(ctx: CanvasRenderingContext2D, x: number, y: number, foot: [number, number][] | null | undefined, col: string): void {
   let cx = x, cy = y, hw = 13, hh = 8.5;
   if (foot) {
     const xs = foot.map(q => q[0]), ys = foot.map(q => q[1]);
@@ -420,7 +420,7 @@ function drawDetectHalo(ctx: CanvasRenderingContext2D, x: number, y: number, foo
     hw = (Math.max(...xs) - Math.min(...xs)) / 2; hh = (Math.max(...ys) - Math.min(...ys)) / 2;
   }
   ctx.save();
-  ctx.strokeStyle = hexA(col, .9); ctx.lineWidth = 1.6; ctx.setLineDash(RING_DASH[radar ? "radar" : "vision"]);
+  ctx.strokeStyle = hexA(col, .9); ctx.lineWidth = 1.6; ctx.setLineDash(RING_DASH.vision);
   ctx.beginPath(); ctx.ellipse(cx, cy, hw + 7, hh + 7, 0, 0, 7); ctx.stroke();
   ctx.restore();
 }
@@ -461,7 +461,6 @@ function drawHandle(ctx: CanvasRenderingContext2D, x: number, y: number, col: st
 export interface RangesOpts {
   fire?: boolean;                  // 火力射程圈（ranges 层；缺省开——兼容旧调用）
   vision?: boolean;                // 视野圈（vision 层）
-  radar?: boolean;                 // 雷达覆盖圈（radar 层 × 现代图；调用方已并门）
   handleUnit?: string | null;      // 编辑态选中部队 id → 其圈上画拖动手柄
   handleNode?: string | null;      // 编辑态选中地点 id → 其火力圈与视野圈画手柄
   masks?: VisMasks;                // 视线掩膜：有掩膜的圈只填可达的格（圈线仍画名义半径）
@@ -558,22 +557,22 @@ function drawHatch(ctx: CanvasRenderingContext2D, ras: MaskRaster, x0: number, y
   ctx.save(); ctx.globalAlpha = alpha; ctx.drawImage(t, X0, Y0, X1 - X0, Y1 - Y0); ctx.restore();
 }
 
-export type RingKind = "fire" | "vision" | "radar";
+export type RingKind = "fire" | "vision";
 /* 透明度：掩膜填按覆盖率再乘 FILL；整圆兜底（演算中/失败/飞行）DISC 更淡；等值线描边 LINE。圈线虚线式样按圈种区分。 */
-const FILL: Record<RingKind, number> = { fire: .30, vision: .18, radar: .15 };
-const DISC: Record<RingKind, number> = { fire: .18, vision: .07, radar: .06 };
-const LINE: Record<RingKind, number> = { fire: .95, vision: .75, radar: .6 };
-export const RING_DASH: Record<RingKind, number[]> = { fire: [5, 4], vision: [2, 3.5], radar: [6, 3, 1.5, 3] };
+const FILL: Record<RingKind, number> = { fire: .30, vision: .18 };
+const DISC: Record<RingKind, number> = { fire: .18, vision: .07 };
+const LINE: Record<RingKind, number> = { fire: .95, vision: .75 };
+export const RING_DASH: Record<RingKind, number[]> = { fire: [5, 4], vision: [2, 3.5] };
 
-/** 火力/视野/雷达圈：有掩膜的圈按可达区域画——按面积平均的填色（格比像素小时不丢格）+ 覆盖率 0.5 等值线
+/** 火力/视野圈：有掩膜的圈按可达区域画——按面积平均的填色（格比像素小时不丢格）+ 覆盖率 0.5 等值线
     描边（裁进名义圆内 2 px：圆周本身不描，它就是虚线圈）；虚线圈＝名义半径。掩膜未到/失败/飞行部队＝整圆淡填。
-    焦点态（选中部队或带火力圈的地点）**只作用于火力圈**：可达区域斜纹加粗描边、标签带可达读数，其余的火力圈只留描边；视野与雷达圈不铺斜纹（圈大得多，铺纹会盖住地形）。
+    焦点态（选中部队或带火力圈的地点）**只作用于火力圈**：可达区域斜纹加粗描边、标签带可达读数，其余的火力圈只留描边；视野圈不铺斜纹（圈大得多，铺纹会盖住地形）。
     部队的火力圈与视野圈缺省只留描边、不填不标，选中才填色带标签；地点的圈没有焦点时照常填。
-    部队按当日位置——火力=单值 range（旧多圈回退首条）、视野=vision，两者同机制；地点＝ranges 多圈各按自己的射击方式，另有视野与雷达。
-    标签火力在圈上、视野在圈下、雷达在圈右（相邻不打架）；雷达圈最大故垫最底。
+    部队按当日位置——火力=单值 range（旧多圈回退首条）、视野=vision，两者同机制；地点＝ranges 多圈各按自己的射击方式，另有视野。
+    标签火力在圈上、视野在圈下（相邻不打架）。
     编辑态选中对象的圈带拖动手柄（火力=圈右、视野=圈左），配合外壳 pickRangeHandle 拖动调半径。 */
 export function drawRanges(ctx: CanvasRenderingContext2D, cam: Camera, meta: Meta | undefined, world: World, T: number, opts: RangesOpts = {}): void {
-  const fire = opts.fire !== false, vision = !!opts.vision, radar = !!opts.radar;
+  const fire = opts.fire !== false, vision = !!opts.vision;
   const focus = opts.focus, focusNodes = opts.focusNodes, anyFocus = !!(focus || focusNodes);
   /** role：null＝无焦点态；true＝焦点；false＝陪衬 */
   const fillRing = (lon: number, lat: number, km: number, col: string, kind: RingKind, label: string, handle: boolean,
@@ -613,8 +612,7 @@ export function drawRanges(ctx: CanvasRenderingContext2D, cam: Camera, meta: Met
     if (role !== false) {   // 陪衬部队不标半径：焦点标签更长，同半径相邻的圈会撞在同一行上
       ctx.font = "10px system-ui,sans-serif"; ctx.textAlign = "center"; ctx.fillStyle = hexA(col, kind === "fire" ? .85 : .7);
       if (kind === "fire") ctx.fillText(label, cx, cy - ry - 3);
-      else if (kind === "vision") ctx.fillText(label, cx, cy + ry + 11);
-      else { ctx.textAlign = "left"; ctx.fillText(label, cx + rx + 4, cy + 3); }
+      else ctx.fillText(label, cx, cy + ry + 11);
     }
     if (handle) drawHandle(ctx, kind === "fire" ? cx + rx : cx - rx, cy, col);
     ctx.restore();
@@ -624,7 +622,7 @@ export function drawRanges(ctx: CanvasRenderingContext2D, cam: Camera, meta: Met
   const readout = (role: boolean | null, m: VisMask | undefined, 名: string): string => role && m ? ` · ${名}${pctOf(m)}` : "";
   const fireHow = (direct: boolean, arc: number): string => direct ? "直射 · 视线可达" : `曲射 ${arc}° · 弹道可达`;
   /* 没选中的部队：同一种圈、同一个颜色的并成一条外轮廓（挨着的十几支炮队各描各的圈＝叠成一团，读不出这一方打得到哪）；要看哪一支的，点它 */
-  const crowd: Record<RingKind, Map<string, Reach[]>> = { fire: new Map(), vision: new Map(), radar: new Map() };
+  const crowd: Record<RingKind, Map<string, Reach[]>> = { fire: new Map(), vision: new Map() };
   const join = (kind: RingKind, col: string, lon: number, lat: number, km: number, mask: VisMask | undefined): void => {
     const [cx, cy, rx, ry] = ringPx(cam, meta, lon, lat, km), g = crowd[kind].get(col) || [];
     if ((rx < 3 && ry < 3) || cx + rx < 0 || cy + ry < 0 || cx - rx > cam.w || cy - ry > cam.h) return;
@@ -634,15 +632,14 @@ export function drawRanges(ctx: CanvasRenderingContext2D, cam: Camera, meta: Met
     crowd[kind].set(col, g);
   };
   let nFocus = 0;
-  /* 斜纹只给**火力圈**（2026-09-10 用户拍板）：视野与雷达圈大得多（雷达 30 km），铺上斜纹既盖住地形又与火力圈抢眼。
+  /* 斜纹只给**火力圈**（2026-09-10 用户拍板）：视野圈大得多，铺上斜纹既盖住地形又与火力圈抢眼。
      没选中的不填不标，并成一方一条轮廓（crowd）：几十支部队的圈全画出来，图面就只剩圈。 */
   (world.units || []).forEach(u => {
     const p = unitPos(meta, u, T); if (!p) return;
-    const fk = unitFireKmAt(u, T), vk = unitVisionKmAt(u, T), rk = unitRadarKmAt(u, T);
-    if (!((fire && fk > 0) || (vision && vk > 0) || (radar && rk > 0))) return;
+    const fk = unitFireKmAt(u, T), vk = unitVisionKmAt(u, T);
+    if (!((fire && fk > 0) || (vision && vk > 0))) return;
     const col = boxColor(world, u, T), withHandle = u.id === opts.handleUnit, mk = opts.masks && opts.masks.unit.get(u.id);
     const role = !!(focus && focus.has(u.id)), deg = role ? HATCH_DEG[nFocus++ % HATCH_DEG.length] : 0;
-    if (radar && rk > 0) fillRing(p.lon, p.lat, rk, col, "radar", `雷达 ${rk}km`, false, mk && mk.radar);
     if (fire && fk > 0 && !role) join("fire", col, p.lon, p.lat, fk, mk && mk.fire && mk.fire[0]);
     else if (fire && fk > 0) {
       const m = mk && mk.fire && mk.fire[0];
@@ -661,13 +658,12 @@ export function drawRanges(ctx: CanvasRenderingContext2D, cam: Camera, meta: Met
   }
   ctx.restore();
   world.nodes.forEach(n => {
-    const rs = n.ranges || [], vk = nodeVisionKm(n), rk = radarKmOf(n);
-    if (!((fire && rs.length) || (vision && vk > 0) || (radar && rk > 0)) || !activeAt(n, T)) return;
+    const rs = n.ranges || [], vk = nodeVisionKm(n);
+    if (!((fire && rs.length) || (vision && vk > 0)) || !activeAt(n, T)) return;
     const fid = ownerAt(n, T);
     const f = fid ? world.factions.find(x => x.id === fid) : null;
     const col = (f && f.color) || "#8a6a2a", withHandle = n.id === opts.handleNode, mk = opts.masks && opts.masks.node.get(n.id);
     const role = anyFocus ? !!(focusNodes && focusNodes.has(n.id)) : null;
-    if (radar && rk > 0) fillRing(n.lon, n.lat, rk, col, "radar", `雷达 ${rk}km`, false, mk && mk.radar);
     if (fire) rs.forEach((r, i) => {
       const km = +r.km || 0; if (!(km > 0)) return;
       const m = mk && mk.fire && mk.fire[i], deg = role ? HATCH_DEG[nFocus++ % HATCH_DEG.length] : 0;

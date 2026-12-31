@@ -2,7 +2,7 @@
    平地全可达、墙后遮挡、眼位/目标高度抬过墙、曲率地平线对解析式、湖面抬船、均匀上坡、驻地最高处眼位、R2 对逐格直算的一致率。 */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { REFRACT_OPTICAL, REFRACT_RADAR, detectedBy, sightTo, viewshed, type Observer, type ViewField, type VisMask } from "../src/core/viewshed.ts";
+import { REFRACT_OPTICAL, detectedBy, sightTo, viewshed, type Observer, type ViewField, type VisMask } from "../src/core/viewshed.ts";
 import { handleRouteMsg, type RouteCtx } from "../src/worker/routeProto.ts";
 import { elevBilinear } from "../src/core/elev.ts";
 
@@ -70,8 +70,8 @@ describe("视域（core/viewshed）", () => {
       assert.ok(Math.abs((last + 0.5) * 0.1 - h) <= 0.15, `${name}：可达到 ${(last + 0.5) * 0.1} km，解析地平线 ${h.toFixed(2)} km`);
     }
     /* 雷达：4/3 地球（k=1/4），天线 10 m 对 20 m 目标：√(2R′·10)+√(2R′·20) */
-    const Rr = R / (1 - REFRACT_RADAR);
-    const radar = viewshed({ ...f, curvKm: R }, obsAt(0, 1, 40, { eyeM: 10, tgtM: 20, refract: REFRACT_RADAR }))!;
+    const Rr = R / (1 - 1 / 4);
+    const radar = viewshed({ ...f, curvKm: R }, obsAt(0, 1, 40, { eyeM: 10, tgtM: 20, refract: 1 / 4 }))!;
     const hr = (Math.sqrt(2 * Rr * 1000 * 10) + Math.sqrt(2 * Rr * 1000 * 20)) / 1000;
     let lastR = 0;
     for (let c = 1; c < 400; c++) if (visAt(f, radar, c, 1)) lastR = c;
@@ -229,11 +229,11 @@ describe("视域 Worker 协议", () => {
     assert.deepStrictEqual(r, { t: "viewshed", id: 2, res: [{ owner: "unit", id: "u", ring: "vision", idx: 0, mask: viewshed(f, o) }, { owner: "node", id: "n", ring: "fire", idx: 1, mask: null }] });
   });
   it("sight 单：未推场＝null；推后逐对回观察者标签、目标 id 与点对点结果", () => {
-    const f = mkField(41, 41, () => 0), o = { ...obsAt(20, 20, 1.5), owner: "unit" as const, id: "r", ring: "radar" as const, idx: 0 };
+    const f = mkField(41, 41, () => 0), o = { ...obsAt(20, 20, 1.5), owner: "unit" as const, id: "r", ring: "vision" as const, idx: 0 };
     const req = { obs: o, tgt: "jet", lon: 100 + 30.5 * STEP, lat: 30 + 20.5 * STEP, altM: 500 };
     assert.deepStrictEqual(handleRouteMsg({}, { t: "sight", id: 3, reqs: [req] }), { t: "sight", id: 3, res: null });
     const st: RouteCtx = { vfield: f };
     assert.deepStrictEqual(handleRouteMsg(st, { t: "sight", id: 4, reqs: [req] }),
-      { t: "sight", id: 4, res: [{ owner: "unit", id: "r", ring: "radar", idx: 0, tgt: "jet", hit: sightTo(f, o, req.lon, req.lat, 500) }] });
+      { t: "sight", id: 4, res: [{ owner: "unit", id: "r", ring: "vision", idx: 0, tgt: "jet", hit: sightTo(f, o, req.lon, req.lat, 500) }] });
   });
 });

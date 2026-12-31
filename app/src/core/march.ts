@@ -54,9 +54,9 @@ export function fmtMarchKm(L: Pick<MarchLeg, "via" | "km" | "eff">): string {
 }
 /** 强行军、超速的一段说一句话，赶得到的＝空串 */
 export function paceText(L: MarchLeg, arm: Arm, hpd: number): string {
-  if (L.pace === "ok") return "";
+  if (L.pace === "ok" || L.rush == null) return "";
   if (L.pace === "over") return `超速：${fmtMarchKm(L)}，${arm === "land" ? "不歇也" : ""}${needVsDays(L.rush, L.days, hpd)}`;
-  const [h, day] = apart((x, dg) => String(+x.toFixed(dg)), forcedDayH(L, hpd), marchDayH(hpd));
+  const [h, day] = apart((x, dg) => String(+x.toFixed(dg)), forcedDayH({ rush: L.rush, days: L.days }, hpd), marchDayH(hpd));
   return `强行军：${fmtMarchKm(L)}，${L.days < 1 ? "当天" : "每天"}要走 ${h}时才到，平日走满 ${day}时就歇`;
 }
 
@@ -79,7 +79,7 @@ export function straightBlockedKm(meta: Meta | undefined, grid: Grid, a: Pick<Tr
 function legFaults(meta: Meta | undefined, grid: Grid, arm: Arm, L: Leg, hpd: number): MarchFault[] {
   if (L.days === 0) return [{ kind: "same", text: SAME_T }];
   const out: MarchFault[] = [], km = fmtBrushKm(L.km);
-  if (!L.ok && L.days > 0) out.push({ kind: "slow", text: `超速：${km} ${needVsDays(L.need, L.days, hpd)}` });
+  if (!L.ok && L.days > 0 && L.need != null) out.push({ kind: "slow", text: `超速：${km} ${needVsDays(L.need, L.days, hpd)}` });
   if (arm === "air" || (L.a.lon === L.b.lon && L.a.lat === L.b.lat)) return out;   // 飞行不看地形，原地不动没有路可走
   if (!L.route) out.push({ kind: "noroute", text: `${tget(ARM_NAME, arm) || ARM_NAME.land}走不通，按直线 ${km} 记账` });
   const detour = L.km > DETOUR_MIN * distKm(meta, L.a.lon, L.a.lat, L.b.lon, L.b.lat);

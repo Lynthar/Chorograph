@@ -11,7 +11,7 @@ import { createLabelField } from "../src/render/labels.ts";
 import { legendItems } from "../src/render/legend.ts";
 import { pickNode } from "../src/render/pick.ts";
 import { addLabel, addOp, applyEdgeForm, applyNodeForm, opPts, removeFaction, type NodeFormValues } from "../src/app/editops.ts";
-import { EDGE_STYLE, nodeTitle, NOTE_MARKS, noteMarkChoices, UNIT_STATUS } from "../src/core/constants.ts";
+import { EDGE_STYLE, nodeTitle, NOTE_MARKS, UNIT_STATUS } from "../src/core/constants.ts";
 import type { Camera } from "../src/core/projection.ts";
 import type { Edge, Meta, NoteMark, Op, World, WorldNode } from "../src/core/types.ts";
 
@@ -74,7 +74,7 @@ describe("开火线", () => {
     const fly = recorder(); drawOps(fly.ctx, cam, w, 5, null, null, null, new Map([[o, 200]])); drawShots(fly.ctx, cam, w, new Map([[o, 200]])); assert.ok(fly.log.length > 1);
   });
   it("打在部队身上：爆炸画在部队记号之后，不被盖住；关了作战线层就不画", () => {
-    const o = { ...op(1, 2), side: "f" } as Op, w = world({ ops: [o], units: [{ id: "u", 名称: "靶", kind: "linf", color: "#13579b", track: [{ t: 0, lon: 0.1, lat: 0 }] }] as unknown as World["units"] });
+    const o = { ...op(1, 2), side: "f" } as Op, w = world({ ops: [o], units: [{ id: "u", 名称: "靶", kind: "army", color: "#13579b", track: [{ t: 0, lon: 0.1, lat: 0 }] }] as unknown as World["units"] });
     const run = (layers: Record<string, boolean>): unknown[] => { const r = recorder(); drawOverlay(r.ctx, cam, meta, w, 1.5, 1, { layers: { spots: false, contour: false, graticule: false, ...layers }, fire: new Map([[o, 600]]) }); return r.log.map(q => q.style); };
     const all = run({}), hit = all.lastIndexOf("#e8791a"), unit = all.indexOf("靶");   // 部队的名字与记号在同一趟里画
     assert.ok(unit >= 0 && hit > unit, `先画部队再画爆炸（${unit} / ${hit}）`);
@@ -151,16 +151,12 @@ describe("轰炸记号", () => {
     }
   });
   it("炸点画在部队之后；关了标注层就不画；停着时只有剪影", () => {
-    const w = world({ nodes: [n], units: [{ id: "u", 名称: "靶", kind: "linf", color: "#13579b", track: [{ t: 0, lon: 0.1, lat: 0 }] }] as unknown as World["units"] });
+    const w = world({ nodes: [n], units: [{ id: "u", 名称: "靶", kind: "army", color: "#13579b", track: [{ t: 0, lon: 0.1, lat: 0 }] }] as unknown as World["units"] });
     const run = (layers: Record<string, boolean>, strike?: Map<WorldNode, number>): unknown[] => { const r = recorder(); drawOverlay(r.ctx, cam, meta, w, 1.5, 1, { layers: { spots: false, contour: false, graticule: false, ...layers }, strike }); return r.log.map(q => q.style); };
     const live = run({}, new Map([[n, RAID_MS - 20]]));
     assert.ok(live.lastIndexOf(ORANGE) > live.indexOf("靶"));
     assert.ok(!run({ notes: false }, new Map([[n, RAID_MS - 20]])).includes(ORANGE));
     const still = run({}); assert.ok(still.lastIndexOf(ORANGE) < still.indexOf("靶") && still.includes("54 次"));
-  });
-  it("清单里只给现代图；古代图上当前就是它时照列", () => {
-    const keys = (m: boolean, cur?: string): string => noteMarkChoices(m, cur).map(c => c[0]).join();
-    assert.deepEqual([keys(true), keys(false), keys(false, "strike")], ["fire,sunk,death,strike", "fire,sunk,death", "fire,sunk,death,strike"]);
   });
 });
 

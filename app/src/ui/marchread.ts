@@ -15,7 +15,7 @@ export const isForced = (L: Leg): boolean => "pace" in L && L.pace === "forced";
 
 /** 动向里一段行程的那句话。新口径：赶得到的写里程、给了多久、要多久，强行军与超速写成一句；旧口径的写法不变 */
 export function legText(L: Leg | MarchLeg, arm: Arm, hpd: number): string {
-  const span = `/${fmtDur(L.days, hpd)}·需${fmtDur(L.need, hpd)}`;
+  const span = `/${fmtDur(L.days, hpd)}` + (L.need == null ? "" : `·需${fmtDur(L.need, hpd)}`);
   if (!("pace" in L)) return `${Math.round(L.km)}km${L.route ? "" : "（直线）"}${span}${L.ok ? "" : " ⚠"}`;
   if (L.days === 0) return `⚠ ${SAME_T}`;
   const text = (L.ok ? "" : "⚠ ") + (paceText(L, arm, hpd) || fmtMarchKm(L) + span);

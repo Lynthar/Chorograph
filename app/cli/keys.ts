@@ -30,7 +30,7 @@ export const KEYS = {
     marchVer: ["3", "行军按折合里程算、路线拉直；2＝绕弯的路偏长约 6%，不写＝难走的地不多算时间"], calendar: ["calendar", "历法；不写＝12 个月、每月 30 天、纪元前缀 SE"],
     span: ["[数, 数]", "时间轴的起止（战略图是年，战术图是日戳）"], tacSpan: ["[数, 数]", "战术图时间轴的缺省范围（日戳）"], battleYear: ["整数", "战术图的年份"], phases: ["phase[]", "战术图上有名字的时刻"],
     lonRef: ["{ lon, k }", "经度换算，见「坐标」一节"], outside: ["\"land\"", "图幅外是陆地：碰到图廓的水按湖算；不写＝按海算"],
-    waters: ["water[]", "指定过海湖、或起过名的水"], period: ["\"modern\"", "现代战场，多出雷达与现代兵种；不写＝古代"],
+    waters: ["water[]", "指定过海湖、或起过名的水"], frontStyle: ["\"zone\"", "填了正面的部队画成防区（方框）；不写＝前沿线"],
     climate: ["文本", "气候档，决定配色、林线与雪线"], elevUnitM: ["数", "1 个高程单位合多少米，缺省 2000"], contourM: ["数", "最细等高距（米）"], exag: ["数", "晕渲夸张；不写＝自动"],
     markPx: ["整数", "部队记号的大小（像素）；不写＝自动"], markNames: ["{ sq, ci, tri }", "三种记号形状各代表什么，写进图例"], view: ["{ lon0, lat0, degPerPx0 }", "头一次打开时的中心与缩放"],
     parent: ["对象", `${NOTE_PROG}：从哪张战略图生成的`], vault: ["文本", "笔记库的名字，配合各对象的 link"]
@@ -53,7 +53,7 @@ export const KEYS = {
     owners: ["owner[]", "归属随时间变时用它，代替 faction"], certainty: ["文本", "不写＝确证"], radiusKm: ["数", "范围圈的半径"], 字段: ["{ 文本: 文本 }", "自己加的属性，一项一行显示在卡片里"], note: ["文本", "说明"], link: ["文本", "笔记链接"],
     mark: ["文本", "只给标注：战场记号"], fs: ["数", "只给标注：字号，缺省 13"], pin: ["文本", "只给标注：钉在屏幕角 nw / ne / sw / se"],
     evtype: ["文本", "只给事件点：battle / politics / disaster / anomaly / other"], year: ["数", "只给事件点：发生的时刻"], sides: ["文本", "只给战役：对阵双方"], result: ["文本", "只给战役：结果"], ops: ["op[]", "只给战略图的战役：作战线"],
-    tacmap: ["对象", `${NOTE_PROG}：它的战术图`], ranges: ["range[]", "战术图：防御火力圈"], vision: ["数", "战术图：视野半径（公里）"], eyeM: ["数", "观察高度（米）"], radar: ["数", "雷达探测半径（公里）"], radarM: ["数", "天线高度（米）"], radarTgtM: ["数", "假定的目标高度（米）"], ...TIMED
+    tacmap: ["对象", `${NOTE_PROG}：它的战术图`], ranges: ["range[]", "战术图：防御火力圈"], vision: ["数", "战术图：视野半径（公里）"], eyeM: ["数", "观察高度（米）"], tgtM: ["数", "视野看的目标离地多高（米）；不写＝地面上的人，雷达看飞机就写飞机的高度"], ...TIMED
   },
   owner: { faction: ["文本", "派系 id；空＝无主（写在派系上＝独立）"], ...TIMED },
   range: { 名称: ["文本", "名字"], km: ["数", "半径（公里），必填"], fire: ["\"direct\" | \"arc\"", "直射按视线裁，曲射按弹道裁；不写＝曲射"], arcDeg: ["数", "曲射的射角"] },
@@ -68,15 +68,15 @@ export const KEYS = {
   },
   unit: {
     id: ["文本", "必填，不能重复"], 名称: ["文本", "写在记号旁"], kind: ["文本", "见「兵种」，必填"], faction: ["文本", "派系 id"], track: ["track[]", "航点，至少一个，否则不出现；必填"], strength: ["数", "兵力（人）"], full: ["数", "满编，记号按 当前 ÷ 满编 填色"],
-    speed: ["数", "每天走多少公里；不写＝按兵种"], morale: ["0–100", "士气"], org: ["文本", "上级；同派系同名的算一组"], arm: ["文本", "移动方式 land / water / air；不写＝按兵种"], shape: ["文本", "记号形状 sq / ci / tri"], color: ["#rrggbb", "不写＝派系色"],
-    frontKm: ["数", "阵形的正面（公里）"], depthKm: ["数", "纵深（公里）"], range: ["数", "火力半径（公里）"], fire: ["\"direct\" | \"arc\"", "直射或曲射；不写＝按兵种"], arcDeg: ["数", "曲射的射角"], vision: ["数", "视野半径（公里）"], eyeM: ["数", "观察高度（米）"], altM: ["数", "飞行高度（海拔，米）"],
-    gear: ["文本", "装备的名字，如「坦克」"], gearN: ["数", "装备数"], gearFull: ["数", "装备满编"], lead: ["\"gear\"", "记号以装备数为主"], radar: ["数", "雷达探测半径（公里）"], radarM: ["数", "天线高度（米）"], radarTgtM: ["数", "假定的目标高度（米）"],
+    speed: ["数", "每天走多少公里；不写＝陆行按兵种，水行与飞行不核对行程"], morale: ["0–100", "士气"], org: ["文本", "上级；同派系同名的算一组"], arm: ["文本", "移动方式 land / water / air，只给侦察、指挥、后勤；不写＝陆行"], shape: ["文本", "记号形状 sq / ci / tri"], color: ["#rrggbb", "不写＝派系色"],
+    frontKm: ["数", "阵形的正面（公里）"], depthKm: ["数", "纵深（公里）"], range: ["数", "火力半径（公里）；不写＝没有"], fire: ["\"direct\" | \"arc\"", "直射或曲射；不写＝曲射，飞行恒直射"], arcDeg: ["数", "曲射的射角"], vision: ["数", "视野半径（公里），哨探与雷达都算"], eyeM: ["数", "观察高度（米）"], tgtM: ["数", "视野看的目标离地多高（米）；不写＝地面上的人，雷达看飞机就写飞机的高度"], altM: ["数", "飞行高度（海拔，米）"],
+    gearT: ["文本", "装备类型，见「装备」"], gear: ["文本", "装备型号，如「T-34」；不写＝只报类型"], gearN: ["数", "装备数"], gearFull: ["数", "装备满编"], lead: ["\"gear\"", "记号以装备数为主"],
     note: ["文本", "说明"], ranges: ["数组", "旧写法，用 range"], ...TIMED
   },
   track: {
     t: ["数", "时刻：战术图是日戳，战略图是年，必填"], lon: ["数", "必填"], lat: ["数", "必填"], st: ["文本", "从这个航点起的状态：march / hold / battle / rout / burn；不写＝在走算行进"], facing: ["数", "朝向：度，正北 0、顺时针；不写＝行进方向"],
     strength: ["数", "从这里起的兵力；不写＝沿用上一次"], gearN: ["数", "装备数，同上"], speed: ["数", "速度，同上"], morale: ["0–100", "士气，同上"], altM: ["数", "飞行高度，同上"], org: ["文本", "改隶；空文本＝脱离上级"], faction: ["文本", "改属；空文本＝无所属"],
-    frontKm: ["数", "正面；0＝收起阵形"], depthKm: ["数", "纵深"], range: ["数", "火力半径；0＝没有"], vision: ["数", "视野半径；0＝没有"], radar: ["数", "雷达半径；0＝没有"], arrL: ["0.5–3", "朝向箭头的长短"], arrW: ["1–3", "朝向箭头的粗细"]
+    frontKm: ["数", "正面；0＝收起阵形"], depthKm: ["数", "纵深"], range: ["数", "火力半径；0＝没有"], vision: ["数", "视野半径；0＝没有"], arrL: ["0.5–3", "朝向箭头的长短"], arrW: ["1–3", "朝向箭头的粗细"]
   },
   terrain: { lon: ["数", "格心，必填"], lat: ["数", "格心，必填"], t: ["文本", "「地貌」或「地貌/生态」，必填"], step: ["数", "这一块的边长（度）；不写＝1 度"], up: ["true", NOTE_PROG], ...TIMED },
   height: { lon: ["数", "格心，必填"], lat: ["数", "格心，必填"], dh: ["数", "加减多少，单位是 elevUnitM（缺省 2000 米），必填"], step: ["数", "这一块的边长（度）；不写＝1 度"], ...TIMED },
@@ -152,6 +152,9 @@ export function nearest(k: string, list: readonly string[]): string | null {
   for (const x of list) { const e = dist(k.toLowerCase(), x.toLowerCase()); if (e < d) { d = e; best = x; } }
   return best;
 }
+/** 早先的键：打开时自动换成现在的写法，新图别用 */
+const RADAR = { radar: "vision", radarM: "eyeM", radarTgtM: "tgtM" };
+export const OLD_KEYS: Partial<Record<Kind, Record<string, string>>> = { meta: { period: "frontStyle" }, node: RADAR, unit: RADAR, track: { radar: "vision" } };
 /** 不认得的键该改成哪个；猜不出＝null */
 export const keyHint = (kind: Kind, k: string): string | null => {
   const a = ALIAS[kind]; return (a && Object.hasOwn(a, k) ? a[k] : null) ?? nearest(k, Object.keys(KEYS[kind]));

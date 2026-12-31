@@ -57,7 +57,7 @@ describe("IndexedDB 图库", () => {
   it("create → list → getWorld 往返；入库即规范化", async () => {
     const lib = await freshLib();
     const e = await lib.create({ meta: { 名称: "甲图" }, nodes: [{ id: "a", type: "city", lon: 1, lat: 2 }, { id: "e", type: "event", lon: 1, lat: 2 }],
-      units: [{ id: "u", kind: "cav", track: [{ t: 2, lon: 0, lat: 0 }, { t: 1, lon: 1, lat: 1 }] }] });
+      units: [{ id: "u", kind: "recon", track: [{ t: 2, lon: 0, lat: 0 }, { t: 1, lon: 1, lat: 1 }] }] });
     assert.match(e.id, /^m[a-z0-9]+$/);
     assert.strictEqual(e.name, "甲图");
     assert.deepStrictEqual(e.counts, { nodes: 1, events: 1, factions: 0 });

@@ -118,8 +118,8 @@ describe("编排 effect × host 重建计数（开图批末恰建一次）", () 
     const tac = W({
       meta: { 名称: "战", worldModel: "sphere", terrain: "plain", mapKind: "tactical",
         bbox: { lonMin: 100, lonMax: 101, latMin: 30, latMax: 31 } },
-      units: [{ id: "u1", kind: "inf", track: [{ t: 3050, lon: 100.5, lat: 30.5 }] },
-              { id: "u2", kind: "cav", track: [{ t: 3050, lon: 100.6, lat: 30.6 }] }]
+      units: [{ id: "u1", kind: "army", track: [{ t: 3050, lon: 100.5, lat: 30.5 }] },
+              { id: "u2", kind: "recon", track: [{ t: 3050, lon: 100.6, lat: 30.6 }] }]
     });
     openLikeLibrary(ctx, host, tac, "t1", 3050);
     assert.equal(unitLegsSig.peek().size, 0, "开图清预算缓存");
@@ -140,7 +140,7 @@ describe("编排 effect × host 重建计数（开图批末恰建一次）", () 
     const tac = W({
       meta: { 名称: "战", worldModel: "sphere", terrain: "plain", mapKind: "tactical",
         bbox: { lonMin: 100, lonMax: 101, latMin: 30, latMax: 31 } },
-      units: [{ id: "u1", kind: "inf", track: [{ t: 3050, lon: 100.5, lat: 30.5 }] }]
+      units: [{ id: "u1", kind: "army", track: [{ t: 3050, lon: 100.5, lat: 30.5 }] }]
     });
     openLikeLibrary(ctx, host, tac, "t1", 3050);
     const rc = ctx.routeClient as unknown as { legs: (u: Unit, roads?: Set<string>) => Promise<unknown> };
@@ -164,7 +164,7 @@ describe("编排 effect × host 重建计数（开图批末恰建一次）", () 
   it("行程账的口径看这张图盖没盖章：没盖的照旧口径，换过去当场重算，撤销又换回来", async () => {
     const tac = (meta: object): World => W({
       meta: { 名称: "战", worldModel: "flat", kmPerDeg: 100, terrain: "plain", mapKind: "tactical", bbox: { lonMin: 100, lonMax: 100.4, latMin: 30, latMax: 30.4 }, ...meta },
-      units: [{ id: "u1", kind: "linf", speed: 24, track: [{ t: 0, lon: 100.05, lat: 30.1 }, { t: 0.5, lon: 100.35, lat: 30.1 }] }]
+      units: [{ id: "u1", kind: "army", speed: 24, track: [{ t: 0, lon: 100.05, lat: 30.1 }, { t: 0.5, lon: 100.35, lat: 30.1 }] }]
     });
     const leg = () => unitLegsSig.peek().get("u1")![0], pace = (): unknown => (leg() as { pace?: string }).pace;
     openLikeLibrary(ctx, host, tac({}), "t1", 0);
@@ -188,7 +188,7 @@ describe("编排 effect × host 重建计数（开图批末恰建一次）", () 
     const tac = W({
       meta: { 名称: "战", worldModel: "sphere", terrain: "plain", mapKind: "tactical",
         bbox: { lonMin: 100, lonMax: 100.2, latMin: 30, latMax: 30.2 } },
-      units: [{ id: "u1", kind: "inf", arm: "water", track: [{ t: 3050, lon: 100.04, lat: 30.1 }, { t: 3060, lon: 100.16, lat: 30.1 }] }]
+      units: [{ id: "u1", kind: "army", arm: "water", track: [{ t: 3050, lon: 100.04, lat: 30.1 }, { t: 3060, lon: 100.16, lat: 30.1 }] }]
     });
     openLikeLibrary(ctx, host, tac, "t1", 3050);
     selSig.value = { kind: "unit", id: "u1" };

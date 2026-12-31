@@ -1,8 +1,8 @@
 /* 部队表单与动向要用的读数：表单填的是出场时的值，动向里改过之后此刻是另一个数；
    动向各格收什么、留空时占位符怎么写也在这里 */
 import { UNIT_STATUS } from "../core/constants.ts";
-import { TRACK_OK, fmtStrength, radarKmOf, unitAltAt, unitFactionAt, unitFireKm, unitFireKmAt, unitFootKm, unitFootKmAt, unitForce, unitGearAt, unitInheritedAt, unitMoraleAt, unitOrg, unitOrgAt,
-  idxAt, unitRadarKmAt, unitSpeed, unitSpeedAt, unitStateAt, unitStrengthAt, unitVisionKm, unitVisionKmAt, type TrackKey } from "../core/units.ts";
+import { TRACK_OK, fmtStrength, unitAltAt, unitFactionAt, unitFireKm, unitFireKmAt, unitFootKm, unitFootKmAt, unitForce, unitGearAt, unitInheritedAt, unitMoraleAt, unitOrg, unitOrgAt,
+  idxAt, unitSpeed, unitSpeedAt, unitStateAt, unitStrengthAt, unitVisionKm, unitVisionKmAt, type TrackKey } from "../core/units.ts";
 import { tget } from "../core/util.ts";
 import type { Unit } from "../core/types.ts";
 
@@ -23,7 +23,6 @@ export function unitNow(u: Unit, T: number, facName: (id: string) => string): Pa
   put("altM", unitAltAt(u, T), unitInheritedAt(u, 0, "altM"), v => `海拔 ${Math.round(v)} m`, "海拔 0 m");
   put("range", unitFireKmAt(u, T), unitFireKm(u), km, "没有火力");
   put("vision", unitVisionKmAt(u, T), unitVisionKm(u), km, "没有视野");
-  put("radar", unitRadarKmAt(u, T), radarKmOf(u), km, "没有雷达");
   put("frontKm", a?.front ?? 0, b?.front ?? 0, () => `正面 ${km(a!.front)} · 纵深 ${km(a!.depth)}`, "收起阵形");
   if (a && a.front === b?.front) put("depthKm", a.depth, b.depth, () => `纵深 ${km(a.depth)}`, "");
   return out;

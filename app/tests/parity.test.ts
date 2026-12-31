@@ -17,7 +17,9 @@ import { chaikin, convexHull, pointInPoly, type Pt } from "../src/core/geometry.
 import { clone, esc, fmtKm, hexA, parseKV, safeName } from "../src/core/util.ts";
 import { blankWorld, countsOf, normalizeWorld } from "../src/core/world.ts";
 import { astar, cellCenter, cellCost, computeRoute, lonlatToCell } from "../src/core/route.ts";
-import { MARCH_STAMP, unitLegs } from "../src/core/units.ts";
+import type { Unit } from "../src/core/types.ts";
+import { upgradeUnit } from "../src/core/oldunits.ts";
+import { MARCH_STAMP, unitArm, unitLegs, unitSpeed } from "../src/core/units.ts";
 import { yearRangeOf } from "../src/core/time.ts";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -51,7 +53,7 @@ describe("常量与旧实现深度一致", () => {
   it("图层/预设/布景", () => {
     /* LAYERS：新增 "notes"/"vision"/"wall"（柱B 工事）、移除 "eco"（自动生态点缀改为生态笔刷落真实印章）与 "trails"（自动尾迹退役，
        轨迹改成手画的线）、units 单独比（2026-07-31 去 tacOnly）后与旧版逐位一致 */
-    const LAY_SKIP = ["notes", "vision", "wall", "units", "radar", "spots", "rail"];   // radar：2026-09-09 视域第二批（现代战术图雷达覆盖）；spots：2026-09-14 标高点
+    const LAY_SKIP = ["notes", "vision", "wall", "units", "spots", "rail"];   // spots：2026-09-14 标高点
     assert.deepStrictEqual(C.LAYERS.filter(l => !LAY_SKIP.includes(l.id)),
       g.LAYERS.filter((l: { id: string }) => l.id !== "eco" && l.id !== "trails" && l.id !== "units"));
     /* units 的 sanctioned 偏离＝**只**去掉 tacOnly（战略图可摆基础部队），其余字段仍由 golden 推出——
@@ -64,25 +66,22 @@ describe("常量与旧实现深度一致", () => {
     assert.strictEqual(C.LAYERS.find(l => l.id === "eco"), undefined, "eco 自动点缀层已移除（生态改由笔刷落真实印章）");
     assert.strictEqual(C.LAYERS.find(l => l.id === "trails"), undefined, "行军尾迹层已移除（轨迹改成手画的线）");
     assert.strictEqual(C.LAYERS.find(l => l.id === "vision")!.tacOnly, true, "vision 应为战术图专属");
-    assert.strictEqual(C.LAYERS.filter(l => l.id === "radar").length, 1);
     assert.strictEqual(C.LAYERS.filter(l => l.id === "spots").length, 1);
     assert.strictEqual(C.LAYERS.filter(l => l.id === "rail").length, 1);
     assert.strictEqual(C.LAYERS.find(l => l.id === "rail")!.tacOnly, undefined, "轨道两种图都画");
     assert.strictEqual(C.LAYERS.find(l => l.id === "spots")!.tacOnly, undefined, "标高点两种图都画（战略图的山峰也要数字）");
-    assert.strictEqual(C.LAYERS.find(l => l.id === "radar")!.tacOnly, true, "radar 应为战术图专属");
     assert.strictEqual(C.LAYERS.find(l => l.id === "wall")!.tacOnly, undefined, "工事不设 tacOnly（长城属战略语汇）");
     // PRESETS：每个预设剔除新增 notes/vision/wall、移除 eco 后与旧版一致；标注全预设开、视野与工事按白名单
     assert.deepStrictEqual(Object.keys(C.PRESETS), Object.keys(g.PRESETS));
     for (const k of Object.keys(C.PRESETS)) {
       // 战术预设另剔 contour（2026-07 特化 P0 白名单：战场地文=棱线/凹路,等高线默认开）——只豁免战术,地理/全部的 contour 漂移照红
-      assert.deepStrictEqual(stripKeys(C.PRESETS[k], k === "战术" ? ["notes", "vision", "contour", "wall", "radar", "spots", "rail"] : ["notes", "vision", "wall", "radar", "spots", "rail"]), stripKeys(g.PRESETS[k], ["eco", "trails"]), `预设「${k}」旧键漂移`);
+      assert.deepStrictEqual(stripKeys(C.PRESETS[k], k === "战术" ? ["notes", "vision", "contour", "wall", "spots", "rail"] : ["notes", "vision", "wall", "spots", "rail"]), stripKeys(g.PRESETS[k], ["eco", "trails"]), `预设「${k}」旧键漂移`);
       assert.strictEqual(C.PRESETS[k].notes, 1, `预设「${k}」应含标注层`);
       assert.strictEqual(C.PRESETS[k].eco, undefined, `预设「${k}」eco 已移除`);
       assert.strictEqual(C.PRESETS[k].trails, undefined, `预设「${k}」trails 已移除`);
       assert.strictEqual(C.PRESETS[k].vision, ["军事", "战术", "全部"].includes(k) ? 1 : undefined, `预设「${k}」vision 白名单`);
       assert.strictEqual(C.PRESETS[k].wall, ["军事", "战术", "全部"].includes(k) ? 1 : undefined, `预设「${k}」wall 白名单（柱B）`);
       assert.strictEqual(C.PRESETS[k].rail, C.PRESETS[k].road, `预设「${k}」轨道随道路一起开关`);
-      assert.strictEqual(C.PRESETS[k].radar, ["全部", "军事", "战术"].includes(k) ? 1 : undefined, `预设「${k}」radar 白名单（视域第二批）`);
       assert.strictEqual(C.PRESETS[k].spots, ["地理", "战术", "全部"].includes(k) ? 1 : undefined, `预设「${k}」spots 白名单（标高点随等高线走）`);
     }
     assert.strictEqual(C.PRESETS.战术.contour, 1, "战术预设应含等高线（白名单成员须真在,防豁免空转）");
@@ -119,19 +118,12 @@ describe("常量与旧实现深度一致", () => {
     assert.ok(C.EDGE_STYLE.wall && C.EDGE_STYLE.rail, "新增线型应存在（防豁免空转）");
     assert.strictEqual(C.RIVER_TMPL, g.RIVER_TMPL);
     assert.deepStrictEqual(C.SPEEDS, g.SPEEDS);
-    /* UNIT_KINDS：2026-07-30 整表换代为通用十一类（用户点单）＝对黄金基准的 sanctioned 偏离。
-       逐位比对换成「每个旧键仍解析得到，且速度档与军种一分不差」——换表唯一不能破的是旧档的行军账房。
-       ⚠ 映射在此**另写一份**字面表，与 constants 的 LEGACY_KIND 互为对证（同表自证等于没测）。 */
-    const UP: Record<string, string> = { inf: "linf", cav: "lcav", bow: "rng", sup: "log", mage: "spec" };   // air 原样存活＝旧「飞舟」即新「飞行部队」
+    /* 兵种表已换成按大类分的六类：黄金基准里的每个旧键都要换得到新类别，且速度与移动方式一分不差——不然旧档的行军账就变了 */
     for (const [old, gk] of Object.entries(g.UNIT_KINDS as Record<string, { v: number; arm: string }>)) {
-      const to = UP[old] || old, lg = C.LEGACY_KIND[old];
-      assert.ok(C.UNIT_KINDS[to], `旧兵种「${old}」应解析到新表的「${to}」`);
-      assert.strictEqual(lg ? lg.to : old, to, `旧兵种「${old}」的迁移目标`);
-      assert.strictEqual(lg ? lg.v : C.UNIT_KINDS[to].v, gk.v, `旧兵种「${old}」速度档须保住`);
-      assert.strictEqual(lg ? lg.arm : C.UNIT_KINDS[to].arm, gk.arm, `旧兵种「${old}」军种须保住`);
+      const u = { id: "u", kind: old, track: [] } as unknown as Unit; upgradeUnit(u);
+      assert.ok(C.UNIT_KINDS[u.kind], `旧兵种「${old}」换到「${u.kind}」，新表里没有`);
+      assert.deepStrictEqual([unitSpeed(u), unitArm(u)], [gk.v, gk.arm], `旧兵种「${old}」的速度与移动方式`);
     }
-    assert.strictEqual(Object.keys(C.UNIT_KINDS).length, 14, "新表恰十四类（防豁免空转）");
-    assert.ok(C.UNIT_KINDS.trans, "2026-07-31 新增的运输兵种应存在");
   });
 });
 
@@ -299,20 +291,13 @@ describe("相机操作一致", () => {
 describe("世界规范化/构造一致", () => {
   const g = golden.world;
   it("normalizeWorld（缺字段补齐 / 旧类型升级 / v0.9 events 迁移）", () => {
-    /* 2026-07-30 兵种换代：normalizeWorld 现把旧兵种键就地升级（同 LEGACY_TYPE 之例），旧速度/军种与
-       新键不同者落成显式键。golden 侧期望按**另写的**字面映射改造，其余任何漂移照红。 */
-    const UP: Record<string, { kind: string; speed?: number }> = {
-      inf: { kind: "linf" }, cav: { kind: "lcav" }, bow: { kind: "rng" },
-      sup: { kind: "log" }, mage: { kind: "spec", speed: 150 }   // air 原样存活，不在迁移表内
+    /* 兵种就地换成六类，旧速度、旧名字落成部队自己的值：golden 侧期望按下面**另写的**字面映射改造，其余任何漂移照红 */
+    const UP: Record<string, Record<string, unknown>> = {
+      u1: { kind: "army", speed: 60, gearT: "vehicle", gear: "轻骑兵" }, u3: { kind: "fleet", speed: 35, gearT: "ship" }, u4: { kind: "airforce", speed: 30, note: "兵种：轻步兵" }
     };
     for (const c of g.normalize) {
       const want = clone(c.output) as { units?: Record<string, unknown>[] };
-      (want.units || []).forEach(u => {
-        const up = UP[String(u.kind)];
-        if (!up) return;
-        u.kind = up.kind;
-        if (up.speed != null && !(+(u.speed as number) > 0)) u.speed = up.speed;
-      });
+      for (const u of want.units || []) Object.assign(u, UP[String(u.id)]);
       const got = JSON.parse(JSON.stringify(normalizeWorld(clone(c.input)))) as ReturnType<typeof normalizeWorld>;
       for (const x of [...got.edges, ...got.nodes.flatMap(n => n.ops || []), ...(got.ops || [])]) { assert.ok(x.id); delete x.id; }   // 连线与作战线补的 id＝sanctioned 附加键（golden 的输入里都没写）
       assert.deepStrictEqual(got, want);
@@ -441,7 +426,7 @@ describe("寻路/行军/时间轴范围一致", () => {
         assert.deepStrictEqual({ i: L.i, a: L.a, b: L.b, days: L.days, route: L.route },
           { i: g.i, a: g.a, b: g.b, days: g.days, route: g.route }, `${c.id}[${i}]：里程以外的腿账字段一字不动`);
         // need 是 km 的纯函数：按同一比例走，才证明改的只是里程口径、不是耗时公式
-        if (g.km > 0) assert.ok(Math.abs(L.need - g.need * (L.km / g.km)) < 1e-9, `${c.id}[${i}]：耗时公式须与旧式同构`);
+        if (g.km > 0) assert.ok(Math.abs(L.need! - g.need * (L.km / g.km)) < 1e-9, `${c.id}[${i}]：耗时公式须与旧式同构`);
       });
     }
   });

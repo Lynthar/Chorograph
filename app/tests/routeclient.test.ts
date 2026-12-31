@@ -157,7 +157,7 @@ describe("车道崩了或建不出来，各自怎么收场", LIMIT, () => {
   });
   it("按折合里程算的行军与行程账：发单之前先送上下文，车道没了同步算出同一份", async () => {
     const world = { meta: META, factions: [], nodes: [], edges: [], decor: [], terrainOverrides: [] } as unknown as World;
-    const A = { lon: 100.01, lat: 30.01 }, B = { lon: 100.05, lat: 30.05 }, u = { id: "u", kind: "linf", track: [{ t: 0, ...A }, { t: 1, ...B }] } as unknown as Unit;
+    const A = { lon: 100.01, lat: 30.01 }, B = { lon: 100.05, lat: 30.05 }, u = { id: "u", kind: "army", track: [{ t: 0, ...A }, { t: 1, ...B }] } as unknown as Unit;
     for (const [send, field] of [[(c: RouteClient) => c.marchRoute(A, B, "land"), "res"], [(c: RouteClient) => c.march(u), "legs"]] as const) {
       FakeWorker.all = [];
       const c = createRouteClient(), [main] = FakeWorker.all;

@@ -7,7 +7,7 @@ import type { Unit } from "../src/core/types.ts";
 import { inheritPh, trackNumIssue, unitNow, unitNowLine } from "../src/ui/unitnow.ts";
 
 const U = (o: object = {}, track: object[] = [{ t: 0, lon: 100, lat: 30 }, { t: 10, lon: 100.1, lat: 30 }, { t: 20, lon: 100.1, lat: 30 }]): Unit =>
-  normalizeWorld({ meta: { mapKind: "tactical" }, nodes: [], factions: [{ id: "a" }, { id: "b" }], edges: [], units: [{ id: "u", kind: "linf", faction: "a", strength: 5000, morale: 70, track, ...o }] } as never).units[0];
+  normalizeWorld({ meta: { mapKind: "tactical" }, nodes: [], factions: [{ id: "a" }, { id: "b" }], edges: [], units: [{ id: "u", kind: "army", faction: "a", strength: 5000, morale: 70, track, ...o }] } as never).units[0];
 const nm = (id: string): string => "派系" + id;
 
 describe("部队表单：此刻与出场时", () => {

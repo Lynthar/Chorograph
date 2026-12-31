@@ -22,7 +22,7 @@ export interface RouteCtx { meta?: Meta; grid?: Grid; roads?: Set<string>; world
   meso?: { key: string; sg: Gen2Sg; st?: MesoState } }
 
 /** 一名观察者的一个圈：owner＋id 定观察者，ring＋idx 定哪个圈（idx＝火力圈下标，其余恒 0） */
-export type VisRing = "vision" | "fire" | "radar";
+export type VisRing = "vision" | "fire";
 export interface VisTag { owner: "unit" | "node"; id: string; ring: VisRing; idx: number }
 export interface VisReq extends Observer, VisTag {}
 export interface VisRes extends VisTag { mask: VisMask | null }

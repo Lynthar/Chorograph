@@ -61,9 +61,9 @@ describe("图上与图例", () => {
 
 describe("谁算敌方", () => {
   it("同一个宗主下的互不算他派；脱离之后就算", () => {
-    const u = (id: string, faction: string, o: Partial<Unit>): Unit => ({ id, 名称: id, kind: "mfight", faction, track: [{ t: 0, lon: 100, lat: 30 }], ...o } as Unit);
-    const tac: Meta = { ...META, mapKind: "tactical", period: "modern" }, L = { vision: true, ranges: false, radar: false };
-    const w = { ...world([F("宗"), F("甲", [{ faction: "宗", until: 10 }]), F("乙", [{ faction: "宗" }])], { units: [u("eye", "甲", { kind: "minf", vision: 20 }), u("air", "乙", { arm: "air", altM: 3000 })] }), meta: tac };
+    const u = (id: string, faction: string, o: Partial<Unit>): Unit => ({ id, 名称: id, kind: "airforce", faction, track: [{ t: 0, lon: 100, lat: 30 }], ...o } as Unit);
+    const tac: Meta = { ...META, mapKind: "tactical" }, L = { vision: true, ranges: false };
+    const w = { ...world([F("宗"), F("甲", [{ faction: "宗", until: 10 }]), F("乙", [{ faction: "宗" }])], { units: [u("eye", "甲", { kind: "army", vision: 20 }), u("air", "乙", { arm: "air", altM: 3000 })] }), meta: tac };
     const n = (T: number): number => sightReqs(w, T, visObservers(w, T, L, tac)).length;
     assert.equal(n(5), 0); assert.ok(n(15) > 0);
   });

@@ -16,10 +16,10 @@ import { calOf, quantT } from "../core/calendar.ts";
 import { activeAt } from "../core/time.ts";
 import { genRiverEdges, riverCells } from "../core/world.ts";
 import { meanderSeed } from "../render/meander.ts";
-import { TRACK_OK, arrowMul, isModern, setUnitPoint, idxAt, type TrackKey, trackDeclAt, type TrackText } from "../core/units.ts";
-import { ALL_KINDS, ARR_L, ARR_W, armOptional, canonComposite, CERTAINTY, LANDFORM_ORDER, MZ_MAX, NOTE_MARKS, parseComposite } from "../core/constants.ts";
+import { TRACK_OK, arrowMul, setUnitPoint, idxAt, type TrackKey, trackDeclAt, type TrackText, unitArm, unitKind } from "../core/units.ts";
+import { GEAR_TYPES, ARR_L, ARR_W, canonComposite, CERTAINTY, LANDFORM_ORDER, MZ_MAX, NOTE_MARKS, parseComposite } from "../core/constants.ts";
 import { baseCells, buildGridCells, gridGeom, stampRect, turnCol, type Grid } from "../core/grid.ts";
-import type { Arm, Asset, BaseOverrides, BBox, Certainty, Decor, Edge, Faction, HeightOverride, Meta, NodeRange, NoteMark, Op, Owner, Phase, TerrainId, TerrainOverride, Timed, TrackPt, Unit, UpliftOverride, World, WorldNode, WaterMark } from "../core/types.ts";
+import type { GearType, Arm, Asset, BaseOverrides, BBox, Certainty, Decor, Edge, Faction, HeightOverride, Meta, NodeRange, NoteMark, Op, Owner, Phase, TerrainId, TerrainOverride, Timed, TrackPt, Unit, UpliftOverride, World, WorldNode, WaterMark } from "../core/types.ts";
 
 export const newNodeId = (): string => newId("n");
 export const newEventId = (): string => newId("ev");
@@ -280,8 +280,7 @@ export interface NodeFormValues {
   kv?: string;
   /* 战术图地点的视域（undefined＝无此栏＝不动；空串＝删键回落缺省） */
   ranges?: NodeRangeDraft[];   // 火力圈逐行
-  vision?: string; eyeM?: string;
-  radar?: string; radarM?: string; radarTgtM?: string;   // 现代图才有栏
+  vision?: string; eyeM?: string; tgtM?: string;
   certainty?: string;          // 可靠性档位（""=确证删键；undefined=不动此键）
   year?: string; sides?: string; result?: string;   // 事件点专属
   fs?: string; pin?: string; mark?: string;   // 标注（type:"label"）专属：字号 px / 屏幕角（""=地图锚定）/ 战场记号（""=只有文字）
@@ -295,8 +294,7 @@ export function applyNodeForm(n: WorldNode, v: NodeFormValues): void {
   putSpan(n, v);
   putKV(n, v.kv);
   if (v.ranges !== undefined) setNodeRanges(n, v.ranges);
-  putPos(n, "vision", v.vision); putNonNeg(n, "eyeM", v.eyeM);
-  putPos(n, "radar", v.radar); putNonNeg(n, "radarM", v.radarM); putNonNeg(n, "radarTgtM", v.radarTgtM);
+  putPos(n, "vision", v.vision); putNonNeg(n, "eyeM", v.eyeM); putNonNeg(n, "tgtM", v.tgtM);
   if (v.certainty !== undefined) setCertainty(n, v.certainty);
   if (n.type === "event") {
     if (v.year !== undefined) { const y = parseFloat(v.year); if (isFinite(y)) n.year = y; else delete n.year; }
@@ -1060,7 +1058,7 @@ export const newUnitId = (): string => newId("u");
 
 /** 新建未入场部队（track 空＝不在图上）：军面板「＋ 新增部队」用——先入列表改名设属性，再从列表拖入地图落首航点 */
 export function addUnitUnplaced(w: World, 名称: string, id = newUnitId()): Unit {
-  const u: Unit = { id, 名称, faction: null, kind: isModern(w.meta) ? "mcomb" : "linf", arm: "land", track: [] };
+  const u: Unit = { id, 名称, faction: null, kind: "army", arm: "land", track: [] };
   (w.units || (w.units = [])).push(u);
   return u;
 }
@@ -1071,10 +1069,10 @@ const unitLL = (w: World, lon: number, lat: number): [number, number] => {
   return [+lo.toFixed(lonDec(w.meta)), +la.toFixed(4)];
 };
 
-/** 新建部队：默认步兵、track 首航点=当日 T（对齐旧 addUnitAt；名称由外壳 prompt 后传入） */
+/** 新建部队：默认陆军、track 首航点=当日 T（对齐旧 addUnitAt；名称由外壳 prompt 后传入） */
 export function addUnit(w: World, 名称: string, lon: number, lat: number, T: number, id = newUnitId()): Unit {
   const [plon, plat] = unitLL(w, lon, lat);
-  const u: Unit = { id, 名称, faction: null, kind: isModern(w.meta) ? "mcomb" : "linf", arm: "land",
+  const u: Unit = { id, 名称, faction: null, kind: "army", arm: "land",
     track: [{ t: +T, lon: plon, lat: plat }] };
   (w.units || (w.units = [])).push(u);
   return u;
@@ -1153,9 +1151,9 @@ export function setUnitWaypointArrow(w: World, id: string, i: number, key: "arrL
   return true;
 }
 
-/** 设/清第 i 行航点的存量（兵力/装备/速度/士气/飞行高度，正面/纵深/火力/视野/雷达半径；空或非法=删键回落到上一次声明或部队级基线）。
+/** 设/清第 i 行航点的存量（兵力/装备/速度/士气/飞行高度，正面/纵深/火力/视野半径；空或非法=删键回落到上一次声明或部队级基线）。
     ⚠ 与 st/facing 不同，存量缺省＝「没变」而非「回默认」——回溯语义在 core 的 unitStrengthAt 一族里，
-    这里只管落键：兵力/速度须 >0，士气收 0–100，其余 ≥0（0 都是有意义的值，不能当空处理：装备的 0＝一件不剩，后五样的 0＝明写成没有）。 */
+    这里只管落键：兵力/速度须 >0，士气收 0–100，其余 ≥0（0 都是有意义的值，不能当空处理：装备的 0＝一件不剩，后四样的 0＝明写成没有）。 */
 export function setUnitWaypointNum(w: World, id: string, i: number, key: TrackKey, raw: string): boolean {
   const p = trackRow(w, id, i);
   if (!p) return false;
@@ -1259,20 +1257,17 @@ function putNonNeg<K extends string>(o: { [P in K]?: number }, key: K, s: string
 
 /** 部队表单一次提交（旧 uf_save 语义：名称空则保留、速度>0 才设否则删；火力/视野同机制：>0 才设否则删。
     提交火力时一并清掉旧多圈 ranges（归一为单值 range；旧档只读回退在渲染层）。 */
-export interface UnitFormValues { 名称?: string; faction?: string; kind?: string; arm?: string; strength?: string; strengthUnit?: string; full?: string; gear?: string; gearN?: string; gearFull?: string; lead?: string; shape?: string; color?: string; speed?: string; morale?: string; note?: string; range?: string; fire?: string; arcDeg?: string; vision?: string; eyeM?: string; radar?: string; radarM?: string; radarTgtM?: string; altM?: string; frontKm?: string; depthKm?: string; org?: string }
+export interface UnitFormValues { 名称?: string; faction?: string; kind?: string; arm?: string; strength?: string; strengthUnit?: string; full?: string; gearT?: string; gear?: string; gearN?: string; gearFull?: string; lead?: string; shape?: string; color?: string; speed?: string; morale?: string; note?: string; range?: string; fire?: string; arcDeg?: string; vision?: string; eyeM?: string; tgtM?: string; altM?: string; frontKm?: string; depthKm?: string; org?: string }
 export function applyUnitForm(u: Unit, v: UnitFormValues): void {
   if (v.名称?.trim()) u.名称 = v.名称;
   if (v.faction !== undefined) u.faction = v.faction || null;
   if (v.org !== undefined) { const o = v.org.trim(); if (o) u.org = o; else delete u.org; }   // 上级：空＝删键（没有上级）
-  const kinded = v.kind !== undefined;
-  if (v.kind !== undefined) u.kind = v.kind;
-  /* 移动方式（旧称军种）：只对「可选」兵种收表单值（后勤/运输/侦察/特殊/指挥——编制上真有陆运水运空运之分）；
-     其余兵种的移动方式由本体决定，一律**删键**回落兵种默认（unitArm 以 u.arm 优先）——
-     否则换成步兵后留着个够不着又与兵种矛盾的水行，同 noFire 清 range 之规。 */
-  const kindArm = ((tget(ALL_KINDS, u.kind) || {}).arm || "land") as Arm;
-  if (kinded || v.arm !== undefined) {
-    if (armOptional(u.kind)) u.arm = (v.arm === "land" || v.arm === "water" || v.arm === "air") ? v.arm : kindArm;
-    else delete u.arm;
+  /* 移动方式：陆海空三类由兵种定死（删键，免得留着个与兵种矛盾的）；侦察、指挥、后勤收表单值，没给就沿用换兵种之前的 */
+  if (v.kind !== undefined || v.arm !== undefined) {
+    const was = unitArm(u);
+    if (v.kind !== undefined) u.kind = v.kind;
+    if (unitKind(u)?.arm) delete u.arm;
+    else u.arm = v.arm === "land" || v.arm === "water" || v.arm === "air" ? v.arm : was;
   }
   /* 兵力＝「人」数值单值：输入 × 单位倍率（人/千/万）后取整（人数无小数），满一人才存否则删键 */
   const unit = Math.max(1, formNum(v.strengthUnit || "1") || 1), men = (s: string): number => { const x = Math.round(formNum(s) * unit); return x >= 1 && isFinite(x) ? x : 0; };   // 不足一人取整成 0：当没填
@@ -1282,7 +1277,8 @@ export function applyUnitForm(u: Unit, v: UnitFormValues): void {
     const fv = men(v.full);
     if (fv) u.full = fv; else delete u.full;
   }
-  /* 装备三栏：名字空＝删键（显示成「装备」），两个数取整、不足一件删键；以谁为主只有「gear」落键 */
+  /* 装备四栏：类型只收表里的，型号空＝删键，两个数取整、不足一件删键；以谁为主只有「gear」落键 */
+  if (v.gearT !== undefined) { if (tget(GEAR_TYPES, v.gearT)) u.gearT = v.gearT as GearType; else delete u.gearT; }
   if (v.gear !== undefined) { const g = v.gear.trim(); if (g) u.gear = g; else delete u.gear; }
   for (const k of ["gearN", "gearFull"] as const) { const s = v[k]; if (s === undefined) continue; const x = Math.round(formNum(s)); if (x >= 1) u[k] = x; else delete u[k]; }
   if (v.lead !== undefined) { if (v.lead === "gear") u.lead = "gear"; else delete u.lead; }
@@ -1294,19 +1290,14 @@ export function applyUnitForm(u: Unit, v: UnitFormValues): void {
     const mv = parseFloat(v.morale);
     if (isFinite(mv)) u.morale = Math.min(100, Math.max(0, Math.round(mv))); else delete u.morale;
   }
-  /* 火力：无投射能力的兵种连表单行都不出，换成它就清键——否则换成步兵后留着个够不着又不生效的半径 */
-  if (kinded && (tget(ALL_KINDS, u.kind) || {}).noFire) { delete u.range; delete u.ranges; delete u.fire; delete u.arcDeg; }
-  else if (v.range !== undefined) {
-    const rk = formNum(v.range);
-    if (rk > 0) u.range = rk; else delete u.range;
+  if (v.range !== undefined) {
+    putPos(u, "range", v.range);
     delete u.ranges;   // 表单保存即归一（旧多圈并入单值）
   }
-  /* 视域各键：缺席＝不动。两档都落键（缺键＝按兵种缺省，现代装甲缺键是直射）；射角只收 (0,90)，档外删键回落 45°；
-     观察高度 / 天线高度 / 目标高度 0 合法，空/非法＝删键回落缺省；雷达半径 >0 才设 */
+  /* 视域各键：缺席＝不动。射角只收 (0,90)，档外删键回落 45°；观察高度 / 目标高度 0 合法，空/非法＝删键回落缺省 */
   if (v.fire !== undefined) { if (v.fire === "direct") u.fire = "direct"; else if (v.fire === "arc") u.fire = "arc"; else delete u.fire; }
   if (v.arcDeg !== undefined) { const a = parseFloat(v.arcDeg); if (a > 0 && a < 90) u.arcDeg = a; else delete u.arcDeg; }
-  putPos(u, "vision", v.vision); putNonNeg(u, "eyeM", v.eyeM);
-  putPos(u, "radar", v.radar); putNonNeg(u, "radarM", v.radarM); putNonNeg(u, "radarTgtM", v.radarTgtM);
+  putPos(u, "vision", v.vision); putNonNeg(u, "eyeM", v.eyeM); putNonNeg(u, "tgtM", v.tgtM);
   putNonNeg(u, "altM", v.altM);   // 飞行高度基线（海拔 0 合法）
   /* 阵形足印：>0 才存否则删键——无正面＝无足印＝只画记号 */
   putPos(u, "frontKm", v.frontKm); putPos(u, "depthKm", v.depthKm);

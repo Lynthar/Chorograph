@@ -34,10 +34,10 @@ function mkCtx(): { ctx: ShellCtx; seen: Seen } {
         seen.calls.push(obs);
         return seen.reject ? Promise.reject(new Error("dead")) : Promise.resolve(obs.map(o => ({ owner: o.owner, id: o.id, ring: o.ring, idx: o.idx, mask: fakeMask(o) })));
       },
-      /* 假点对点：雷达看得见、视野被挡 */
+      /* 假点对点：填了目标高度的看得见，别的被挡 */
       sight: (reqs: SightReq[]): Promise<SightRes[] | null> => {
         seen.sights.push(reqs);
-        return Promise.resolve(reqs.map(q => ({ owner: q.obs.owner, id: q.obs.id, ring: q.obs.ring, idx: q.obs.idx, tgt: q.tgt, hit: { inRange: true, seen: q.obs.ring === "radar" } })));
+        return Promise.resolve(reqs.map(q => ({ owner: q.obs.owner, id: q.obs.id, ring: q.obs.ring, idx: q.obs.idx, tgt: q.tgt, hit: { inRange: true, seen: q.obs.tgtM > 2 } })));
       }
     },
     DPR: 1, meta: {}, view: { lon0: 100.5, lat0: 30.5, degPerPx: 0.001 },
@@ -62,13 +62,13 @@ function open(ctx: ShellCtx, w: World, T = 3050): RuleField {
   ctx.ruleField = f; ruleFieldSig.value = f;
   return f;
 }
-const U = (id: string, extra: object = {}) => ({ id, kind: "rng", track: [{ t: 3050, lon: 100.5, lat: 30.5 }], ...extra });
+const U = (id: string, extra: object = {}) => ({ id, kind: "army", track: [{ t: 3050, lon: 100.5, lat: 30.5 }], ...extra });
 
 describe("视域编排（shell/viewshed）", () => {
   it("视线类圈带驻地半径（无足印 100 m、有足印按长边一半），曲射不带", () => {
-    const w = TAC([U("a", { vision: 3, range: 2, fire: "direct" }), U("b", { range: 2, frontKm: 2 }), U("c", { vision: 3, radar: 9, frontKm: 1, depthKm: 3 })], { period: "modern" });
-    const obs = visObservers(w, 3050, { vision: true, ranges: true, radar: true }, w.meta);
-    assert.deepEqual(obs.map(o => `${o.id}:${o.ring}:${o.vantageM ?? "-"}:${o.gainM ?? "-"}`), ["a:vision:100:1", "a:fire:100:1", "b:fire:-:-", "c:vision:1500:1", "c:radar:1500:1"]);
+    const w = TAC([U("a", { vision: 3, range: 2, fire: "direct" }), U("b", { range: 2, frontKm: 2 }), U("c", { vision: 3, frontKm: 1, depthKm: 3 })]);
+    const obs = visObservers(w, 3050, { vision: true, ranges: true }, w.meta);
+    assert.deepEqual(obs.map(o => `${o.id}:${o.ring}:${o.vantageM ?? "-"}:${o.gainM ?? "-"}`), ["a:vision:100:1", "a:fire:100:1", "b:fire:-:-", "c:vision:1500:1"]);
   });
 
   let ctx: ShellCtx, seen: Seen, unwire: () => void;
@@ -80,7 +80,7 @@ describe("视域编排（shell/viewshed）", () => {
       U("v", { vision: 3 }),
       U("fd", { range: 2, fire: "direct" }),
       U("fi", { range: 2 }),
-      U("air", { kind: "air", vision: 5, range: 2, fire: "direct" }),
+      U("air", { kind: "airforce", vision: 5, range: 2, fire: "direct" }),
       U("late", { vision: 3, track: [{ t: 3060, lon: 100.5, lat: 30.5 }] }),
       U("both", { vision: 4, range: 1, fire: "direct", eyeM: 12 })
     ]);
@@ -135,17 +135,16 @@ describe("视域编排（shell/viewshed）", () => {
   });
 
   it("复用的键罩住整张单：观察者的哪一样变了，用到它的圈都重算，别的圈不动", async () => {
-    open(ctx, TAC([U("g", { kind: "mart", vision: 3, range: 2, radar: 40 }), U("j", { kind: "mftr", vision: 20, altM: 3000 })], { period: "modern" }));
+    open(ctx, TAC([U("g", { kind: "army", vision: 3, range: 2 }), U("j", { kind: "airforce", vision: 20, altM: 3000 })]));
     await settle();
     const edits: [string, (g: Unit, j: Unit) => void, string[]][] = [
       ["飞行高度", (_, j) => { j.altM = 5000; }, ["j:vision"]],
       ["视野半径", g => { g.vision = 4; }, ["g:vision"]],
       ["观察高度", g => { g.eyeM = 20; }, ["g:vision", "g:fire"]],
-      ["阵形正面（驻地范围）", g => { g.frontKm = 2; }, ["g:vision", "g:radar"]],
+      ["阵形正面（驻地范围）", g => { g.frontKm = 2; }, ["g:vision"]],
       ["射角", g => { g.arcDeg = 60; }, ["g:fire"]],
       ["直射 / 曲射", g => { g.fire = "direct"; }, ["g:fire"]],
-      ["天线高度", g => { g.radarM = 30; }, ["g:radar"]],
-      ["雷达目标高度", g => { g.radarTgtM = 500; }, ["g:radar"]]
+      ["目标高度", g => { g.tgtM = 500; }, ["g:vision"]]
     ];
     for (const [名, edit, want] of edits) {
       const n = seen.calls.length;
@@ -271,78 +270,62 @@ describe("视域编排（shell/viewshed）", () => {
   });
 
   it("visObservers：曲射按射角成单（缺键 45°）、直射不带射角；观察高度走兵种缺省（舰船 15 m）", () => {
-    const w = TAC([U("n", { kind: "navy", vision: 2, range: 1 }), U("d", { kind: "navy", range: 1, fire: "direct" }), U("a", { kind: "siege", range: 8, arcDeg: 70 })]);
+    const w = TAC([U("n", { kind: "fleet", vision: 2, range: 1 }), U("d", { kind: "fleet", range: 1, fire: "direct" }), U("a", { kind: "army", range: 8, arcDeg: 70 })]);
     const obs = visObservers(w, 3050, layersSig.peek(), w.meta);
     assert.deepEqual(obs.map(o => `${o.id}:${o.ring}:${o.eyeM}:${o.arcDeg ?? "-"}:${o.tgtM}`), ["n:vision:15:-:2", "n:fire:15:45:0", "d:fire:15:-:2", "a:fire:2:70:0"]);
     yearSig.value = 3050;
   });
 
-  it("visObservers：雷达只在现代战术图且层开时成单，眼位＝天线高度、目标＝假定高度、折射 1/4；古代图与飞行部队不成单", () => {
-    const units = [U("r", { radar: 40 }), U("rr", { radar: 30, radarM: 25, radarTgtM: 500 }), U("air", { kind: "air", radar: 50 })];
-    const anc = TAC(units), mod = TAC(units, { period: "modern" });
-    assert.deepEqual(visObservers(anc, 3050, layersSig.peek(), anc.meta), [], "古代图：雷达不成单");
-    const obs = visObservers(mod, 3050, layersSig.peek(), mod.meta);
-    assert.deepEqual(obs.map(o => `${o.id}:${o.ring}:${o.km}:${o.eyeM}:${o.tgtM}:${o.refract.toFixed(2)}`), ["r:radar:40:10:100:0.25", "rr:radar:30:25:500:0.25"]);
-    assert.deepEqual(visObservers(mod, 3050, { ...layersSig.peek(), radar: false }, mod.meta), [], "雷达层关＝不成单");
+  it("visObservers：视野看的目标高度填了就用它，部队与地点同规；没填、写坏的按地面上的人", () => {
+    const at = (tgtM: unknown): unknown[] => { const w = TAC([U("u", { vision: 9, tgtM } as Partial<Unit>)], {}, [{ id: "n", type: "radarsite", lon: 100.4, lat: 30.4, vision: 9, tgtM }]); return visObservers(w, 3050, layersSig.peek(), w.meta).map(o => o.tgtM); };
+    assert.deepEqual([at(500), at(0), at(undefined), at(-1), at("坏")], [[500, 500], [0, 0], [2, 2], [2, 2], [2, 2]]);
   });
 
-  it("现代图上开图即算雷达掩膜，落 sig 的 radar 槽", async () => {
-    const w = TAC([U("r", { radar: 40, vision: 3 })], { period: "modern" });
-    open(ctx, w);
-    await settle();
-    assert.deepEqual(seen.calls[0].map(o => o.ring).sort(), ["radar", "vision"]);
-    const m = visMaskSig.peek().unit.get("r")!;
-    assert.ok(m.radar && m.vision && !m.fire);
-  });
-
-  it("visObservers：地点火力多圈各成一单（按下标、各自直射/曲射）、视野与雷达同部队；眼位走类型缺省、驻地恒 100 m；不在当刻不判", () => {
+  it("visObservers：地点火力多圈各成一单（按下标、各自直射/曲射）、视野同部队；眼位走类型缺省、驻地恒 100 m；不在当刻不判", () => {
     const nodes = [
       { id: "b", type: "battery", lon: 100.5, lat: 30.5, ranges: [{ 名称: "岸炮", km: 6, fire: "direct" }, { km: 0 }, { 名称: "臼炮", km: 3, arcDeg: 70 }], vision: 8 },
-      { id: "r", type: "radarsite", lon: 100.4, lat: 30.4, radar: 60, radarM: 30 },
+      { id: "r", type: "radarsite", lon: 100.4, lat: 30.4, vision: 60 },
       { id: "gone", type: "fortress", lon: 100.6, lat: 30.6, until: 3000, ranges: [{ km: 2 }] }
     ];
-    const anc = TAC([], {}, nodes), mod = TAC([], { period: "modern" }, nodes);
+    const anc = TAC([], {}, nodes);
     const fmt = (o: VisReq) => `${o.owner}:${o.id}:${o.ring}:${o.idx}:${o.km}:${o.eyeM}:${o.arcDeg ?? "-"}:${o.vantageM ?? "-"}`;
     assert.deepEqual(visObservers(anc, 3050, layersSig.peek(), anc.meta).map(fmt),
-      ["node:b:vision:0:8:5:-:100", "node:b:fire:0:6:5:-:100", "node:b:fire:2:3:5:70:-"], "古代：无雷达；零半径圈不成单但下标照原数组");
-    assert.deepEqual(visObservers(mod, 3050, layersSig.peek(), mod.meta).map(fmt).filter(s => s.includes(":radar:")),
-      ["node:r:radar:0:60:30:-:100"], "现代：雷达站按天线高度成单");
+      ["node:b:vision:0:8:5:-:100", "node:b:fire:0:6:5:-:100", "node:b:fire:2:3:5:70:-", "node:r:vision:0:60:10:-:100"], "零半径圈不成单但下标照原数组；雷达站的眼位缺省 10 m");
     assert.deepEqual(visObservers(anc, 3050, { ...layersSig.peek(), ranges: false, vision: false }, anc.meta), [], "层关不判");
   });
 
   it("visObservers：飞行部队按当刻飞行高度成单（眼位海拔、不挑驻地、火力恒直射），没填高度不判", () => {
     const w = TAC([
-      U("j", { kind: "mftr", vision: 20, range: 5, altM: 3000 }),
-      U("b", { kind: "mbmb", range: 5, track: [{ t: 3050, lon: 100.5, lat: 30.5, altM: 800 }] }),
-      U("n", { kind: "air", vision: 5 })
-    ], { period: "modern" });
+      U("j", { kind: "airforce", vision: 20, range: 5, altM: 3000 }),
+      U("b", { kind: "airforce", range: 5, track: [{ t: 3050, lon: 100.5, lat: 30.5, altM: 800 }] }),
+      U("n", { kind: "airforce", vision: 5 })
+    ]);
     const obs = visObservers(w, 3050, layersSig.peek(), w.meta);
     assert.deepEqual(obs.map(o => `${o.id}:${o.ring}:${o.eyeAbsM ?? "-"}:${o.vantageM ?? "-"}:${o.arcDeg ?? "-"}`),
       ["j:vision:3000:0:-", "j:fire:3000:0:-", "b:fire:800:0:-"], "轰炸机缺键也不走曲射；没填高度的飞行部队不成单");
   });
 
-  it("sightReqs：飞行目标 × 他派的视野圈与雷达（火力圈不算）；同派不算，无所属对无所属算同派", () => {
+  it("sightReqs：飞行目标 × 他派的视野圈（火力圈不算）；同派不算，无所属对无所属算同派", () => {
     const w = TAC([
-      U("jet", { kind: "mftr", faction: "A", altM: 5000 }),
-      U("radA", { radar: 40, faction: "A" }),
-      U("radB", { radar: 40, vision: 5, range: 3, fire: "direct", faction: "B" }),
+      U("jet", { kind: "airforce", faction: "A", altM: 5000 }),
+      U("radA", { vision: 40, faction: "A" }),
+      U("radB", { vision: 5, range: 3, fire: "direct", faction: "B" }),
       U("free", { vision: 5 }),
-      U("free2", { kind: "mftr", altM: 1000 })
-    ], { period: "modern" }, [{ id: "site", type: "radarsite", lon: 100.4, lat: 30.4, faction: "B", radar: 60 }]);
+      U("free2", { kind: "airforce", altM: 1000 })
+    ], {}, [{ id: "site", type: "radarsite", lon: 100.4, lat: 30.4, faction: "B", vision: 60 }]);
     const reqs = sightReqs(w, 3050, visObservers(w, 3050, layersSig.peek(), w.meta));
     assert.deepEqual(reqs.map(q => `${q.obs.owner}:${q.obs.id}:${q.obs.ring}>${q.tgt}`).sort(), [
-      "node:site:radar>free2", "node:site:radar>jet", "unit:free:vision>jet", "unit:radA:radar>free2",
-      "unit:radB:radar>free2", "unit:radB:radar>jet", "unit:radB:vision>free2", "unit:radB:vision>jet"]);
+      "node:site:vision>free2", "node:site:vision>jet", "unit:free:vision>jet", "unit:radA:vision>free2", "unit:radB:vision>free2", "unit:radB:vision>jet"]);
     assert.equal(reqs.find(q => q.tgt === "jet")!.altM, 5000);
   });
 
   it("点对点结果落 detectSig（按目标分组）；没有观察者时清空", async () => {
-    const w = TAC([U("jet", { kind: "mftr", faction: "A", altM: 5000 }), U("rad", { radar: 40, vision: 3, faction: "B" })], { period: "modern" });
+    const w = TAC([U("jet", { kind: "airforce", faction: "A", altM: 5000 }), U("rad", { vision: 40, tgtM: 500, faction: "B" }), U("eye", { vision: 3, faction: "B" })]);
     open(ctx, w);
     await settle();
     assert.equal(seen.sights.length, 1, "与掩膜同一单发出");
-    assert.deepEqual(detectSig.peek().get("jet")!.map(r => `${r.id}:${r.ring}:${r.hit!.seen}`).sort(), ["rad:radar:true", "rad:vision:false"]);
-    mutateWorld(x => { delete x.units[1].radar; delete x.units[1].vision; });
+    assert.deepEqual(detectSig.peek().get("jet")!.map(r => `${r.id}:${r.ring}:${r.hit!.seen}`).sort(), ["eye:vision:false", "rad:vision:true"]);
+    mutateWorld(x => { delete x.units[1].vision; delete x.units[2].vision; });
     await settle();
     assert.equal(detectSig.peek().size, 0, "无观察者＝清空");
   });

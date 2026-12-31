@@ -7,7 +7,7 @@ import { ARM_NAME, ARR_L, ARR_W, CERTAINTY, DECOR, EDGE_STYLE, EVENT_TYPES, hasT
 import { TAC_CARRY_TIP, TAC_DIA_KM, TAC_DIA_TIP } from "../core/tactical.ts";
 import { edgeLenKm, polylineKm } from "../core/geometry.ts";
 import { calOf, fmtT, fmtWhen, fmtWhenForm } from "../core/calendar.ts";
-import { arrowMul, hasGear, isModern, arcDegOf, nodeEyeM, nodeVisionKm, rangeDirect, unitAltAt, unitArm, unitEyeM, type TrackKey, unitFacingAt, unitFireDirect, unitFireKm, unitFootKm, unitForce, unitGear, unitGearAt, unitInheritedAt, unitKind, unitMoraleAt, unitPos, radarKmOf, radarMOf, radarTgtMOf, unitSpeedAt, unitStateAt, unitOrg, unitFactionAt, unitOrgAt, unitFireKmAt, unitVisionKmAt, unitRadarKmAt, unitFootKmAt, unitInheritedText, marchStamped, type Leg } from "../core/units.ts";
+import { arrowMul, gearModel, gearType, hasGear, tgtMOf, arcDegOf, nodeEyeM, nodeVisionKm, rangeDirect, unitAltAt, unitArm, unitEyeM, type TrackKey, unitFacingAt, unitFireDirect, unitFireKm, unitFootKm, unitForce, unitGear, unitGearAt, unitInheritedAt, unitKind, unitMoraleAt, unitPos, unitSpeedAt, unitStateAt, unitOrg, unitFactionAt, unitOrgAt, unitFireKmAt, unitVisionKmAt, unitFootKmAt, unitInheritedText, marchStamped, type Leg } from "../core/units.ts";
 import { activeAt, fmtPeriod, ownerAt, paintLayersAt } from "../core/time.ts";
 import { fmtKm, inkOn, tget } from "../core/util.ts";
 import type { Decor, Edge, Faction, Owner, TrackPt, Unit, World, WorldNode } from "../core/types.ts";
@@ -59,18 +59,20 @@ function reach(m: VisMask | undefined, 名: string): string {
   return ` · ${名} ${Math.round(100 * m.nVis / m.nIn)}%${m.eyeOff > 0 ? `（眼位偏 ${Math.round(m.eyeOff)} m）` : ""}${fail ? " · 沿用上次结果" : ""}`;
 }
 
-/** 地点的视域读数：火力逐圈（射击方式 + 可达占比）、视野、雷达（现代图）。掩膜按圈下标对应原数组 */
+/** 地点的视域读数：火力逐圈（射击方式 + 可达占比）、视野。掩膜按圈下标对应原数组 */
 function NodeSightRows({ n, world }: { n: WorldNode; world: World }) {
-  const mk = visMaskSig.value.node.get(n.id), vk = nodeVisionKm(n), rk = isModern(world.meta) ? radarKmOf(n) : 0;
+  const mk = visMaskSig.value.node.get(n.id), vk = nodeVisionKm(n);
   return <>
     {(n.ranges || []).map((r, i) => {
       const km = +r.km || 0, direct = rangeDirect(r);
       return km > 0 && <><b>{r.名称 || "火力"}</b><span class="num">{km} km · {direct ? "直射" : `曲射 · 射角 ${arcDegOf(r)}°`}{reach(mk && mk.fire && mk.fire[i], direct ? "视线可达" : "弹道可达")}</span></>;
     })}
-    {vk > 0 && <><b>视野圈</b><span class="num">{vk} km · 观察高度 {nodeEyeM(n)} m{reach(mk && mk.vision, "视线可达")}</span></>}
-    {rk > 0 && <><b>雷达</b><span class="num">{rk} km · 天线 {radarMOf(n)} m · 目标 {radarTgtMOf(n)} m{reach(mk && mk.radar, "视线可达")}</span></>}
+    {vk > 0 && <><b>视野圈</b><span class="num">{vk} km · 观察高度 {nodeEyeM(n)} m{tgtText(n)}{reach(mk && mk.vision, "视线可达")}</span></>}
   </>;
 }
+
+/** 视野看的是离地多高的目标：填了才写 */
+const tgtText = (x: { tgtM?: unknown }): string => { const v = tgtMOf(x); return v == null ? "" : ` · 目标高度 ${v} m`; };
 
 /** 观察者的称呼：「派系·名称」 */
 function observerName(world: World, T: number, r: SightRes): string {
@@ -79,12 +81,12 @@ function observerName(world: World, T: number, r: SightRes): string {
   const f = fid ? world.factions.find(x => x.id === fid) : null;
   return (f ? `${f.名称 || f.id}·` : "") + ((o && o.名称) || r.id);
 }
-/** 飞行部队被他派的视野圈与雷达发现与否：没有他派的圈可判＝不出这一行 */
+/** 飞行部队被他派的视野圈发现与否：没有他派的圈可判＝不出这一行 */
 function DetectRow({ u, world, T }: { u: Unit; world: World; T: number }) {
   const rs = detectSig.value.get(u.id) || [];
   if (!rs.length) return null;
   const seen = detectedBy(rs), stale = visFailSig.value ? " · 沿用上次结果" : "";
-  if (seen.length) return <><b>被发现</b><span>{seen.map(r => `${observerName(world, T, r)}（${r.ring === "radar" ? "雷达" : "视野"}）`).join("、")}{stale}</span></>;
+  if (seen.length) return <><b>被发现</b><span>{seen.map(r => observerName(world, T, r)).join("、")}{stale}</span></>;
   const blocked = rs.filter(r => r.hit!.inRange).length, far = rs.length - blocked;
   return <><b>被发现</b><span class="num">未被发现{blocked ? ` · 地形遮挡 ${blocked}` : ""}{far ? ` · 超出半径 ${far}` : ""}{stale}</span></>;
 }
@@ -291,8 +293,8 @@ function EdgeCard({ e, world }: { e: Edge; world: World }) {
 
 
 
-/** 动向里「更多」一行的五个数值格：键、名、填 0 时的说法 */
-const MORE_NUM = [["frontKm", "正面", "收起阵形"], ["depthKm", "纵深", "纵深按正面算"], ["range", "火力", "没有火力"], ["vision", "视野", "没有视野"], ["radar", "雷达", "没有雷达"]] as const;
+/** 动向里「更多」一行的四个数值格：键、名、填 0 时的说法 */
+const MORE_NUM = [["frontKm", "正面", "收起阵形"], ["depthKm", "纵深", "纵深按正面算"], ["range", "火力", "没有火力"], ["vision", "视野", "没有视野"]] as const;
 /** 动向数值格的名字（回执与可及名称用） */
 const TRACK_NAME: Record<TrackKey, string> = { strength: "兵力", gearN: "装备", speed: "速度", morale: "士气", altM: "高度", ...Object.fromEntries(MORE_NUM.map(([k, 名]) => [k, 名])) } as Record<TrackKey, string>;
 /** 阵营下拉里「无所属」的选项值（派系 id 不会是它；空值留给「沿用」） */
@@ -321,7 +323,6 @@ function TrackList({ u, editable }: { u: Unit; editable: boolean }) {
   };
   /** 数值格的名字：装备那一格写它自己的名字 */
   const trackName = (k: TrackKey): string => k === "gearN" ? unitGear(u) : TRACK_NAME[k];
-  const noFire = !!(unitKind(u) || {} as { noFire?: boolean }).noFire, modern = isModern(world.meta);
 
   const edit = (fn: (w: World) => void): boolean => commitEdit("unit", w => (w.units || []).find(x => x.id === u.id), (_, w) => fn(w));
   /** 提交第 i 行的一格：收不下的不存、说为什么，框里由 useLiveForm 还原。返回改没改 */
@@ -450,7 +451,7 @@ function TrackList({ u, editable }: { u: Unit; editable: boolean }) {
             </div>
             {said}
             {/* 上级、阵营、阵形与各圈半径也是存量：留空＝沿用；数值填 0、上级填「无」、阵营选「无所属」＝明写成没有 */}
-            <div><button type="button" class="link" aria-expanded={more} title="自该航点起改上级、阵营、阵形与各圈半径（换隶属、倒戈、展开收拢、失去火力或雷达）"
+            <div><button type="button" class="link" aria-expanded={more} title="自该航点起改上级、阵营、阵形与各圈半径（换隶属、倒戈、展开收拢、失去火力）"
               onClick={() => toggle(q.t)}>{more ? "▾ 更多" : "▸ 更多"}</button></div>
             {more && <>
               <span class="wpc">上级
@@ -465,7 +466,7 @@ function TrackList({ u, editable }: { u: Unit; editable: boolean }) {
                   <FactionOptions cur={q.faction} />
                 </select>
               </span>
-              <div class="wp-2">{MORE_NUM.filter(([k]) => (k !== "range" || !noFire) && (k !== "radar" || modern)).map(([key, , none]) => num(i, key, "km", none))}</div>
+              <div class="wp-2">{MORE_NUM.map(([key, , none]) => num(i, key, "km", none))}</div>
             </>}
           </div>
         );
@@ -485,7 +486,7 @@ function UnitCard({ u, world }: { u: Unit; world: World }) {
   const p = unitPos(world.meta, u, T);
   const legs = unitLegsSig.value.get(u.id) || [];
   const forced = legs.filter(isForced).length;
-  const { men } = unitForce(u, T), gearN = unitGearAt(u, T);
+  const { men } = unitForce(u, T), gearN = unitGearAt(u, T), speed = unitSpeedAt(u, T);
   const morale = unitMoraleAt(u, T);
   const march = <>
     {legAlerts(legs, canWrite()).map(t => <div key={t} class="err">⚠ {t}</div>)}
@@ -504,32 +505,31 @@ function UnitCard({ u, world }: { u: Unit; world: World }) {
       <CardHead title={u.名称 || "未命名部队"} />
       <div class="tags">
         {f && <span class="tg" style={chip(f.color)}>{f.名称 || f.id}</span>}
-        <span class="tg" style={{ background: "var(--tg-kind)" }}>{k ? `${k.glyph} ${k.名}` : (u.kind || "部队")}</span>
+        <span class="tg" style={{ background: "var(--tg-kind)" }}>{k ? k.名 : (u.kind || "部队")}</span>
         {(() => { const st = p ? unitStateAt(u, T) : null; const sd = tget(UNIT_STATUS, st) || null;
           return sd ? <span class="tg" style={chip(sd.color)}>{sd.名}</span> : null; })()}
       </div>
       <div class="kv2">
         {unitOrgAt(u, T) && <><b>上级</b><span>{unitOrgAt(u, T)}</span></>}
         {men && <><b>兵力</b><span class="num">{men}</span></>}
-        {gearN != null && <><b>{unitGear(u)}</b><span class="num">{gearN}</span></>}
+        {hasGear(u) && <><b>装备</b><span class="num">{[gearType(u), gearModel(u)].filter(Boolean).join(" · ")}{gearN != null && ` ${gearN} 件`}</span></>}
         {morale != null && <><b>士气</b><span class="num">{morale} / 100</span></>}
-        <b>速度</b><span class="num">{unitSpeedAt(u, T)} km/日 · {tget(ARM_NAME, unitArm(u)) || "陆行"}</span>
+        <b>速度</b><span class="num">{speed == null ? "没填" : `${speed} km/日`} · {tget(ARM_NAME, unitArm(u)) || "陆行"}</span>
         <b>当前（{fmtWhen(cal, tac, T)}）</b><span class="num">{p ? `${geoLon(world.meta, p.lon).toFixed(3)}° · ${p.lat.toFixed(3)}°` : "未入场 / 已离场"}</span>
         {(() => {   // 视域读数：各圈带「可达」占比（掩膜由外壳算好，未到＝不显示占比；飞行部队按飞行高度判，没填不判）
           const mk = visMaskSig.value.unit.get(u.id), air = unitArm(u) === "air", alt = air ? unitAltAt(u, T) : null;
           const noAlt = air && alt == null, skip = " · 未填飞行高度，不判";
           const pct = (m: VisMask | undefined, 名: string) => noAlt ? skip : reach(m, 名);
-          const direct = unitFireDirect(u), fk = unitFireKmAt(u, T), vk = unitVisionKmAt(u, T), rk = unitRadarKmAt(u, T);
+          const direct = unitFireDirect(u), fk = unitFireKmAt(u, T), vk = unitVisionKmAt(u, T);
           return <>
             {air && tac && <><b>飞行高度</b><span class="num">{alt != null ? `海拔 ${Math.round(alt)} m` : "未填"}</span></>}
             {fk > 0 && <><b>火力圈</b><span class="num">{fk} km · {direct ? "直射" : `曲射 · 射角 ${arcDegOf(u)}°`}{pct(mk && mk.fire && mk.fire[0], direct ? "视线可达" : "弹道可达")}</span></>}
-            {vk > 0 && <><b>视野圈</b><span class="num">{vk} km · {air ? "眼位＝飞行高度" : `观察高度 ${unitEyeM(u)} m`}{pct(mk && mk.vision, "视线可达")}</span></>}
-            {isModern(world.meta) && rk > 0 && <><b>雷达</b><span class="num">{rk} km · {air ? "天线＝飞行高度" : `天线 ${radarMOf(u)} m`} · 目标 {radarTgtMOf(u)} m{pct(mk && mk.radar, "视线可达")}</span></>}
+            {vk > 0 && <><b>视野圈</b><span class="num">{vk} km · {air ? "眼位＝飞行高度" : `观察高度 ${unitEyeM(u)} m`}{tgtText(u)}{pct(mk && mk.vision, "视线可达")}</span></>}
             {air && alt != null && <DetectRow u={u} world={world} T={T} />}
           </>;
         })()}
         {(() => { const ft = unitFootKmAt(u, T); return ft
-          ? <><b>{isModern(world.meta) ? "防区" : "阵形"}</b><span class="num">正面 {+ft.front.toFixed(2)} × 纵深 {+ft.depth.toFixed(2)} km{(() => { const f = unitFacingAt(world.meta, u, T); return f != null ? ` · 朝向 ${Math.round(f)}°` : ""; })()}</span></>
+          ? <><b>正面</b><span class="num">{+ft.front.toFixed(2)} × 纵深 {+ft.depth.toFixed(2)} km{(() => { const f = unitFacingAt(world.meta, u, T); return f != null ? ` · 朝向 ${Math.round(f)}°` : ""; })()}</span></>
           : null; })()}
       </div>
       {march}

@@ -1,30 +1,33 @@
 /* 兵棋部队（v0.14 战术图）：位置插值、航点写入、行军可达性校验。
    自旧实现原样迁移并纯化——unitLegs 不再内建缓存（渲染帧不许触发 A*，
    缓存与失效由调用层管理，同旧版 state._legs 的角色）。 */
-import { ALL_KINDS, ARC_DEG, ARR_L, ARR_W, EYE_M, EYE_M_KIND, EYE_M_NODE, FIRE_DIRECT_KIND, RADAR_M, RADAR_TGT_M, VANTAGE_M } from "./constants.ts";
+import { ARC_DEG, ARR_L, ARR_W, EYE_M, EYE_M_NODE, EYE_M_WATER, GEAR_TYPES, UNIT_KINDS, VANTAGE_M } from "./constants.ts";
 import { tget } from "./util.ts";
 import { distKm, kmPerDeg, lonCos, shortLon, toRad, wrapLon } from "./geo.ts";
 import { astar, effortRoute, endToEnd, type RouteVia } from "./route.ts";
 import type { Grid } from "./grid.ts";
 import type { Arm, MarkShape, Meta, NodeRange, TrackPt, Unit, WorldNode } from "./types.ts";
 
-export function unitKind(u: Unit) { return tget(ALL_KINDS, u.kind) || null; }
-export function unitArm(u: Unit): Arm { return (u.arm || (unitKind(u) || {} as { arm?: Arm }).arm || "land") as Arm; }
-export function unitSpeed(u: Unit): number { return +(u.speed || 0) || (unitKind(u) || {} as { v?: number }).v || 30; }
+export function unitKind(u: Unit) { return tget(UNIT_KINDS, u.kind) || null; }
+export function unitArm(u: Unit): Arm { return (u.arm || unitKind(u)?.arm || "land") as Arm; }
+/** 没填速度时按多少算（km/日）：陆行按兵种；水行与飞行没有缺省＝null，不核对行程 */
+export function speedDefault(kind: string, arm: Arm): number | null { return arm === "land" ? tget(UNIT_KINDS, kind)?.v ?? 30 : null; }
+/** 速度的基线（km/日）；null＝没填、也没有缺省 */
+export function unitSpeed(u: Unit): number | null { return +(u.speed || 0) || speedDefault(u.kind, unitArm(u)); }
 
 /* ── 逐航点存量（2026-07-30）：兵力/速度/士气随时间变。
    ⚠ 与 st 的「每航点各自声明、缺省＝常态」不同——这三样是**存量**，某航点没重新声明就意味着「没变」，
    绝不能悄悄弹回基线（打光的兵不会自己长回来）。故一律自当刻所在航点**向前回溯最近一次声明**。 ── */
 
 /** 逐航点存量的键 */
-export type TrackKey = "strength" | "gearN" | "speed" | "morale" | "altM" | "frontKm" | "depthKm" | "range" | "vision" | "radar";
+export type TrackKey = "strength" | "gearN" | "speed" | "morale" | "altM" | "frontKm" | "depthKm" | "range" | "vision";
 /** 逐航点可改的文本属性 */
 export type TrackText = "org" | "faction";
 /** 存量的合法值域（与 editops.setUnitWaypointNum 落键的判据同源）：兵力整人 ≥1、装备 ≥0（0＝一件不剩）、速度任意正数（0.5 km/日的
     慢速推进是合法声明，按 ≥1 读会静默跳过它）、士气 ≥0（0＝崩溃是有意义的值）、飞行高度 ≥0（海拔，低于地面按地面） */
 const ge0 = (v: number): boolean => v >= 0;
 export const TRACK_OK: Record<TrackKey, (v: number) => boolean> = { strength: v => v >= 1, gearN: ge0, speed: v => v > 0, morale: ge0, altM: ge0,
-  frontKm: ge0, depthKm: ge0, range: ge0, vision: ge0, radar: ge0 };   // 后五样的 0＝明写成没有
+  frontKm: ge0, depthKm: ge0, range: ge0, vision: ge0 };   // 后四样的 0＝明写成没有
 /** 回溯 idx 及其之前最近一次合法声明的数值 */
 function trackNum(u: Unit, idx: number, key: TrackKey): number | null {
   const tr = u.track || [], ok = TRACK_OK[key];
@@ -58,8 +61,8 @@ export function idxAt(u: Unit, T: number): number {
 export function unitStrengthAt(u: Unit, T: number): number | null {
   return trackNum(u, idxAt(u, T), "strength") ?? parseStrength(u.strength);
 }
-/** 当刻速度（km/日）：航点声明 → 部队级 → 兵种表默认，三级回落 */
-export function unitSpeedAt(u: Unit, T: number): number {
+/** 当刻速度（km/日）：航点声明 → 部队级 → 兵种的缺省，三级回落；都没有＝null */
+export function unitSpeedAt(u: Unit, T: number): number | null {
   return trackNum(u, idxAt(u, T), "speed") ?? unitSpeed(u);
 }
 /** 当刻士气（0–100）：航点声明优先，回落部队级基线；无从可取＝null（未记录，不显示） */
@@ -76,7 +79,6 @@ export function unitInheritedAt(u: Unit, idx: number, key: TrackKey): number | n
   if (key === "morale" || key === "altM") return baseNum(u, key);
   if (key === "range") return unitFireKm(u) || null;
   if (key === "vision") return unitVisionKm(u) || null;
-  if (key === "radar") return radarKmOf(u) || null;
   const b = +(u[key] as number);
   return b > 0 ? b : null;
 }
@@ -109,7 +111,7 @@ export function unitOrgAt(u: Unit, T: number): string { return trackText(u, idxA
 /** 当刻的阵营（派系 id）；无所属＝"" */
 export function unitFactionAt(u: Unit, T: number): string { return trackText(u, idxAt(u, T), "faction") ?? (u.faction || ""); }
 /** 指挥部：不起一摞、不计入一摞的支数 */
-export function isCmd(u: Unit): boolean { return u.kind === "cmd"; }
+export function isCmd(u: Unit): boolean { return u.kind === "hq"; }
 /** 当刻所在的航段，两端不在同一点才算在走；驻止、未入场＝null */
 export function unitLegAt(u: Unit, T: number): [TrackPt, TrackPt] | null {
   const i = idxAt(u, T), tr = u.track || [];
@@ -125,12 +127,16 @@ export function unitFull(u: Unit): number | null {
   return parseStrength(u.full) ?? parseStrength(u.strength) ?? (tr.length ? unitStrengthAt(u, tr[0].t) : null);
 }
 
-/* ── 装备：人数之外的一项数（坦克、船、飞机……名字自己填）。两样各记各的、从不相加，合计里装备再按名字分开 ── */
+/* ── 装备：人数之外的一项数（坦克、船、飞机……）。两样各记各的、从不相加，合计里装备再按类型分开 ── */
 
-/** 装备的名字；没填＝「装备」 */
-export function unitGear(u: Unit): string { return (typeof u.gear === "string" && u.gear.trim()) || "装备"; }
-/** 这支部队记没记装备：填了名字，或哪一处填了数量 */
-export function hasGear(u: Unit): boolean { return !!(typeof u.gear === "string" && u.gear.trim()) || u.gearN != null || (u.track || []).some(q => q.gearN != null); }
+/** 装备型号；没填＝"" */
+export function gearModel(u: Unit): string { return typeof u.gear === "string" ? u.gear.trim() : ""; }
+/** 装备类型的名字；没选＝"" */
+export function gearType(u: Unit): string { return tget(GEAR_TYPES, u.gearT) || ""; }
+/** 装备在图上与读数里的叫法：型号优先，没填型号的叫类型，都没有＝「装备」 */
+export function unitGear(u: Unit): string { return gearModel(u) || gearType(u) || "装备"; }
+/** 这支部队记没记装备：选了类型、填了型号，或哪一处填了数量 */
+export function hasGear(u: Unit): boolean { return !!(gearType(u) || gearModel(u)) || u.gearN != null || (u.track || []).some(q => q.gearN != null); }
 /** 当刻的装备数：航点声明优先（0＝一件不剩），回落基线；没记＝null */
 export function unitGearAt(u: Unit, T: number): number | null { return trackNum(u, idxAt(u, T), "gearN") ?? parseStrength(u.gearN); }
 /** 装备满编：自己填的优先，否则取数量基线，再否则取入场时的；无从可取＝null */
@@ -204,65 +210,58 @@ export function unitForce(u: Unit, T: number, ofFull = false): { men: string; ge
   const men = unitStrengthAt(u, T), n = unitGearAt(u, T);
   return { men: men == null ? "" : say(men, unitFull(u)), gear: n == null ? "" : `${unitGear(u)} ${say(n, unitGearFull(u))}` };
 }
-/** 几支合起来的写法：人数归人数，装备按名字分开、多的在前；没记的不写 */
+/** 几支合起来的写法：人数归人数，装备同一类型的加在一起（没选类型的按型号分）、多的在前；一堆里型号都一样就写型号，不一样写类型。没记的不写 */
 export function unitsForce(us: readonly Unit[], T: number): { men: string; gear: string } {
   let men = 0;
-  const gear = new Map<string, number>();
+  const gear = new Map<string, { 名: string; n: number }>();
   for (const u of us) {
     men += unitStrengthAt(u, T) ?? 0;
-    const n = unitGearAt(u, T);
-    if (n != null) gear.set(unitGear(u), (gear.get(unitGear(u)) ?? 0) + n);
+    const n = unitGearAt(u, T), type = gearType(u), 名 = unitGear(u), key = type ? "t:" + type : 名;
+    if (n == null) continue;
+    const g = gear.get(key);
+    gear.set(key, g ? { 名: g.名 === 名 ? 名 : type, n: g.n + n } : { 名, n });
   }
-  return { men: fmtStrength(men), gear: [...gear].sort((a, b) => b[1] - a[1]).map(([名, n]) => `${名} ${fmtCount(n)}`).join(" · ") };
+  return { men: fmtStrength(men), gear: [...gear.values()].sort((a, b) => b.n - a.n).map(({ 名, n }) => `${名} ${fmtCount(n)}`).join(" · ") };
 }
 /** 部队火力半径（km）：单值 range 优先；旧多圈 ranges（v0.14 遗留）只读回退取首条（表单保存时归一） */
 export function unitFireKm(u: Unit): number {
-  /* 无远程投射能力的兵种（步/骑/后勤/侦察）火力圈一律不成立——判据只此一处，
-     渲染、拾取、拖拽手柄、检查器读数、图例随之全灭，消费端不必各判一遍。 */
-  if ((unitKind(u) || {} as { noFire?: boolean }).noFire) return 0;
   const rk = +(u.range as number) || 0;
   if (rk > 0) return rk;
   const legacy = +((u.ranges || [])[0] || {}).km || 0;
   return legacy > 0 ? legacy : 0;
 }
 
-/** 当刻的火力半径（km）：航点声明优先（0＝没有火力），否则基线；没有远程投射能力的兵种恒 0 */
+/** 当刻的火力半径（km）：航点声明优先（0＝没有火力），否则基线 */
 export function unitFireKmAt(u: Unit, T: number): number {
-  if ((unitKind(u) || {} as { noFire?: boolean }).noFire) return 0;
   return trackNum(u, idxAt(u, T), "range") ?? unitFireKm(u);
 }
 /** 视野半径的基线（km）；无＝0 */
 export function unitVisionKm(u: Unit): number { const v = +(u.vision as number); return v > 0 ? v : 0; }
 /** 当刻的视野半径（km）；无＝0 */
 export function unitVisionKmAt(u: Unit, T: number): number { return trackNum(u, idxAt(u, T), "vision") ?? unitVisionKm(u); }
-/** 当刻的雷达探测半径（km）；无＝0 */
-export function unitRadarKmAt(u: Unit, T: number): number { return trackNum(u, idxAt(u, T), "radar") ?? radarKmOf(u); }
 
-/** 直射（按视线裁）还是曲射（按射角弹道裁）：飞行部队恒直射（从飞行高度按视线判），否则显式值优先、缺键按兵种缺省（判据只此一处） */
-export function unitFireDirect(u: Unit): boolean {
-  if (unitArm(u) === "air") return true;
-  return u.fire === "direct" ? true : u.fire === "arc" ? false : FIRE_DIRECT_KIND.has(String(u.kind));
-}
-/** 观察高度（米）：显式值优先（0 合法＝伏地），否则兵种缺省 */
+/** 直射（按视线裁）还是曲射（按射角弹道裁）：飞行部队恒直射（从飞行高度按视线判），别的缺键＝曲射（判据只此一处） */
+export function unitFireDirect(u: Unit): boolean { return unitArm(u) === "air" || u.fire === "direct"; }
+/** 没填观察高度时按多少算（米） */
+export function eyeDefault(arm: Arm): number { return arm === "water" ? EYE_M_WATER : EYE_M; }
+/** 观察高度（米）：显式值优先（0 合法＝伏地），否则按移动方式 */
 export function unitEyeM(u: Unit): number {
   const v = +(u.eyeM as number);
-  return isFinite(v) && v >= 0 ? v : (tget(EYE_M_KIND, u.kind) ?? EYE_M);
+  return isFinite(v) && v >= 0 ? v : eyeDefault(unitArm(u));
 }
 /** 当刻眼位可挑的驻地半径（米）：有阵形足印按其长边的一半，否则 VANTAGE_M——视线类圈从驻地最高处判（判据只此一处） */
 export function unitVantageM(u: Unit, T: number): number {
   const ft = unitFootKmAt(u, T);
   return ft ? 500 * Math.max(ft.front, ft.depth) : VANTAGE_M;
 }
-/* 以下几项部队与地点同义（键同名，值来自存档故逐项防御）：射角、雷达三项 */
+/* 以下两项部队与地点同义（键同名，值来自存档故逐项防御） */
 /** 曲射射角（度）：档外/缺键＝ARC_DEG */
 export function arcDegOf(x: { arcDeg?: unknown }): number {
   const a = +(x.arcDeg as number);
   return a > 0 && a < 90 ? a : ARC_DEG;
 }
-/** 雷达探测半径 km；无雷达＝0 */
-export function radarKmOf(x: { radar?: unknown }): number { const r = +(x.radar as number); return r > 0 ? r : 0; }
-export function radarMOf(x: { radarM?: unknown }): number { const v = +(x.radarM as number); return isFinite(v) && v >= 0 ? v : RADAR_M; }
-export function radarTgtMOf(x: { radarTgtM?: unknown }): number { const v = +(x.radarTgtM as number); return isFinite(v) && v >= 0 ? v : RADAR_TGT_M; }
+/** 视野看的目标离地多高（米）；没填＝null，按地面上的人算（core/viewshed.TARGET_M） */
+export function tgtMOf(x: { tgtM?: unknown }): number | null { const v = +(x.tgtM as number); return x.tgtM != null && isFinite(v) && v >= 0 ? v : null; }
 
 /** 地点的观察高度（米）：显式值优先（0 合法），否则按类型缺省 */
 export function nodeEyeM(n: WorldNode): number {
@@ -273,8 +272,8 @@ export function nodeEyeM(n: WorldNode): number {
 export function rangeDirect(r: NodeRange): boolean { return r.fire === "direct"; }
 /** 地点视野半径 km；无＝0 */
 export function nodeVisionKm(n: WorldNode): number { const v = +(n.vision as number); return v > 0 ? v : 0; }
-/** 时代：现代才有雷达等近现代账目；缺键＝古代（判据只此一处） */
-export function isModern(meta: Meta | undefined): boolean { return (meta || {}).period === "modern"; }
+/** 填了正面的部队画成防区（方框）还是前沿线（判据只此一处） */
+export function zoneFront(meta: Meta | undefined): boolean { return (meta || {}).frontStyle === "zone"; }
 
 export interface UnitPos { lon: number; lat: number; i: number }
 
@@ -373,7 +372,9 @@ export function footCornersLL(meta: Meta | undefined, lon: number, lat: number,
 
 export interface Leg {
   i: number; a: TrackPt; b: TrackPt;
-  km: number; days: number; need: number; ok: boolean; route: boolean;
+  km: number; days: number; ok: boolean; route: boolean;
+  /** 要多久（日）；null＝没有速度，这一段不判赶不赶得到（ok 恒真） */
+  need: number | null;
 }
 
 /* 一日行军约几小时：速度 v(km/日)是「含宿营休整的整日配额」,不是 24 小时匀速——
@@ -399,8 +400,8 @@ export function unitLegs(meta: Meta | undefined, grid: Grid, roads: Set<string> 
       // 端到端口径与量距面同一处（core/route.endToEnd）：格心里程漏掉两端连接段，会把腿账记短
       if (r && isFinite(r.dist)) { km = endToEnd(meta, r, [a.lon, a.lat], [b.lon, b.lat]).dist; route = true; }
     }
-    const need = km > v ? km / v : km / (v * 24 / MARCH_H);
-    legs.push({ i, a, b, km, days, need, ok: days > 0 && need <= days + 1e-9, route });
+    const need = v == null ? null : km > v ? km / v : km / (v * 24 / MARCH_H);
+    legs.push({ i, a, b, km, days, need, ok: need == null || (days > 0 && need <= days + 1e-9), route });
   }
   return legs;
 }
@@ -432,7 +433,7 @@ export interface MarchLeg extends Leg {
   /** 折合里程 km */
   eff: number;
   /** 不歇要多久（日）；水行与飞行没有强行军一档，同 need */
-  rush: number;
+  rush: number | null;
   /** ok 照平日的走法赶得到 · forced 强行军，当天得多走几小时 · over 超速，不歇也到不了 */
   pace: "ok" | "forced" | "over";
 }
@@ -443,15 +444,15 @@ export function marchLegs(meta: Meta | undefined, grid: Grid, roads: Set<string>
   return tr.slice(1).map((b, j) => {
     const a = tr[j], days = b.t - a.t, v = trackNum(u, j, "speed") ?? base;
     const { via, dist: km, eff } = effortRoute(meta, grid, roads, [a.lon, a.lat], [b.lon, b.lat], arm);
-    const need = marchNeed(eff, v, arm), rush = arm === "land" ? eff / v * MARCH_H / 24 : need;
-    const fits = (d: number): boolean => days > 0 && d <= days + 1e-9;
+    const need = v == null ? null : marchNeed(eff, v, arm), rush = v != null && arm === "land" ? eff / v * MARCH_H / 24 : need;
+    const fits = (d: number | null): boolean => d == null || (days > 0 && d <= days + 1e-9);
     const pace = fits(need) ? "ok" : fits(rush) ? "forced" : "over";
     return { i: j + 1, a, b, km, days, need, ok: pace !== "over", route: via !== "none", via, eff, rush, pace };
   });
 }
 
 /** 强行军的一段一天得走几小时：每天从动身起先走这么多再歇，最后不满一天的零头里能走多少算多少 */
-export function forcedDayH(L: Pick<MarchLeg, "rush" | "days">, hpd: number): number {
+export function forcedDayH(L: { rush: number; days: number }, hpd: number): number {
   const h = L.rush * hpd, n = Math.floor(L.days), rest = (L.days - n) * hpd;
   return Math.min(hpd, !n || h <= rest * (n + 1) ? h / (n + 1) : (h - rest) / n);
 }

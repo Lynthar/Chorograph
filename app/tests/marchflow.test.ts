@@ -27,7 +27,7 @@ const D0 = 100;
 /** 新建一张 80 km 的平原战场；每个 [里程, 日数] 一支日行程 24 km 的步兵，自南往北走一段 */
 function battlefield(legs: [number, number][], arm = "land"): World {
   const w = blankTacticalWorld({ 名称: "战场", lon: 114, lat: 38, diaKm: 80, battleYear: 5, terrain: "plain" }, "2026-01-01"), k = kmPerDeg(w.meta), lat = w.meta.bbox!.latMin + 3 / k;
-  w.units = legs.map(([km, days], i) => ({ id: `u${i}`, 名称: `第 ${i + 1} 队`, kind: "linf", arm, speed: 24, track: [{ t: D0, lon: 113.8 + i / 50, lat }, { t: D0 + days, lon: 113.8 + i / 50, lat: lat + km / k }] })) as unknown as World["units"];
+  w.units = legs.map(([km, days], i) => ({ id: `u${i}`, 名称: `第 ${i + 1} 队`, kind: "army", arm, speed: 24, track: [{ t: D0, lon: 113.8 + i / 50, lat }, { t: D0 + days, lon: 113.8 + i / 50, lat: lat + km / k }] })) as unknown as World["units"];
   return w;
 }
 

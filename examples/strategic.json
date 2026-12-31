@@ -1476,6 +1476,6 @@
   {"lon":15.9666667,"lat":10.9666667,"t":"water","step":0.0666667}
 ],
 "units": [
-  {"id":"u1","名称":"南陆中军","kind":"hinf","faction":"south","strength":30000,"track":[{"t":838,"lon":7.8,"lat":3.7},{"t":840,"lon":9.3,"lat":6,"st":"battle","strength":26000},{"t":865,"lon":8.4,"lat":4.6}]}
+  {"id":"u1","名称":"南陆中军","kind":"army","speed":24,"faction":"south","strength":30000,"track":[{"t":838,"lon":7.8,"lat":3.7},{"t":840,"lon":9.3,"lat":6,"st":"battle","strength":26000},{"t":865,"lon":8.4,"lat":4.6}]}
 ]
 }

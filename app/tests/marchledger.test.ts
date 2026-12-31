@@ -158,14 +158,18 @@ describe("两条候选取小的", () => {
 const PLAIN = gridOf(120, 20);
 /** 平原上向东走 km 公里、给 h 小时（hpd 时制）的一段 */
 const leg = (km: number, h: number, extra: object = {}, m: Meta = M, hpd = 24): MarchLeg =>
-  marchLegs(m, PLAIN, undefined, { id: "u", kind: "linf", speed: 24, track: [{ t: 0, lon: 0.015, lat: 0.055 }, { t: h / hpd, lon: 0.015 + km / 100, lat: 0.055 }], ...extra } as unknown as Unit)[0];
+  marchLegs(m, PLAIN, undefined, { id: "u", kind: "army", speed: 24, track: [{ t: 0, lon: 0.015, lat: 0.055 }, { t: h / hpd, lon: 0.015 + km / 100, lat: 0.055 }], ...extra } as unknown as Unit)[0];
+
+/** 一段有速度的行程要用的两个数 */
+const nd = (L: { need: number | null }): number => L.need!;
+const fd = (L: MarchLeg, hpd: number): number => forcedDayH({ rush: L.rush!, days: L.days }, hpd);
 
 describe("陆行三档：走满 8 小时就歇赶得到 · 当天多走几小时 · 不歇也到不了", () => {
   it("日行程 24 km：24.0 km 与 24.1 km 给同样的 11.5 小时，从正常到强行军、要走的钟点只多两分钟；旧口径在这里从 8 小时跳到 24 小时", () => {
     const a = leg(24, 11.5), b = leg(24.1, 11.5);
     assert.deepStrictEqual([a.pace, b.pace], ["ok", "forced"]);
-    near(a.need * 24, 8); near(forcedDayH(b, 24), 24.1 / 3); near(b.rush * 24, 24.1 / 3);
-    const old = (L: MarchLeg): number => unitLegs(M, PLAIN, undefined, { id: "u", kind: "linf", speed: 24, track: [L.a, L.b] } as unknown as Unit)[0].need * 24;
+    near(nd(a) * 24, 8); near(fd(b, 24), 24.1 / 3); near(b.rush! * 24, 24.1 / 3);
+    const old = (L: MarchLeg): number => unitLegs(M, PLAIN, undefined, { id: "u", kind: "army", speed: 24, track: [L.a, L.b] } as unknown as Unit)[0].need! * 24;
     near(old(a), 8, "旧"); assert.ok(old(b) > 24, "旧");
   });
   it("边界：恰 8 小时正常；不歇恰好到是强行军；再少就超速。强行军不算超速，旧读端的 ok 照旧可用", () => {
@@ -177,9 +181,9 @@ describe("陆行三档：走满 8 小时就歇赶得到 · 当天多走几小时
     near(marchNeed(0.1 + 0.2, 0.1, "land"), 2 + 8 / 24, "恰三个日行程，浮点零头不多算一夜");
     assert.strictEqual(leg(60, 52).pace, "ok");
     const L = leg(60, 48);   // 二十小时的路给两天
-    assert.strictEqual(L.pace, "forced"); near(forcedDayH(L, 24), 10);
+    assert.strictEqual(L.pace, "forced"); near(fd(L, 24), 10);
     const M2 = leg(45, 30);  // 十五小时的路给一天零六小时：第二天只剩六小时，头一天要走九小时
-    assert.strictEqual(M2.pace, "forced"); near(forcedDayH(M2, 24), 9);
+    assert.strictEqual(M2.pace, "forced"); near(fd(M2, 24), 9);
   });
   it("不到一天的行程，不歇恰好到：要走的钟点就是给的那几个小时，差着浮点零头也不报成整天", () => {
     for (const days of [0.25, 0.1 + 0.2, 0.7]) assert.ok(Math.abs(forcedDayH({ days, rush: days + 5e-10 }, 24) - days * 24) < 1e-6, `${days} 日`);
@@ -191,7 +195,7 @@ describe("陆行三档：走满 8 小时就歇赶得到 · 当天多走几小时
       const walk = (day: number): number => n * day + Math.min(day, rest);   // 每天走 day 小时，这么多时间里总共走几小时
       seen[L.pace]++;
       assert.strictEqual(L.pace, walk(8) >= h ? "ok" : walk(24) >= h ? "forced" : "over", JSON.stringify(L));
-      if (L.pace === "forced") near(walk(forcedDayH(L, 24)), h, "走完正好");
+      if (L.pace === "forced") near(walk(fd(L, 24)), h, "走完正好");
     }
     assert.ok(Math.min(seen.ok, seen.forced, seen.over) > 40, JSON.stringify(seen));
   });
@@ -209,8 +213,8 @@ describe("陆行三档：走满 8 小时就歇赶得到 · 当天多走几小时
     /* 日行程 24 km：恰三分之一日走得完一天的路；多给一点时间、多走一点路＝强行军；不歇恰好到仍是强行军，再远就超速 */
     assert.deepStrictEqual([[24, 1 / 3], [24, 0.33], [24, 0.4], [24.1, 0.4], [36, 0.5], [36.2, 0.5], [72, 1], [72.5, 1]].map(([km, d]) => judge(km, d).pace),
       ["ok", "over", "ok", "forced", "forced", "over", "forced", "over"]);
-    near(forcedDayH(judge(30, 0.5), hpd), 1.25 * third, "路多四分之一，钟点也多四分之一");
-    near(forcedDayH(judge(72, 1), hpd), hpd, "不歇恰好到＝整天都在走");
+    near(fd(judge(30, 0.5), hpd), 1.25 * third, "路多四分之一，钟点也多四分之一");
+    near(fd(judge(72, 1), hpd), hpd, "不歇恰好到＝整天都在走");
   });
   it("强行军的文案按本历法的时写，三分之一日除不尽时写一位小数", () => {
     const text = (hpd: number): string => paceText(leg(30, 0.5 * hpd, {}, { ...M, calendar: { hoursPerDay: hpd } }, hpd), "land", hpd);
@@ -218,8 +222,8 @@ describe("陆行三档：走满 8 小时就歇赶得到 · 当天多走几小时
   });
   it("速度取出发航点当时生效的值，折合里程进耗时", () => {
     const g = gridOf(60, 20, (_r, c) => c >= 20 ? "hill" : "plain"), tr: TrackPt[] = [{ t: 0, lon: 0, lat: 0.05 }, { t: 1, lon: 0.2, lat: 0.05, speed: 48 }, { t: 2, lon: 0.4, lat: 0.05 }];
-    const [p, q] = marchLegs(M, g, undefined, { id: "u", kind: "linf", speed: 24, track: tr } as unknown as Unit);
-    near(p.need * 24, 20 / 3); near(q.eff, 32); near(q.need * 24, 32 / 6);
+    const [p, q] = marchLegs(M, g, undefined, { id: "u", kind: "army", speed: 24, track: tr } as unknown as Unit);
+    near(nd(p) * 24, 20 / 3); near(q.eff, 32); near(nd(q) * 24, 32 / 6);
     assert.deepStrictEqual([q.i, q.a, q.b], [2, tr[1], tr[2]]);
   });
   it("同一时刻的两个航点恒赶不到；原地不动给了时间就对得上", () => {
@@ -230,10 +234,10 @@ describe("陆行三档：走满 8 小时就歇赶得到 · 当天多走几小时
 describe("水行与飞行照现行的判法", () => {
   it("航段逐项与旧账相同，没有强行军一档", () => {
     const sea = gridOf(120, 20, () => "water"), rnd = rng(3), seen = new Set<string>();
-    for (const [kind, g] of [["navy", sea], ["air", PLAIN]] as const) for (let i = 0; i < 80; i++) {
+    for (const [kind, g] of [["fleet", sea], ["airforce", PLAIN]] as const) for (let i = 0; i < 80; i++) {
       const x = 1 + Math.floor(rnd() * 100), u = { id: "u", kind, speed: 40, track: [{ t: 0, lon: 0.015, lat: 0.055 }, { t: rnd() * 3, lon: 0.015 + x / 100, lat: 0.055 }] } as unknown as Unit;
       const [L] = marchLegs(M, g, undefined, u), [O] = unitLegs(M, g, undefined, u);
-      near(L.km, O.km); near(L.need, O.need); assert.deepStrictEqual([L.ok, L.route], [O.ok, true]);
+      near(L.km, O.km); near(nd(L), nd(O)); assert.deepStrictEqual([L.ok, L.route], [O.ok, true]);
       seen.add(L.pace);
     }
     assert.deepStrictEqual([...seen].sort(), ["ok", "over"]);
@@ -242,7 +246,7 @@ describe("水行与飞行照现行的判法", () => {
 
 describe("核对行军：新口径的条目与文案", () => {
   const issues = (g: Grid, u: object, roads?: Set<string>): string[] => {
-    const unit = { id: "u", kind: "linf", speed: 24, ...u } as unknown as Unit;
+    const unit = { id: "u", kind: "army", speed: 24, ...u } as unknown as Unit;
     return marchIssues(M, g, unit, marchLegs(M, g, roads, unit), 24).flatMap(q => q.faults.map(f => `${f.kind}：${f.text}`));
   };
   const go = (km: number, h: number): TrackPt[] => [{ t: 0, lon: 0.01, lat: 0.055 }, { t: h / 24, lon: 0.01 + km / 100, lat: 0.055 }];
@@ -252,13 +256,13 @@ describe("核对行军：新口径的条目与文案", () => {
     assert.deepStrictEqual(issues(PLAIN, { track: go(24.1, 11.5) }), ["forced：强行军：24 km，当天要走 8.03时才到，平日走满 8时就歇"], "一位小数看不出差别时多写一位");
     assert.deepStrictEqual(issues(PLAIN, { track: go(60, 48) }), ["forced：强行军：60 km，每天要走 10时才到，平日走满 8时就歇"]);
     assert.deepStrictEqual(issues(PLAIN, { track: go(24, 4) }), ["slow：超速：24 km，不歇也要 8时，只有 4时"]);
-    assert.deepStrictEqual(issues(PLAIN, { kind: "air", track: go(24, 4) }), ["slow：超速：24 km，要 8时，只有 4时"], "飞行没有「不歇」一说");
+    assert.deepStrictEqual(issues(PLAIN, { kind: "airforce", track: go(24, 4) }), ["slow：超速：24 km，要 8时，只有 4时"], "飞行没有「不歇」一说");
     assert.deepStrictEqual(issues(PLAIN, { track: go(5, 0) }), ["same：两个航点在同一时刻，中间没有时间走"]);
   });
   it("折合里程与里程不同时写在括号里，沿路与绕行写明", () => {
     const hill = gridOf(120, 20, () => "hill"), roads = new Set<string>(); for (let c = 0; c < 120; c++) roads.add("6," + c);
     assert.deepStrictEqual(issues(hill, { track: go(20, 9) }), ["slow：超速：20 km（折合 32 km），不歇也要 10.7时，只有 9时"]);
-    const L = marchLegs(M, hill, roads, { id: "u", kind: "linf", speed: 24, track: go(20, 9) } as unknown as Unit)[0];
+    const L = marchLegs(M, hill, roads, { id: "u", kind: "army", speed: 24, track: go(20, 9) } as unknown as Unit)[0];
     assert.match(fmtMarchKm(L), /^沿路 2\d km（折合 1\d km）$/);
     assert.strictEqual(paceText(L, "land", 24), "");
   });
@@ -267,7 +271,7 @@ describe("核对行军：新口径的条目与文案", () => {
     const [a] = issues(lake, { track: go(24, 48) });
     assert.match(a, /^cross：直线有 6\.0 km 在水面上，图上看着是直穿，账是按绕行 2\d km 算的$/);
     assert.deepStrictEqual(issues(ford, { track: go(24, 48) }), ["cross：直线有 2.0 km 在水面上，账就按涉水直穿算，水面 1 km 折合 9 km"]);
-    assert.deepStrictEqual(issues(ford, { kind: "navy", track: go(24, 48) }), ["noroute：水行走不通，按直线 24 km 记账", "cross：直线有 22 km 在水行走不了的格上；沿河走的船也会这样报，河不在地形格里"]);
+    assert.deepStrictEqual(issues(ford, { kind: "fleet", track: go(24, 48) }), ["noroute：水行走不通，按直线 24 km 记账", "cross：直线有 22 km 在水行走不了的格上；沿河走的船也会这样报，河不在地形格里"]);
   });
   it("「都对得上」要带的那句前提说清河不算障碍", () => assert.match(RIVER_FREE, /河不算障碍/));
 });
@@ -306,7 +310,7 @@ describe("绕弯的路拉直（章 3 起）", () => {
     }
   });
   it("没盖章的参数与章 2 同一个结果；行程账、量距都跟着图上的章走", () => {
-    const { g, roads, a, b } = randomCase(7), u = { id: "u", kind: "linf", speed: 24, track: [{ t: 0, lon: a[0], lat: a[1] }, { t: 1, lon: b[0], lat: b[1] }] } as unknown as Unit;
+    const { g, roads, a, b } = randomCase(7), u = { id: "u", kind: "army", speed: 24, track: [{ t: 0, lon: a[0], lat: a[1] }, { t: 1, lon: b[0], lat: b[1] }] } as unknown as Unit;
     assert.deepStrictEqual(effortRoute(M, g, roads, a, b, "land"), effortRoute(M2, g, roads, a, b, "land"));
     const e = effortRoute(M3, g, roads, a, b, "land"), P = (p: LL) => ({ lon: p[0], lat: p[1] });
     assert.deepStrictEqual([marchLegs(M3, g, roads, u)[0].eff, computeMarch(M3, g, roads, { nodes: [] }, 0, P(a), P(b), "land").eff], [e.eff, e.eff]);
@@ -317,7 +321,7 @@ describe("旧图切到新口径之前报会有几段变状态", () => {
   it("不再超速、变成强行军、新判超速各数各的；没变的不数", () => {
     const g = gridOf(120, 20, (r, c) => r >= 10 ? c < 40 ? "hill" : "mountain" : "plain"), road = new Set<string>(); for (let c = 0; c < 30; c++) road.add("4," + c);
     const day = (h: number, x: number, y: number): TrackPt => ({ t: h / 24, lon: x / 100, lat: y / 100 });
-    const u = { id: "u", kind: "linf", speed: 24, track: [
+    const u = { id: "u", kind: "army", speed: 24, track: [
       day(0, 2.5, 4.5), day(7, 26.5, 4.5),      // 沿官道 24 km 给 7 时：旧账超速，新账折合 12 km 从容
       day(1000, 62.5, 7.5), day(1011.5, 86.6, 7.5), // 平地 24.1 km 给 11.5 时：旧账超速，新账强行军
       day(2000, 2.5, 15.5), day(2009, 22.5, 15.5), // 丘陵 20 km 给 9 时：旧账对得上，新账不歇也到不了
@@ -379,7 +383,7 @@ describe("行程账的版本章", () => {
   it("章不进地形键，也不改旧口径的账", () => {
     const w = (extra: Partial<Meta>): World => ({ meta: { ...M, ...extra }, factions: [], nodes: [], edges: [], decor: [], terrainOverrides: [] }) as unknown as World;
     assert.strictEqual(terrKey(w({})), terrKey(w({ marchVer: MARCH_STAMP })));
-    const u = { id: "u", kind: "linf", speed: 24, track: [{ t: 0, lon: 0.01, lat: 0.05 }, { t: 0.4, lon: 0.3, lat: 0.1 }] } as unknown as Unit;
+    const u = { id: "u", kind: "army", speed: 24, track: [{ t: 0, lon: 0.01, lat: 0.05 }, { t: 0.4, lon: 0.3, lat: 0.1 }] } as unknown as Unit;
     assert.deepStrictEqual(unitLegs({ ...M, marchVer: MARCH_STAMP }, PLAIN, undefined, u), unitLegs(M, PLAIN, undefined, u));
   });
 });

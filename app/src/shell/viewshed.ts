@@ -1,14 +1,14 @@
-/* 视域编排：为当刻在场、带视野 / 火力 / 雷达圈的部队与地点，在**落定的**规则场（app/state.ruleFieldSig）上算
-   视线掩膜，结果进 visMaskSig（部队 / 地点 id → 圈 → 掩膜；无掩膜的圈画整圆）；飞行部队被他派的视野圈与雷达
+/* 视域编排：为当刻在场、带视野 / 火力圈的部队与地点，在**落定的**规则场（app/state.ruleFieldSig）上算
+   视线掩膜，结果进 visMaskSig（部队 / 地点 id → 圈 → 掩膜；无掩膜的圈画整圆）；飞行部队被他派的视野圈
    看见与否另算点对点视线，进 detectSig。并发形制：防抖归并 + 单飞行闸
    （shell/singleflight，与腿账同一份）+ seq 令牌丢过期结果。规则场演算中（sig 为 null）不发单、沿用上一份，
    落定换引用即重算；规则场只在换引用时推送 Worker 一次（拖部队的连发不再逐单克隆整幅场）。 */
 import { effect } from "@preact/signals-core";
 import { kmPerDeg, kmPerDegXY } from "../core/geo.ts";
 import { elevUnitM, type RuleField } from "../core/elev.ts";
-import { isModern, arcDegOf, nodeEyeM, nodeVisionKm, rangeDirect, unitAltAt, unitArm, unitEyeM, unitFactionAt, unitFireDirect, unitFireKmAt, unitPos, radarKmOf, radarMOf, radarTgtMOf, unitRadarKmAt, unitVantageM, unitVisionKmAt } from "../core/units.ts";
+import { arcDegOf, nodeEyeM, nodeVisionKm, rangeDirect, unitAltAt, unitArm, unitEyeM, unitFactionAt, unitFireDirect, unitFireKmAt, unitPos, tgtMOf, unitVantageM, unitVisionKmAt } from "../core/units.ts";
 import { activeAt, headsAt, ownerAt } from "../core/time.ts";
-import { REFRACT_OPTICAL, REFRACT_RADAR, TARGET_M, noMasks, type ViewField, type VisMask } from "../core/viewshed.ts";
+import { REFRACT_OPTICAL, TARGET_M, noMasks, type ViewField, type VisMask } from "../core/viewshed.ts";
 import { VANTAGE_GAIN_M, VANTAGE_M } from "../core/constants.ts";
 import { layerOn } from "../render/overlay.ts";
 import { worldSig, yearSig, editVerSig, layersSig, isTacSig, ruleFieldSig, visMaskSig, detectSig, visFailSig, visPendSig, showToast } from "../app/state.ts";
@@ -22,52 +22,47 @@ import type { ShellCtx } from "./ctx.ts";
 
 const VIS_MS = 80, VIS_PLAY_MS = 80;
 
-/** 观察点的共同参数 → 各圈的单。视线类圈（视野 / 直射 / 雷达）的眼位可在驻地内挑最高处，曲射从炮位打；
+/** 观察点的共同参数 → 各圈的单。视线类圈（视野 / 直射）的眼位可在驻地内挑最高处，曲射从炮位打；
     飞行部队眼位＝飞行高度（eyeAbsM），不挑驻地 */
 interface Site { lon: number; lat: number; eyeM: number; vantageM: number; eyeAbsM?: number }
-const visionReq = (s: Site, tag: VisTag, km: number): VisReq =>
-  ({ ...tag, lon: s.lon, lat: s.lat, eyeM: s.eyeM, eyeAbsM: s.eyeAbsM, km, tgtM: TARGET_M, refract: REFRACT_OPTICAL, vantageM: s.vantageM, gainM: VANTAGE_GAIN_M });
+const visionReq = (s: Site, tag: VisTag, km: number, tgtM: number | null = null): VisReq =>
+  ({ ...tag, lon: s.lon, lat: s.lat, eyeM: s.eyeM, eyeAbsM: s.eyeAbsM, km, tgtM: tgtM ?? TARGET_M, refract: REFRACT_OPTICAL, vantageM: s.vantageM, gainM: VANTAGE_GAIN_M });
 const fireReq = (s: Site, tag: VisTag, km: number, direct: boolean, arcDeg: number): VisReq => direct
   ? visionReq(s, tag, km)
   : { ...tag, lon: s.lon, lat: s.lat, eyeM: s.eyeM, km, tgtM: 0, refract: REFRACT_OPTICAL, arcDeg };
-const radarReq = (s: Site, tag: VisTag, x: { radar?: unknown; radarM?: unknown; radarTgtM?: unknown }): VisReq =>
-  ({ ...tag, lon: s.lon, lat: s.lat, km: radarKmOf(x), eyeM: radarMOf(x), eyeAbsM: s.eyeAbsM, tgtM: radarTgtMOf(x), refract: REFRACT_RADAR, vantageM: s.vantageM, gainM: VANTAGE_GAIN_M });
 
-/** 当刻要判的圈：视野圈按视线、火力圈直射按视线 / 曲射按射角弹道、雷达（现代图）按雷达折射与假定目标高度；
+/** 当刻要判的圈：视野圈按视线、火力圈直射按视线 / 曲射按射角弹道；
     层关的圈不算；飞行部队按当刻飞行高度判、没填高度不判（火力恒直射）。各圈按自己的半径与眼位成单，互不裁切——看得见不等于打得到。
     部队的驻地按阵形足印（unitVantageM），地点恒 VANTAGE_M；地点火力多圈各成一单。 */
 export function visObservers(w: World, T: number, layers: Record<string, boolean>, meta: Meta): VisReq[] {
   const vision = layerOn(layers, meta, "vision"), fire = layerOn(layers, meta, "ranges");
-  const radar = layerOn(layers, meta, "radar") && isModern(meta);
   const out: VisReq[] = [];
   for (const u of w.units || []) {
-    const vk = unitVisionKmAt(u, T), fk = unitFireKmAt(u, T), rk = unitRadarKmAt(u, T);
-    const wantV = vision && vk > 0, wantF = fire && fk > 0, wantR = radar && rk > 0;
-    if (!wantV && !wantF && !wantR) continue;
+    const vk = unitVisionKmAt(u, T), fk = unitFireKmAt(u, T);
+    const wantV = vision && vk > 0, wantF = fire && fk > 0;
+    if (!wantV && !wantF) continue;
     const p = unitPos(w.meta, u, T), alt = unitArm(u) === "air" ? unitAltAt(u, T) : null;
     if (!p || (unitArm(u) === "air" && alt == null)) continue;
     const s: Site = alt != null ? { lon: p.lon, lat: p.lat, eyeM: 0, vantageM: 0, eyeAbsM: alt }
       : { lon: p.lon, lat: p.lat, eyeM: unitEyeM(u), vantageM: unitVantageM(u, T) };
     const tag = (ring: VisTag["ring"]): VisTag => ({ owner: "unit", id: u.id, ring, idx: 0 });
-    if (wantV) out.push(visionReq(s, tag("vision"), vk));
+    if (wantV) out.push(visionReq(s, tag("vision"), vk, tgtMOf(u)));
     if (wantF) out.push(fireReq(s, tag("fire"), fk, unitFireDirect(u), arcDegOf(u)));
-    if (wantR) out.push(radarReq(s, tag("radar"), { radar: rk, radarM: u.radarM, radarTgtM: u.radarTgtM }));
   }
   for (const n of w.nodes || []) {
     if (!activeAt(n, T)) continue;
     const s: Site = { lon: n.lon, lat: n.lat, eyeM: nodeEyeM(n), vantageM: VANTAGE_M };
     const tag = (ring: VisTag["ring"], idx = 0): VisTag => ({ owner: "node", id: n.id, ring, idx });
-    if (vision && nodeVisionKm(n) > 0) out.push(visionReq(s, tag("vision"), nodeVisionKm(n)));
+    if (vision && nodeVisionKm(n) > 0) out.push(visionReq(s, tag("vision"), nodeVisionKm(n), tgtMOf(n)));
     if (fire) (n.ranges || []).forEach((r, i) => {
       const km = +r.km || 0;
       if (km > 0) out.push(fireReq(s, tag("fire", i), km, rangeDirect(r), arcDegOf(r)));
     });
-    if (radar && radarKmOf(n) > 0) out.push(radarReq(s, tag("radar"), n));
   }
   return out;
 }
 
-/** 飞行目标 × 他派的视野圈与雷达（成单同 visObservers，层关的圈不算）：派系不同、当刻也不在同一个宗主下才算，无所属与无所属算同派 */
+/** 飞行目标 × 他派的视野圈（成单同 visObservers，层关的圈不算）：派系不同、当刻也不在同一个宗主下才算，无所属与无所属算同派 */
 export function sightReqs(w: World, T: number, obs: VisReq[]): SightReq[] {
   const heads = headsAt(w.factions, T), sideOf = (id: string | null): string | null => id ? heads.get(id) ?? id : null;
   const tgts: { id: string; fac: string | null; lon: number; lat: number; altM: number }[] = [];

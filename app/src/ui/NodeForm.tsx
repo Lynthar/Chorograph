@@ -1,24 +1,25 @@
 /* 地点/事件点编辑表单（UI 1:1 还原 v0.14 nodeEditForm/bindNodeInfo）：
    · 改完一格即存（ui/liveform），一步可撤销；空值删键，没动过的格与没渲染的行不传字段；
    · 字段框未填过时按类型模板预填，值留空的行不保存；
-   · 战术图：年份/存在时段用「年-月-日」文本（parseYMD/fmtYMD），另有视域栏（火力逐圈 / 视野 / 现代图雷达）。
+   · 战术图：年份/存在时段用「年-月-日」文本（parseYMD/fmtYMD），另有视域栏（火力逐圈 / 视野）。
    输入用非受控 + key=节点id：换选中即重置，重渲不丢输入。 */
 import { useRef, useState } from "preact/hooks";
 import type { Ref } from "preact";
-import { ARC_DEG, EVENT_TMPL, EVENT_TYPES, NODE_CATS, NODE_CAT_ORDER, NODE_STYLE, NODE_TMPL, NODE_TYPES, RADAR_M, RADAR_TGT_M, nodeCatOf, noteMarkChoices } from "../core/constants.ts";
+import { ARC_DEG, EVENT_TMPL, EVENT_TYPES, NODE_CATS, NODE_CAT_ORDER, NODE_STYLE, NODE_TMPL, NODE_TYPES, NOTE_MARKS, nodeCatOf } from "../core/constants.ts";
 import { TAC_CARRY_TIP, TAC_DIA_KM, TAC_DIA_TIP } from "../core/tactical.ts";
 import { calOf, eraTy, fmtWhenForm } from "../core/calendar.ts";
 import { SPAN_NOTE, fmtPeriod } from "../core/time.ts";
-import { isModern, nodeEyeM } from "../core/units.ts";
+import { nodeEyeM, tgtMOf } from "../core/units.ts";
 import { commitEdit, deleteNodeAt, eventReqSig, isTacSig, modeSig, noteFormWarn, opDrawSig, pickFaction, selectOp, setMode, startOpDraw, tacReqSig, worldSig, yearSig } from "../app/state.ts";
 import { inFrame, mapFrame } from "../core/frame.ts";
 import { applyNodeForm, changeNodeType, draftOfRange, moveNode, shownLon, type NodeFormValues, type NodeRangeDraft } from "../app/editops.ts";
 import { mapLon } from "../core/geo.ts";
 import { CertaintyChips } from "./CertaintyChips.tsx";
 import { FactionOptions, FormActions, OwnersEditor, SpanInputs, SpanOwn } from "./FormParts.tsx";
-import { kvShown, useLiveForm } from "./liveform.ts";
+import { TARGET_M } from "../core/viewshed.ts";
+import { TGT_TIP, kvShown, useLiveForm } from "./liveform.ts";
 import { ERODE_MODES, erodeMode, type ErodeMode } from "../core/erode.ts";
-import type { Meta, World, WorldNode } from "../core/types.ts";
+import type { Meta, NoteMark, World, WorldNode } from "../core/types.ts";
 import { tget } from "../core/util.ts";
 
 /** 战役事件点的作战线列表 + 画线按钮（对齐旧 nodeEditForm 作战线段）。
@@ -55,16 +56,12 @@ function OpList({ n }: { n: WorldNode }) {
   );
 }
 
-/** 雷达站只在现代图的下拉里出；当前就是它时照列（否则改别的格时会被换成清单第一项） */
-const offEraType = (t: string, modern: boolean, cur: string) => t === "radarsite" && !modern && cur !== t;
-
 type RangeRow = NodeRangeDraft & { key: string };
 let draftNo = 0;
 
 export function NodeForm({ n }: { n: WorldNode }) {
   const world = worldSig.value!;
   const tac = isTacSig.value;
-  const modern = isModern(world.meta);
   const cal = calOf((world.meta || {}).calendar);
   const isEv = n.type === "event";
   const isLabel = n.type === "label";
@@ -106,9 +103,7 @@ export function NodeForm({ n }: { n: WorldNode }) {
     r.warn("ef_r", "范围半径", "该项已清空");
     r.warn("ef_vision", "视野半径", "该项已清空");
     r.warn("ef_eye", "观察高度", "已回落类型缺省", true);
-    r.warn("ef_radar", "雷达探测半径", "该项已清空");
-    r.warn("ef_radarm", "天线高度", `已回落 ${RADAR_M} m`, true);
-    r.warn("ef_radartgt", "雷达目标高度", `已回落 ${RADAR_TGT_M} m`, true);
+    r.warn("ef_tgt", "目标高度", `已回落 ${TARGET_M} m`, true);
     const kv = r.val("ef_kv"), fac = r.val("ef_fac");
     if (kv !== undefined) kvTyped.current = kv;
     const done = commitEdit("node", find, (t, w) => {
@@ -117,8 +112,7 @@ export function NodeForm({ n }: { n: WorldNode }) {
         名称: r.val("ef_name"), note: r.val("ef_note"), link: r.val("ef_link"), kv,
         faction: fac === undefined ? undefined : pickFaction(w, fac), radiusKm: r.val("ef_r"),
         since: r.when(cal, tac, "ef_since"), until: r.when(cal, tac, "ef_until"),
-        ranges, vision: r.val("ef_vision"), eyeM: r.val("ef_eye"),
-        radar: r.val("ef_radar"), radarM: r.val("ef_radarm"), radarTgtM: r.val("ef_radartgt"),
+        ranges, vision: r.val("ef_vision"), eyeM: r.val("ef_eye"), tgtM: r.val("ef_tgt"),
         year: r.when(cal, tac, "ef_year"), sides: r.val("ef_sides"), result: r.val("ef_result"),
         fs: r.val("ef_fs"), pin: r.val("ef_pin"), mark: r.val("ef_mark"), ...over
       });
@@ -160,7 +154,7 @@ export function NodeForm({ n }: { n: WorldNode }) {
           )}
           <select class="fld" id="ef_type" title="改类型，表单随之切换" value={n.type}
             onChange={e => setType((e.currentTarget as HTMLSelectElement).value)}>
-            {(cat ? NODE_CATS[cat].types : NODE_TYPES).filter(t => !offEraType(t, modern, n.type))
+            {(cat ? NODE_CATS[cat].types : NODE_TYPES)
               .map(t => <option key={t} value={t}>{NODE_STYLE[t].sym} {NODE_STYLE[t].名}</option>)}
           </select></div>
       )}
@@ -206,7 +200,7 @@ export function NodeForm({ n }: { n: WorldNode }) {
         <div class="frow"><label for="ef_mark">战场记号（画在落点上，文字排到右边、可以不写）</label>
           <select class="fld" id="ef_mark" title="留在地上的事；跟着部队走的（交战、溃退、起火）在部队动向里设">
             <option value="" selected={!n.mark}>（无，只有文字）</option>
-            {noteMarkChoices(modern, n.mark).map(([k, t]) => <option key={k} value={k} selected={n.mark === k}>{t}</option>)}
+            {(Object.keys(NOTE_MARKS) as NoteMark[]).map(k => <option key={k} value={k} selected={n.mark === k}>{NOTE_MARKS[k].名}</option>)}
           </select></div>
       )}
       {isLabel && (
@@ -251,7 +245,7 @@ export function NodeForm({ n }: { n: WorldNode }) {
       )}
       {sight && (
         <details class="fgroup" open>
-          <summary>视域 · 火力 / 视野{modern ? " / 雷达" : ""}</summary>
+          <summary>视域 · 火力 / 视野</summary>
           <div class="fin">
             <div class="sub">火力圈可多个，各自选直射（按视线裁）或曲射（按射角弹道裁）；圈线是名义半径，图上只填打得到的格</div>
             {rows.map((r, i) => (
@@ -272,23 +266,15 @@ export function NodeForm({ n }: { n: WorldNode }) {
                 </div></div>
             ))}
             <div class="seg"><button type="button" class="tbtn" onClick={() => setDrafts([...drafts, { key: "d" + ++draftNo, 名称: "", km: "", fire: "arc", arcDeg: "" }])}>＋ 加一个火力圈</button></div>
-            <div class="frow"><label>视野半径 km（留空＝不画）· 观察高度 m</label>
+            <div class="frow"><label>视野半径 km（留空＝不画）· 观察高度 m · 目标高度 m</label>
               <div class="fx2">
                 <input class="fld" id="ef_vision" type="number" min={0} step={0.1} defaultValue={typeof n.vision === "number" && n.vision > 0 ? String(n.vision) : ""}
                   placeholder="不画" aria-label="视野半径 km" title="瞭望半径：圈内只填视线可达的格（地形遮挡与地平线都计入）；编辑态选中后可拖圈左侧手柄调节" />
                 <input class="fld" id="ef_eye" type="number" min={0} step="any" defaultValue={typeof n.eyeM === "number" && n.eyeM >= 0 ? String(n.eyeM) : ""}
                   placeholder={`自动 ${nodeEyeM({ ...n, eyeM: undefined })}`} aria-label="观察高度 m"
                   title="眼位离地面的高度（米）：城楼、望楼、炮台胸墙；留空＝按类型缺省。视野圈与直射火力圈共用" />
+                <input class="fld" id="ef_tgt" type="number" min={0} step="any" defaultValue={tgtMOf(n) != null ? String(n.tgtM) : ""} placeholder={`自动 ${TARGET_M}`} aria-label="目标高度 m" title={TGT_TIP} />
               </div></div>
-            {modern && <div class="frow"><label>雷达 探测半径 km（留空＝无）· 天线高度 m · 目标高度 m</label>
-              <div class="fx2">
-                <input class="fld" id="ef_radar" type="number" min={0} step={1} defaultValue={typeof n.radar === "number" && n.radar > 0 ? String(n.radar) : ""}
-                  placeholder="如 80" aria-label="雷达 探测半径 km" title="雷达探测半径：图上只填雷达视线可达的格（折射按 4/3 地球半径），圈线点划" />
-                <input class="fld" id="ef_radarm" type="number" min={0} step="any" defaultValue={typeof n.radarM === "number" && n.radarM >= 0 ? String(n.radarM) : ""}
-                  placeholder={`自动 ${RADAR_M}`} aria-label="天线高度 m" title={`天线离地面的高度（米）；留空＝${RADAR_M} m`} />
-                <input class="fld" id="ef_radartgt" type="number" min={0} step="any" defaultValue={typeof n.radarTgtM === "number" && n.radarTgtM >= 0 ? String(n.radarTgtM) : ""}
-                  placeholder={`自动 ${RADAR_TGT_M}`} aria-label="目标高度 m" title={`假定目标离地面的高度（米）：低空 ${RADAR_TGT_M}、中空数千；目标越高，地平线越远。留空＝${RADAR_TGT_M} m`} />
-              </div></div>}
           </div>
         </details>
       )}

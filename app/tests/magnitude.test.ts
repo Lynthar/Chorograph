@@ -23,7 +23,7 @@ const raw = (far: number | string, km: number) => ({
   nodes: [{ id: "a", 名称: "甲", type: "city", lon: far, lat: 30.1, radiusKm: km, vision: km, ranges: [{ km }] }, { id: "b", 名称: "乙", type: "label", lon: 100.1, lat: far },
     { id: "e", type: "event", year: 1, lon: 100.1, lat: 30.1, ops: [{ kind: "attack", pts: [[100, 30], [far, 30.1]] }] }],
   edges: [{ type: "wall", pts: [[100, 30.05], [far, far]] }, { type: "river", widthM: 400, pts: [[100, 30.1], [100.1, far]] }, { type: "road", from: "a", to: "b" }],
-  units: [{ id: "u", 名称: "部", kind: "linf", range: km, frontKm: km, ranges: [{ km }], track: [{ t: 1, lon: 100.1, lat: 30.1, frontKm: km, vision: km }, { t: 2, lon: far, lat: far }] }],
+  units: [{ id: "u", 名称: "部", kind: "army", range: km, frontKm: km, ranges: [{ km }], track: [{ t: 1, lon: 100.1, lat: 30.1, frontKm: km, vision: km }, { t: 2, lon: far, lat: far }] }],
   ops: [{ kind: "defense", pts: [[100, 30], [far, 30.1]] }, { kind: "supply", label: "粮", pts: [[far, 30], [100.1, 30.1]] }]
 });
 
@@ -143,7 +143,7 @@ describe("时刻的量级闸", () => {
     meta: { mapKind: "tactical", worldModel: "flat", terrain: "plain", battleYear: 1e300, tacSpan: [0, 1e300], span: [0, 1e300], phases: [{ t: 5 }, { t: 1e300 }, { t: "2", 名称: "二" }, { t: 3 }] },
     factions: [{ id: "f", since: -1e300, until: 1e300, paint: [{ since: -1e300 }] }], edges: [{ type: "wall", pts: [[1, 1], [2, 2]], until: 1e300 }], decor: [{ id: "d", kind: "tree", lon: 1, lat: 1, until: 1e300 }],
     nodes: [{ id: "e", type: "event", lon: 1, lat: 1, year: 1e300, owners: [{ until: 1e300 }], ops: [{ kind: "defense", pts: [[1, 1], [2, 2]], since: -1e300 }] }],
-    units: [{ id: "u", kind: "linf", since: -1e300, track: [{ t: 1e300, lon: 1, lat: 1 }, { t: 4, lon: 2, lat: 2 }] }], ops: [{ kind: "trail", pts: [[1, 1], [2, 2]], until: 1e300 }],
+    units: [{ id: "u", kind: "army", since: -1e300, track: [{ t: 1e300, lon: 1, lat: 1 }, { t: 4, lon: 2, lat: 2 }] }], ops: [{ kind: "trail", pts: [[1, 1], [2, 2]], until: 1e300 }],
     terrainOverrides: [{ lon: 1, lat: 1, t: "hill", since: -1e300 }], heightOverrides: [{ lon: 1, lat: 1, dh: 1, until: 1e300 }], upliftOverrides: [{ lon: 1, lat: 1, peakM: 9, until: 1e300 }], upliftDraft: [{ lon: 1, lat: 1, peakM: 9, until: 1e300 }],
     baseOverrides: { terrain: [{ lon: 1, lat: 1, t: "hill", until: 1e300 }], height: [{ lon: 1, lat: 1, dh: 1, since: -1e300 }] }
   });
@@ -169,7 +169,7 @@ describe("时刻的量级闸", () => {
         assert.ok(b > a && !timeOver(a) && !timeOver(b));
         w.meta.span = [a, b]; w.meta.phases = [{ t: a, 名称: "首" }, { t: b }];
         w.nodes.push({ id: "e", 名称: "战", type: "event", evtype: "battle", lon: 0, lat: 0, year: b, since: a, until: b, owners: [{ since: a, until: b }], ops: [{ id: "o1", kind: "attack", pts: [[0, 0], [0.1, 0.1]], since: a, until: b }] });
-        w.units.push({ id: "u", 名称: "部", kind: "linf", arm: "land", since: a, until: b, track: [{ t: a, lon: 0, lat: 0 }, { t: b, lon: 0.1, lat: 0.1 }] });
+        w.units.push({ id: "u", 名称: "部", kind: "army", arm: "land", since: a, until: b, track: [{ t: a, lon: 0, lat: 0 }, { t: b, lon: 0.1, lat: 0.1 }] });
         w.ops = [{ id: "o2", kind: "trail", pts: [[0, 0], [0.1, 0.1]], since: a, until: b }];
         w.terrainOverrides.push({ lon: 0, lat: 0, t: "hill", since: a, until: b });
         assert.deepEqual(validateWorld(J(w)), { ok: true, fatal: [], warnings: [] });
@@ -208,7 +208,7 @@ describe("该是文本的不是文本", () => {
   });
   it("名称与链接：数字转成文本，别的删键；布景没有印章的剔除、缺 id 的补一个；地貌涂改剔除，没写地形的留着", () => {
     const w = normalizeWorld({ meta: { phases: [{ t: 1, 名称: 5 }] }, factions: [{ id: "f", 名称: 3, link: [] }], nodes: [{ id: "a", type: "city", lon: 1, lat: 1, 名称: 1812, link: 7 }], edges: [{ type: "road", from: "a", to: "a", 名称: 7 }],
-      units: [{ id: "u", kind: "linf", 名称: 20 }, { id: "v", kind: "linf", 名称: { a: 1 } }], decor: [{ kind: "tree", lon: 1, lat: 1 }, { id: "d_m0", kind: "tree", lon: 1, lat: 1 }, { id: 5, kind: "tree" }, { id: "x", kind: 3 }, { id: "y" }, { id: [1], kind: "tree" }],
+      units: [{ id: "u", kind: "army", 名称: 20 }, { id: "v", kind: "army", 名称: { a: 1 } }], decor: [{ kind: "tree", lon: 1, lat: 1 }, { id: "d_m0", kind: "tree", lon: 1, lat: 1 }, { id: 5, kind: "tree" }, { id: "x", kind: 3 }, { id: "y" }, { id: [1], kind: "tree" }],
       terrainOverrides: [{ lon: 1, lat: 1, t: 3 }, { lon: 1, lat: 1, t: "hill" }, { lon: 1, lat: 1 }], baseOverrides: { terrain: [{ t: { a: 1 } }, { t: "hill" }] } });
     assert.deepEqual([w.factions[0].名称, w.factions[0].link, w.nodes[0].名称, w.nodes[0].link, w.edges[0].名称, w.units.map(u => u.名称), w.meta.phases![0].名称], ["3", undefined, "1812", "7", "7", ["20", undefined], "5"]);
     assert.deepEqual(w.decor.map(d => d.id), ["d_m1", "d_m0", "5", "d_m3"]);

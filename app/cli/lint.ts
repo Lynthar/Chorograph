@@ -1,16 +1,17 @@
 /* 「图对不对」的检查：写了但画不出来的、放错地方的、名字写错的。
    core/validate 管「数据坏没坏」，两份合起来就是 check 命令的输出；这一份不进网页产物 */
 import { yearSpanT } from "../src/core/calendar.ts";
-import { ALL_KINDS, CLIMATE, ECO_ORDER, EDGE_STYLE, EVENT_TYPES, isValidTerrain, LANDFORM_ORDER, NODE_STYLE, OP_KIND, terrainProps, UNIT_STATUS } from "../src/core/constants.ts";
+import { CLIMATE, ECO_ORDER, EDGE_STYLE, EVENT_TYPES, GEAR_TYPES, isValidTerrain, LANDFORM_ORDER, NODE_STYLE, OP_KIND, terrainProps, UNIT_KINDS, UNIT_STATUS } from "../src/core/constants.ts";
 import { inFrame, mapFrame } from "../src/core/frame.ts";
 import { distKm, geoLon, shortLon } from "../src/core/geo.ts";
 import { marchIssues } from "../src/core/march.ts";
 import { paintCellSet, paintStep } from "../src/core/territory.ts";
 import { phasesOf } from "../src/core/time.ts";
 import { tget } from "../src/core/util.ts";
+import { OLD_KINDS } from "../src/core/oldunits.ts";
 import { marchLegs, unitArm, unitLegs } from "../src/core/units.ts";
 import { validateWorld } from "../src/core/validate.ts";
-import { KEYS, keyHint, nearest, type Kind } from "./keys.ts";
+import { KEYS, OLD_KEYS, keyHint, nearest, type Kind } from "./keys.ts";
 import { cellOf, heightM, isWater, sayWhen, type Scene } from "./scene.ts";
 import type { Edge, Op, Timed } from "../src/core/types.ts";
 
@@ -34,6 +35,8 @@ export function lintShape(raw: unknown): Finding[] {
   const keys = (path: string, o: Rec, kind: Kind): void => {
     for (const k of Object.keys(o)) {
       if (Object.hasOwn(KEYS[kind], k)) continue;
+      const now = tget(OLD_KEYS[kind] || {}, k);
+      if (now) { say("note", path ? `${path}.${k}` : k, `旧写法：打开时换成「${now}」`); continue; }
       const hint = keyHint(kind, k), lost = kind === "world" && Array.isArray(o[k]) && (o[k] as unknown[]).length > 0;
       say(lost ? "error" : "warn", path ? `${path}.${k}` : k, `不认得的键${lost ? `，里面的 ${(o[k] as unknown[]).length} 项都不会出现` : "，写了不起作用"}${hint && !(hint in o) ? `。是不是想写「${hint}」？` : hint ? `（已经有「${hint}」了）` : kind === "node" || kind === "edge" ? "。自己加的属性写进「字段」" : ""}`);
     }
@@ -82,10 +85,14 @@ export function lintShape(raw: unknown): Finding[] {
     if (!isValidTerrain(String(o.t))) say("error", `terrainOverrides[${i}].t`, `地形 ${JSON.stringify(o.t ?? null)} 不认得。写「地貌」或「地貌/生态」：地貌 ${LANDFORM_ORDER.join(" ")}，生态 ${ECO_ORDER.slice(1).join(" ")}`);
   });
   list(raw.heightOverrides).forEach((o, i) => keys(`heightOverrides[${i}]`, o, "height"));
+  const olds = new Set<string>();
   list(raw.units).forEach((u, i) => {
     const p = `units[${i}]`, live = Object.keys(UNIT_STATUS).filter(k => !UNIT_STATUS[k].old);
     keys(p, u, "unit");
-    if (!tget(ALL_KINDS, u.kind)) oneOf("error", `${p}.kind`, u.kind ?? "（没写）", Object.keys(ALL_KINDS), "兵种");
+    const old = tget(OLD_KINDS, u.kind);
+    if (old) olds.add(old.名);
+    else if (!tget(UNIT_KINDS, u.kind)) oneOf("error", `${p}.kind`, u.kind ?? "（没写）", Object.keys(UNIT_KINDS), "兵种");
+    if (u.gearT != null) oneOf("error", `${p}.gearT`, u.gearT, Object.keys(GEAR_TYPES), "装备类型");
     if (!list(u.track).length) say("error", `${p}.track`, `部队${called(u)}没有航点：图上不会出现。至少写一个 { t, lon, lat }`);
     list(u.track).forEach((q, j) => {
       keys(`${p}.track[${j}]`, q, "track");
@@ -93,6 +100,7 @@ export function lintShape(raw: unknown): Finding[] {
       if (q.facing != null && !isNum(q.facing)) say("error", `${p}.track[${j}].facing`, `朝向要写度数：正北 0、正东 90、顺时针（现为 ${JSON.stringify(q.facing)}）`);
     });
   });
+  if (olds.size) say("note", "units", `有旧兵种（${[...olds].join("、")}）：打开时换成现在的六类，速度、火力与视野照旧`);
   return out;
 }
 

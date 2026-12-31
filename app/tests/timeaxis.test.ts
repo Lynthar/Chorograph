@@ -77,7 +77,7 @@ describe("只存了六位小数的月", () => {
 
 const W = (o: Record<string, unknown> = {}): World => normalizeWorld({ meta: {}, nodes: [], ...o });
 const ev = (year: number) => ({ id: "e" + year, type: "event", evtype: "battle", lon: 100.5, lat: 30.5, year });
-const track = (...t: number[]) => [{ id: "u", kind: "inf", track: t.map((x, i) => ({ t: x, lon: 100.2 + i / 100, lat: 30.5 })) }];
+const track = (...t: number[]) => [{ id: "u", kind: "army", track: t.map((x, i) => ({ t: x, lon: 100.2 + i / 100, lat: 30.5 })) }];
 const TAC = (o: Record<string, unknown> = {}, meta: Record<string, unknown> = {}): World =>
   W({ meta: { mapKind: "tactical", battleYear: 0, tacSpan: [0, 359], bbox: { lonMin: 100, lonMax: 101, latMin: 30, latMax: 31 }, ...meta }, ...o });
 const R = (w: World): [number, number] => { const r = yearRangeOf(w, NaN); return [r.min, r.max]; };

@@ -3,14 +3,15 @@
    没动过的格与没渲染的行（战略图上的士气、火力、视野、阵形）不传字段：传空串＝把手编档里的键清掉。 */
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
-import { ALL_KINDS, ARC_DEG, ARM_NAME, MARK_SHAPES, MODERN_KINDS, RADAR_M, RADAR_TGT_M, UNIT_KINDS, armOptional } from "../core/constants.ts";
-import { DEPTH_RATIO, hasGear, isModern, marchStamped, unitArm, unitEyeM, unitFireDirect, unitFireKm, unitFootKm, unitOrg, unitShape, unitSpeed } from "../core/units.ts";
+import { ARC_DEG, ARM_NAME, GEAR_TYPES, MARK_SHAPES, UNIT_KINDS } from "../core/constants.ts";
+import { DEPTH_RATIO, eyeDefault, gearModel, hasGear, marchStamped, speedDefault, tgtMOf, unitArm, unitFireDirect, unitFireKm, unitFootKm, unitOrg, unitKind, unitShape, unitSpeed } from "../core/units.ts";
 import { applyUnitForm, type UnitFormValues } from "../app/editops.ts";
 import { commitEdit, deleteUnitAt, isTacSig, noteFormWarn, pickFaction, worldSig, yearSig } from "../app/state.ts";
-import type { Arm, MarkShape, Unit } from "../core/types.ts";
+import type { Arm, GearType, MarkShape, Unit } from "../core/types.ts";
 import { tget } from "../core/util.ts";
 import { FactionOptions, Fold, FormActions } from "./FormParts.tsx";
-import { unitKindFields, useLiveForm } from "./liveform.ts";
+import { TARGET_M } from "../core/viewshed.ts";
+import { TGT_TIP, useLiveForm } from "./liveform.ts";
 import { unitNow } from "./unitnow.ts";
 import { dayNote, marchKmh } from "./marchread.ts";
 import { calOf } from "../core/calendar.ts";
@@ -21,24 +22,17 @@ const numText = (v: unknown, allowZero = false): string => typeof v === "number"
 export function UnitForm({ u, children }: { u: Unit; children?: ComponentChildren }) {
   const world = worldSig.value!;
   const tac = isTacSig.value;
-  const modern = isModern(world.meta);
-  const kind = u.kind || (modern ? "mcomb" : "linf"), arm = unitArm(u), direct = unitFireDirect(u);
-  const fw = modern ? "防区" : "阵形";   // 现代图的正面·纵深叫防区（防御地段，不是战列），数据键不变
+  const arm = unitArm(u), direct = unitFireDirect(u), auto = speedDefault(u.kind, arm);
   const col = typeof u.color === "string" ? u.color : "";   // 空＝跟出场时的派系（拾色框里显示派系色）
   const facCol = world.factions.find(x => x.id === u.faction)?.color || "#a03030";
   const names = world.meta.markNames || {}, hpd = calOf(world.meta.calendar).hpd;
-  /* 兵种下拉按时代给清单（古代表被平价基线锁着，现代另立一张）；查表仍走合表。
-     当前兵种不在本代清单里时**必须另立一项**——否则改别的格时会把它静默换成清单第一项。 */
-  const kindList = modern ? MODERN_KINDS : UNIT_KINDS;
-  const kd = tget(ALL_KINDS, kind) || UNIT_KINDS.linf;
-  const offEra = tget(kindList, kind) ? null : tget(ALL_KINDS, kind);
-  /* 飞行部队：眼位与天线＝飞行高度（观察高度、天线高度两格不出），火力恒直射（射击方式不出） */
-  const air = (armOptional(kind) ? arm : kd.arm) === "air";
+  /* 飞行部队：眼位＝飞行高度（观察高度不出），火力恒直射（射击方式不出） */
+  const air = arm === "air";
   const foot = unitFootKm(u);
   /* 本图已有的上级（下拉提示）：同名才算一组，手敲容易差一个字 */
   const orgs = [...new Set((world.units || []).flatMap(x => [unitOrg(x), ...(x.track || []).map(q => typeof q.org === "string" ? q.org.trim() : "")]).filter(Boolean))].sort();
-  /* 装备名的下拉提示：本图用过的在前（同名才合计到一起），再是这个时代常用的几样 */
-  const gears = [...new Set([...(world.units || []).map(x => typeof x.gear === "string" ? x.gear.trim() : "").filter(Boolean).sort(), ...(modern ? ["坦克", "车辆", "飞机", "火炮", "舰艇"] : ["船", "战车", "战马", "火炮"])])];
+  /* 型号的下拉提示：本图用过的（同名才合计到一起，手敲容易差一个字） */
+  const gears = [...new Set((world.units || []).map(gearModel).filter(Boolean))].sort();
   /* 兵力的输入单位：开表单时按出场兵力取（≥1 万用「万」，同 fmtStrength），之后由用户换 */
   const [mul, setMul] = useState(() => (u.strength as number) >= 10000 ? 10000 : 1);
   const inUnit = (v: unknown): string => typeof v === "number" && isFinite(v) && v > 0 ? String(+(v / mul).toFixed(4)) : "";
@@ -62,26 +56,24 @@ export function UnitForm({ u, children }: { u: Unit; children?: ComponentChildre
       const n = parseFloat(r.val(id) ?? "") * +strengthUnit;
       if (n > 0 && Math.round(n) < 1) noteFormWarn(`${名}不足一人　${tail}`);
     }
-    r.warn("uf_speed", "速度", "已回落兵种默认");
+    r.warn("uf_speed", "速度", auto == null ? "该项已清空" : `已回落 ${auto} km/日`);
     r.warn("uf_morale", "士气", "该项已清空", true);
-    r.warn("uf_range", "火力半径", "该项已清空");
+    r.warn("uf_range", "火力半径", "该项已清空", true);
     r.warn("uf_arc", "射角", `已回落 ${ARC_DEG}°`);
     r.warn("uf_vision", "视野半径", "该项已清空");
-    r.warn("uf_eye", "观察高度", "已回落兵种缺省", true);
-    r.warn("uf_radar", "雷达探测半径", "该项已清空");
-    r.warn("uf_radarm", "天线高度", `已回落 ${RADAR_M} m`, true);
-    r.warn("uf_radartgt", "雷达目标高度", `已回落 ${RADAR_TGT_M} m`, true);
+    r.warn("uf_eye", "观察高度", `已回落 ${eyeDefault(arm)} m`, true);
+    r.warn("uf_tgt", "目标高度", `已回落 ${TARGET_M} m`, true);
     r.warn("uf_alt", "飞行高度", "该项已清空", true);
-    r.warn("uf_front", `${fw}正面`, "该项已清空");
-    r.warn("uf_depth", `${fw}纵深`, "该项已清空");
+    r.warn("uf_front", "正面", "该项已清空");
+    r.warn("uf_depth", "纵深", "该项已清空");
     const fac = r.val("uf_fac");
     return commitEdit("unit", w => (w.units || []).find(x => x.id === u.id), (t, w) => applyUnitForm(t, {
-      名称: r.val("uf_name"), faction: fac === undefined ? undefined : pickFaction(w, fac), ...unitKindFields(r, tac),
+      名称: r.val("uf_name"), faction: fac === undefined ? undefined : pickFaction(w, fac), kind: r.val("uf_kind"), arm: r.val("uf_arm"), fire: r.val("uf_fire"),
       strength: unitHit ? r.raw("uf_str") : r.val("uf_str"), strengthUnit, full: unitHit ? r.raw("uf_full") : r.val("uf_full"), shape: r.val("uf_shape"), color: r.val("uf_color"),
-      gear: r.val("uf_gear"), gearN: r.val("uf_gearn"), gearFull: r.val("uf_gearfull"),
+      gearT: r.val("uf_geart"), gear: r.val("uf_gear"), gearN: r.val("uf_gearn"), gearFull: r.val("uf_gearfull"),
       speed: r.val("uf_speed"), morale: r.val("uf_morale"),
       range: r.val("uf_range"), arcDeg: r.val("uf_arc"), vision: r.val("uf_vision"), eyeM: r.val("uf_eye"),
-      radar: r.val("uf_radar"), radarM: r.val("uf_radarm"), radarTgtM: r.val("uf_radartgt"), altM: r.val("uf_alt"), note: r.val("uf_note"),
+      tgtM: r.val("uf_tgt"), altM: r.val("uf_alt"), note: r.val("uf_note"),
       frontKm: r.val("uf_front"), depthKm: r.val("uf_depth"), org: r.val("uf_org"), ...over
     }));
   });
@@ -92,13 +84,13 @@ export function UnitForm({ u, children }: { u: Unit; children?: ComponentChildre
         <input class="fld" id="uf_name" defaultValue={u.名称 || ""} placeholder="部队名称" /></div>
       {children}
       <Fold name="兵种与记号">
-        <div class="frow"><label for="uf_kind">兵种（定默认速度 · 默认移动方式 · 有无火力）</label>
-          <select class="fld" id="uf_kind" title="兵种：决定默认速度、默认移动方式、有无火力投射与观察高度缺省；图上的记号形状另在下面一栏选">
-            {offEra && <option value={kind} selected>{offEra.glyph} {offEra.名}（他代 · {offEra.v}km/日）</option>}
-            {Object.entries(kindList).map(([k, d]) => <option key={k} value={k} selected={kind === k}>{d.glyph} {d.名}（{d.v}km/日）</option>)}
+        <div class="frow"><label for="uf_kind">兵种</label>
+          <select class="fld" id="uf_kind" title="陆军陆行、海军水行、空军飞行；侦察、指挥、后勤的移动方式自己选。具体是什么部队，用下面「装备」的类型、型号和名字说">
+            {!unitKind(u) && <option value={u.kind || ""} selected>（未知：{u.kind || "没写"}）</option>}
+            {Object.entries(UNIT_KINDS).map(([k, d]) => <option key={k} value={k} selected={u.kind === k}>{d.名}</option>)}
           </select></div>
-        {armOptional(kind) && (
-          <div class="frow"><label for="uf_arm">移动方式（换兵种即回默认，可另择）</label>
+        {!unitKind(u)?.arm && (
+          <div class="frow"><label for="uf_arm">移动方式</label>
             <select class="fld" id="uf_arm" title="移动方式决定寻路：陆行翻山绕水、水行只走水域、飞行走直线">
               {(Object.keys(ARM_NAME) as Arm[]).map(a => <option key={a} value={a} selected={arm === a}>{ARM_NAME[a]}</option>)}
             </select></div>
@@ -137,11 +129,18 @@ export function UnitForm({ u, children }: { u: Unit; children?: ComponentChildre
               <option value="10000" selected={mul === 10000}>万</option>
             </select>
           </div></div>
-        <div class="frow"><label>装备 · 数量 · 满编（坦克、船、飞机……不与人数相加）</label>{nowRow("gearN")}
+        <div class="frow"><label>装备 · 类型 · 型号</label>
           <div class="fx2">
-            <input class="fld" id="uf_gear" aria-label="装备名称" defaultValue={typeof u.gear === "string" ? u.gear : ""} placeholder="如 坦克" list="uf_gears"
-              title="装备叫什么由你定。合计时名字相同的加在一起，不同的分开写" />
+            <select class="fld" id="uf_geart" aria-label="装备类型" title="哪种部队都能选。装甲载具：坦克、战车、重骑兵；地面载具：运输、侦察、支援用的；火力输出：要架好再打的火炮、导弹。拿不准就按你的习惯归">
+              <option value="" selected={!u.gearT}>（没有装备）</option>
+              {(Object.keys(GEAR_TYPES) as GearType[]).map(k => <option key={k} value={k} selected={u.gearT === k}>{GEAR_TYPES[k]}</option>)}
+            </select>
+            <input class="fld" id="uf_gear" aria-label="装备型号" defaultValue={gearModel(u)} placeholder="型号，如 T-34" list="uf_gears"
+              title="型号自己填，可以空着：图上的标签写型号，没填就写类型" />
             <datalist id="uf_gears">{gears.map(g => <option key={g} value={g} />)}</datalist>
+          </div></div>
+        <div class="frow"><label>装备数量 · 满编（不与人数相加）</label>{nowRow("gearN")}
+          <div class="fx2">
             <input class="fld" id="uf_gearn" aria-label="装备数量" type="number" min={0} step={1} defaultValue={numText(u.gearN)} placeholder="如 160"
               title="出场时有多少件，动向里逐航点可改" />
             <input class="fld" id="uf_gearfull" aria-label="装备满编" type="number" min={0} step={1} defaultValue={numText(u.gearFull)} placeholder="自动"
@@ -149,60 +148,48 @@ export function UnitForm({ u, children }: { u: Unit; children?: ComponentChildre
           </div>
           {hasGear(u) && <label><input type="checkbox" id="uf_lead" checked={u.lead === "gear"}
             onChange={e => commit({ lead: e.currentTarget.checked ? "gear" : "" })} /> 以装备为主：记号填充与标签看它</label>}</div>
-        <div class="frow"><label for="uf_speed">速度 km/日（留空＝兵种默认 {kd.v}）</label>{nowRow("speed")}
-          <input class="fld" id="uf_speed" type="number" min={1} step="any" defaultValue={u.speed ? String(u.speed) : ""} placeholder={`自动 ${kd.v}`}
+        <div class="frow"><label for="uf_speed">速度 km/日（留空＝{auto == null ? "不核对行程" : `自动 ${auto}`}）</label>{nowRow("speed")}
+          <input class="fld" id="uf_speed" type="number" min={1} step="any" defaultValue={u.speed ? String(u.speed) : ""} placeholder={auto == null ? "没填" : `自动 ${auto}`}
             title={tac ? "行军可达性按它逐段校验（超速段在图上标红）" : "战略图只记不算：年尺度的行军账目不做逐段校验"} />
-          {tac && arm === "land" && marchStamped(world.meta) && <div class="sub">{marchKmh(unitSpeed(u), hpd)}（{dayNote(hpd)}）</div>}</div>
+          {tac && arm === "land" && marchStamped(world.meta) && <div class="sub">{marchKmh(unitSpeed(u)!, hpd)}（{dayNote(hpd)}）</div>}</div>
         {tac && <>
           <div class="frow"><label for="uf_morale">士气 0–100（留空＝不记）</label>{nowRow("morale")}
             <input class="fld" id="uf_morale" type="number" min={0} max={100} step={1} defaultValue={numText(u.morale, true)} placeholder="如 70"
               title="出场时的士气：逐航点可在「动向」里改写（自该航点起生效）。工具只记账，不参与任何胜负推演" /></div>
-          {kd.noFire
-            ? <div class="frow"><label>火力投射半径</label>
-                <div class="sub">「{kd.名}」无远程投射能力，不设火力圈——视野/侦察圈照常可用</div></div>
-            : <div class="frow"><label>火力投射半径 km（留空＝不画）· {air ? "飞行部队恒直射" : <>直射 / 曲射{direct ? "" : " · 射角°"}</>}</label>{nowRow("range")}
-                <div class="fx2">
-                  <input class="fld" id="uf_range" aria-label="火力投射半径 km" type="number" min={0} step={0.1} defaultValue={numText(unitFireKm(u))}
-                    placeholder="不画"
-                    title="弓弩/火炮等投射半径：图上只填打得到的格，圈线是名义半径；「军」工具下选中部队可直接拖动圈右侧手柄调节（与视野同机制）" />
-                  {!air && <select class="fld" id="uf_fire" aria-label="直射 / 曲射"
-                    title="直射＝按视线裁（眼位＝所在处高程＋观察高度）；曲射＝按固定射角的弹道裁，弹道最高点＝射程×tan(射角)/4，挡在弹道之上的山打不过去">
-                    <option value="arc" selected={!direct}>曲射</option>
-                    <option value="direct" selected={direct}>直射</option>
-                  </select>}
-                  {!air && !direct && <input class="fld" id="uf_arc" aria-label="射角°" type="number" min={5} max={85} step={1}
-                    defaultValue={(u.arcDeg as number) < 90 ? numText(u.arcDeg) : ""} placeholder={`自动 ${ARC_DEG}°`}
-                    title={`曲射射角（度）：${ARC_DEG}° 是最大射程射角；迫击炮 45～85、榴弹炮高角 45、投石机约 45。留空＝${ARC_DEG}°`} />}
-                </div></div>}
-          {air && <div class="frow"><label for="uf_alt">飞行高度 m（海拔；留空＝三种圈都不判视线）</label>{nowRow("altM")}
+          <div class="frow"><label>火力半径 km（留空或 0＝没有）· {air ? "飞行部队恒直射" : <>直射 / 曲射{direct ? "" : " · 射角°"}</>}</label>{nowRow("range")}
+            <div class="fx2">
+              <input class="fld" id="uf_range" aria-label="火力投射半径 km" type="number" min={0} step={0.1} defaultValue={numText(unitFireKm(u))}
+                placeholder="没有"
+                title="弓弩、火炮、舰炮这些的投射半径：图上只填打得到的格，圈线是名义半径；「军」工具下选中部队可直接拖动圈右侧手柄调节（与视野同机制）" />
+              {!air && <select class="fld" id="uf_fire" aria-label="直射 / 曲射"
+                title="直射＝按视线裁（眼位＝所在处高程＋观察高度）；曲射＝按固定射角的弹道裁，弹道最高点＝射程×tan(射角)/4，挡在弹道之上的山打不过去">
+                <option value="arc" selected={!direct}>曲射</option>
+                <option value="direct" selected={direct}>直射</option>
+              </select>}
+              {!air && !direct && <input class="fld" id="uf_arc" aria-label="射角°" type="number" min={5} max={85} step={1}
+                defaultValue={(u.arcDeg as number) < 90 ? numText(u.arcDeg) : ""} placeholder={`自动 ${ARC_DEG}°`}
+                title={`曲射射角（度）：${ARC_DEG}° 是最大射程射角；迫击炮 45～85、榴弹炮高角 45、投石机约 45。留空＝${ARC_DEG}°`} />}
+            </div></div>
+          {air && <div class="frow"><label for="uf_alt">飞行高度 m（海拔；留空＝火力与视野都不判视线）</label>{nowRow("altM")}
             <input class="fld" id="uf_alt" type="number" min={0} step="any" defaultValue={numText(u.altM, true)} placeholder="如 8000"
               title="海拔高度：低于地面按地面算。动向里逐航点可改，航点之间按两端的高度线性过渡（爬升 / 下滑）" /></div>}
-          <div class="frow"><label>视野/侦察半径 km（留空＝不画）{air ? " · 眼位＝飞行高度" : " · 观察高度 m"}</label>{nowRow("vision")}
+          <div class="frow"><label>视野半径 km（留空＝不画）{air ? "" : " · 观察高度 m"} · 目标高度 m</label>{nowRow("vision")}
             <div class="fx2">
               <input class="fld" id="uf_vision" aria-label="视野/侦察半径 km" type="number" min={0} step={0.1} defaultValue={numText(u.vision)}
                 placeholder="不画"
-                title="斥候瞭望/侦骑警戒半径：圈内只填视线可达的格（地形遮挡与地平线都计入），圈线是名义半径；「军」工具下选中部队可直接拖动圈左侧手柄调节" />
+                title="哨探、瞭望、雷达看得到多远：圈内只填视线可达的格（地形遮挡与地平线都计入），圈线是名义半径；「军」工具下选中部队可直接拖动圈左侧手柄调节" />
               {!air && <input class="fld" id="uf_eye" aria-label="观察高度 m" type="number" min={0} step="any" defaultValue={numText(u.eyeM, true)}
-                placeholder={`自动 ${unitEyeM({ ...u, eyeM: undefined })}`}
-                title="眼位离地面的高度（米）：瞭望塔/桅顶/高地上的哨位填高些；留空＝兵种缺省（陆行 2 m、舰船 15 m）。视野圈与直射火力圈共用" />}
+                placeholder={`自动 ${eyeDefault(arm)}`}
+                title="眼位离地面的高度（米）：瞭望塔/桅顶/高地上的哨位填高些；留空＝陆行 2 m、水行 15 m。视野圈与直射火力圈共用" />}
+              <input class="fld" id="uf_tgt" aria-label="目标高度 m" type="number" min={0} step="any" defaultValue={tgtMOf(u) != null ? String(u.tgtM) : ""} placeholder={`自动 ${TARGET_M}`} title={TGT_TIP} />
             </div></div>
-          {modern && <div class="frow"><label>雷达 探测半径 km（留空＝无）{air ? "" : " · 天线高度 m"} · 目标高度 m</label>{nowRow("radar")}
+          <div class="frow"><label>正面 · 纵深 km（留空＝只有记号；纵深留空＝正面÷{DEPTH_RATIO}）</label>{nowRow("frontKm", "depthKm")}
             <div class="fx2">
-              <input class="fld" id="uf_radar" aria-label="雷达 探测半径 km" type="number" min={0} step={1} defaultValue={numText(u.radar)} placeholder="如 40"
-                title="雷达探测半径：图上只填雷达视线可达的格（折射按 4/3 地球半径），圈线点划。飞行部队的天线在飞行高度上" />
-              {!air && <input class="fld" id="uf_radarm" aria-label="天线高度 m" type="number" min={0} step="any" defaultValue={numText(u.radarM, true)}
-                placeholder={`自动 ${RADAR_M}`} title={`天线离地面的高度（米）；留空＝${RADAR_M} m`} />}
-              <input class="fld" id="uf_radartgt" aria-label="目标高度 m" type="number" min={0} step="any" defaultValue={numText(u.radarTgtM, true)}
-                placeholder={`自动 ${RADAR_TGT_M}`}
-                title={`假定目标离地面的高度（米）：低空 ${RADAR_TGT_M}、中空数千；目标越高，地平线越远。留空＝${RADAR_TGT_M} m`} />
-            </div></div>}
-          <div class="frow"><label>{fw}正面 · 纵深 km（留空＝只有记号；纵深留空＝正面÷{DEPTH_RATIO}）</label>{nowRow("frontKm", "depthKm")}
-            <div class="fx2">
-              <input class="fld" id="uf_front" aria-label={`${fw}正面 km`} type="number" min={0} step={0.1} defaultValue={numText(u.frontKm)} placeholder="如 2"
-                title={`${fw}正面宽 km：放大到正面够宽时另画按比例的${modern ? "防区轮廓" : "前沿线"}，记号贴在线后（朝向取航点的朝向，留空＝行进方向）；视线眼位可在其长边一半内挑最高处`} />
-              <input class="fld" id="uf_depth" aria-label={`${fw}纵深 km`} type="number" min={0} step={0.1} defaultValue={numText(u.depthKm)}
+              <input class="fld" id="uf_front" aria-label="正面 km" type="number" min={0} step={0.1} defaultValue={numText(u.frontKm)} placeholder="如 2"
+                title={`正面宽 km：放大到正面够宽时另画按比例的前沿线或防区，记号贴在线后（朝向取航点的朝向，留空＝行进方向）；视线眼位可在其长边一半内挑最高处`} />
+              <input class="fld" id="uf_depth" aria-label="纵深 km" type="number" min={0} step={0.1} defaultValue={numText(u.depthKm)}
                 placeholder={foot ? `自动 ${+(foot.front / DEPTH_RATIO).toFixed(2)}` : "自动"}
-                title={`${fw}纵深 km：留空按正面派生${modern ? "" : "（战列常见观感）"}`} />
+                title="纵深 km：留空按正面派生" />
             </div></div>
         </>}
       </Fold>

@@ -15,7 +15,7 @@ import { DH_MAX_M, upliftDraftMarks } from "../src/core/elev.ts";
 import { blankWorld, genRiverEdges, genRiverEdgesOf, genRiverKey, genTerrKey, normalizeWorld, riverCells } from "../src/core/world.ts";
 import { applyPreset, canRedoSig, canUndoSig, clearOpSel, deleteEdgeAt, editObject, opEdit, selectOp, showToast, deleteFactionAt, deleteNodeAt, editSubSig, editVerSig, gridVerSig, IMPL_LAYERS, layersSig, linkTypeSig, mutateWorld, mutateWorldLive, setTerrainStyle, terrainStyleSig,
   modeSig, paintFactionSig, paintLayerSig, pickEditSub, pickLinkType, pushHistoryOnce, railToolOf, readOnlySig, redoWorld, revealLayersFor, selMembers, selSig, setRailTool, setWorldState, toastSig, undoWorld, worldSig, yearSig } from "../src/app/state.ts";
-import { EVENT_TYPES, LAYERS, PRESETS } from "../src/core/constants.ts";
+import { EVENT_TYPES, LAYERS, PRESETS, UNIT_KINDS } from "../src/core/constants.ts";
 import { calOf, parseYMD } from "../src/core/calendar.ts";
 import type { Edge, Faction, Meta, World, WorldNode, WaterMark } from "../src/core/types.ts";
 
@@ -927,7 +927,7 @@ describe("派系与涂域", () => {
         { id: "e", type: "event", evtype: "battle", lon: 5, lat: 6, ops: [{ kind: "attack", pts: [[1, 2], [3, 4]], side: "f1" }] }
       ],
       factions: [{ id: "f1", 名称: "甲" }, { id: "f2", 名称: "乙" }],
-      units: [{ id: "u", kind: "inf", faction: "f1", track: [] }, { id: "v", kind: "cav", faction: "f2", track: [] }]
+      units: [{ id: "u", kind: "army", faction: "f1", track: [] }, { id: "v", kind: "army", faction: "f2", track: [] }]
     });
     const nf = addFaction(w);
     assert.strictEqual(nf.color, FAC_PALETTE[2], "第三个派系用调色板第 3 色");
@@ -1235,7 +1235,7 @@ describe("图幅：点对象钳进图廓、图外对象计数与移入", () => {
       nodes: [{ id: "in", type: "city", lon: 5, lat: 5 }, { id: "out", type: "city", lon: 30, lat: 5 },
         { id: "nolon", type: "city" } as never as WorldNode],
       decor: [{ id: "d", lon: -4, lat: 5, kind: "tree" }],
-      units: [{ id: "u", 名称: "丙", faction: null, kind: "linf", arm: "land", track: [{ t: 0, lon: 5, lat: 5 }, { t: 1, lon: 5, lat: 40 }] }],
+      units: [{ id: "u", 名称: "丙", faction: null, kind: "army", arm: "land", track: [{ t: 0, lon: 5, lat: 5 }, { t: 1, lon: 5, lat: 40 }] }],
       edges: [{ type: "river", pts: [[5, 5], [50, 5]] }]
     });
     assert.strictEqual(outsideCount(w), 3);
@@ -1335,11 +1335,11 @@ describe("布景 + 框选", () => {
 });
 
 describe("部队编辑内核（战术图）", () => {
-  it("addUnit：默认轻步兵/陆军、首航点=当日 T、坐标四位小数、无所属", () => {
+  it("addUnit：默认陆军、首航点=当日 T、坐标四位小数、无所属", () => {
     const w = mkWorld();
     const u = addUnit(w, "龙骧前军", 100.5, 30.25, 5, "u1");
     assert.strictEqual(w.units.length, 1);
-    assert.strictEqual(u.kind, "linf");
+    assert.strictEqual(u.kind, "army");
     assert.strictEqual(u.arm, "land");
     assert.strictEqual(u.faction, null);
     assert.deepStrictEqual(u.track, [{ t: 5, lon: 100.5, lat: 30.25 }]);
@@ -1397,35 +1397,36 @@ describe("部队编辑内核（战术图）", () => {
     applyNodeForm(n, { ...base, ranges: [] });
     assert.ok(!("ranges" in n), "全删＝删键");
   });
-  it("applyNodeForm 视野与雷达：缺席不动、半径>0 才设、三个高度 0 合法、空删键", () => {
-    const n: WorldNode = { id: "r", type: "radarsite", lon: 1, lat: 2, vision: 5, radar: 40 };
+  it("applyNodeForm 视野：缺席不动、半径>0 才设、观察高度与目标高度 0 合法、空删键", () => {
+    const n: WorldNode = { id: "r", type: "radarsite", lon: 1, lat: 2, vision: 5, tgtM: 500 };
     const base = { 名称: "", note: "", link: "", kv: "" };
-    applyNodeForm(n, { ...base, vision: "8", eyeM: "0", radarM: "25", radarTgtM: "" });
-    assert.deepStrictEqual([n.vision, n.eyeM, n.radar, n.radarM, "radarTgtM" in n], [8, 0, 40, 25, false], "雷达半径缺席不动");
-    applyNodeForm(n, { ...base, vision: "", eyeM: "abc", radar: "0" });
-    assert.ok(!("vision" in n) && !("eyeM" in n) && !("radar" in n));
+    applyNodeForm(n, { ...base, vision: "8", eyeM: "0" });
+    assert.deepStrictEqual([n.vision, n.eyeM, n.tgtM], [8, 0, 500], "目标高度缺席不动");
+    applyNodeForm(n, { ...base, tgtM: "0" }); assert.strictEqual(n.tgtM, 0);
+    applyNodeForm(n, { ...base, vision: "", eyeM: "abc", tgtM: "" });
+    assert.ok(!("vision" in n) && !("eyeM" in n) && !("tgtM" in n));
   });
   it("表单里填 1e999 当没填：地点、连线、部队的数值键都不存无穷大", () => {
     const w = mkWorld({}), I = "1e999", n = addNode(w, "甲", 1, 1), u = addUnit(w, "部", 1, 1, 0, "u1"), e = { type: "river", pts: [[1, 1], [2, 2]] } as unknown as World["edges"][number];
-    applyNodeForm(n, { 名称: "", note: "", link: "", faction: "", radiusKm: I, since: "", until: "", kv: "", vision: I, eyeM: I, radar: I, radarM: I, radarTgtM: I, ranges: [{ 名称: "", km: I, fire: "arc", arcDeg: "" }] });
+    applyNodeForm(n, { 名称: "", note: "", link: "", faction: "", radiusKm: I, since: "", until: "", kv: "", vision: I, eyeM: I, tgtM: I, ranges: [{ 名称: "", km: I, fire: "arc", arcDeg: "" }] });
     applyNodeForm(n, { 名称: "", note: "", link: "", kv: "", since: "", until: "", fs: I, pin: "" });
     applyEdgeForm(e, { 名称: "", note: "", kv: "", since: "", until: "", widthM: I });
-    applyUnitForm(u, { 名称: "", faction: "", kind: "arch", strength: I, full: "1e305", strengthUnit: "10000", speed: I, morale: I, range: I, vision: I, radar: I, eyeM: I, altM: I, frontKm: I, depthKm: I, note: "" });
+    applyUnitForm(u, { 名称: "", faction: "", kind: "arch", strength: I, full: "1e305", strengthUnit: "10000", speed: I, morale: I, range: I, vision: I, tgtM: I, eyeM: I, altM: I, frontKm: I, depthKm: I, note: "" });
     const walk = (o: unknown): void => { if (typeof o === "number") assert.ok(isFinite(o)); else if (o && typeof o === "object") Object.values(o).forEach(walk); };
     walk(n); walk(e); walk(u);
     for (const k of ["radiusKm", "vision", "ranges", "fs"]) assert.ok(!(k in n), k);
     for (const k of ["strength", "full", "speed", "morale", "range", "vision", "frontKm"]) assert.ok(!(k in u), k);
     assert.ok(!("widthM" in e));
   });
-  it("applyUnitForm：名称空则保留、兵种定默认移动方式、兵力×单位归一为人数、速度>0 才设否则删、火力单值+提交即归一旧多圈", () => {
+  it("applyUnitForm：名称空则保留、陆海空三类定死移动方式、兵力×单位归一为人数、速度>0 才设否则删、火力单值+提交即归一旧多圈", () => {
     const w = mkWorld({ factions: [{ id: "f1", 名称: "东军" }] });
     const u = addUnit(w, "旧名", 1, 1, 0, "u1");
     u.ranges = [{ 名称: "床弩", km: 2 }];   // v0.14 遗留多圈
-    applyUnitForm(u, { 名称: "新名", faction: "f1", kind: "navy", strength: " 3 ", strengthUnit: "10000", speed: "70", range: "3", note: "备注" });
+    applyUnitForm(u, { 名称: "新名", faction: "f1", kind: "fleet", strength: " 3 ", strengthUnit: "10000", speed: "70", range: "3", note: "备注" });
     assert.strictEqual(u.名称, "新名");
     assert.strictEqual(u.faction, "f1");
-    assert.strictEqual(u.kind, "navy");
-    /* 舰船的移动方式由本体决定（armOptional 之外）＝不落显式键，读数仍回落兵种表的水行 */
+    assert.strictEqual(u.kind, "fleet");
+    /* 海军的移动方式由兵种定死＝不落键，读数回落兵种表的水行 */
     assert.ok(!("arm" in u), "不可选移动方式的兵种不落 arm 键");
     assert.strictEqual(unitArm(u), "water", "读数回落兵种表");
     assert.strictEqual(u.strength, 30000, "兵力＝输入×单位倍率，落库恒为人数");
@@ -1433,17 +1434,21 @@ describe("部队编辑内核（战术图）", () => {
     assert.strictEqual(u.range, 3, "火力=单值（与视野同机制）");
     assert.ok(!("ranges" in u), "提交火力即归一：旧多圈删除");
     assert.strictEqual(u.note, "备注");
-    applyUnitForm(u, { 名称: "", faction: "", kind: "spec", arm: "air", strength: "", speed: "0", range: "", note: "" });
+    applyUnitForm(u, { 名称: "", faction: "", kind: "recon", arm: "air", strength: "", speed: "0", range: "", note: "" });
     assert.strictEqual(u.名称, "新名", "名称留空=保留");
     assert.strictEqual(u.faction, null, "所属留空=中立");
-    assert.strictEqual(u.arm, "air", "特殊兵种的移动方式可显式覆写（armOptional 之内）");
+    assert.strictEqual(u.arm, "air", "侦察的移动方式自己选");
     assert.ok(!("strength" in u), "兵力留空=删键");
     assert.ok(!("speed" in u), "速度≤0=删键（回退兵种默认）");
     assert.ok(!("range" in u), "火力留空=删键");
-    applyUnitForm(u, { 名称: "", faction: "", kind: "lcav", strength: "800", speed: "", range: "", note: "" });
-    assert.ok(!("arm" in u), "换成骑兵＝移动方式回落本体，旧的显式飞行必须清掉");
+    applyUnitForm(u, { 名称: "", faction: "", kind: "army", strength: "800", speed: "", range: "", note: "" });
+    assert.ok(!("arm" in u), "换成陆军＝移动方式由兵种定，旧的飞行必须清掉");
     assert.strictEqual(unitArm(u), "land");
     assert.strictEqual(u.strength, 800, "单位缺省＝人");
+    applyUnitForm(u, { kind: "fleet" }); applyUnitForm(u, { kind: "supply" });
+    assert.strictEqual(u.arm, "water", "从定死的换成自选的：沿用换之前的，不悄悄变回陆行");
+    applyUnitForm(u, { gearT: "ship", gear: " 油船 ", gearN: "3" }); assert.deepStrictEqual([u.gearT, u.gear, u.gearN], ["ship", "油船", 3]);
+    applyUnitForm(u, { gearT: "乱写", gear: "" }); assert.ok(!("gearT" in u) && !("gear" in u));
   });
   /* 战略图的精简表单不渲染 士气/火力/视野/阵形 四行——未渲染的行**不传字段**（UnitForm 的 valOpt 返
      undefined），applyUnitForm 才不会把手编档里的这些键当成「清空」删掉。空串＝清空、缺席＝不动，两义之别。 */
@@ -1451,29 +1456,25 @@ describe("部队编辑内核（战术图）", () => {
     const w = mkWorld();
     const u = addUnit(w, "军", 1, 1, 0, "u1");
     u.morale = 70; u.vision = 5; u.frontKm = 2; u.depthKm = 0.4;
-    applyUnitForm(u, { 名称: "", faction: "", kind: "linf", strength: "900", speed: "", note: "" });
+    applyUnitForm(u, { 名称: "", faction: "", kind: "army", strength: "900", speed: "", note: "" });
     assert.strictEqual(u.morale, 70, "未传士气＝不动");
     assert.strictEqual(u.vision, 5, "未传视野＝不动");
     assert.strictEqual(u.frontKm, 2, "未传阵形＝不动");
     assert.strictEqual(u.depthKm, 0.4);
-    applyUnitForm(u, { 名称: "", faction: "", kind: "linf", strength: "900", speed: "", note: "", morale: "", vision: "" });
+    applyUnitForm(u, { 名称: "", faction: "", kind: "army", strength: "900", speed: "", note: "", morale: "", vision: "" });
     assert.ok(!("morale" in u), "传空串＝清空");
     assert.ok(!("vision" in u), "传空串＝清空");
   });
-  it("unitFireKm：单值优先、旧多圈只读回退首条、无投射能力的兵种恒 0", () => {
+  it("unitFireKm：单值优先、旧多圈只读回退首条，哪种部队都一样", () => {
     const w = mkWorld();
     const u = addUnit(w, "军", 1, 1, 0, "u1");
-    u.kind = "rng";                      // 远程部队＝有投射能力
     assert.strictEqual(unitFireKm(u), 0);
     u.ranges = [{ 名称: "弓弩", km: 2 }, { km: 9 }];
     assert.strictEqual(unitFireKm(u), 2, "回退取首条");
     u.range = 3.5;
     assert.strictEqual(unitFireKm(u), 3.5, "单值优先");
-    /* 步/骑/后勤/侦察无远程投射：判据收在 unitFireKm 一处，数据留着也一律不成立 */
-    for (const k of ["linf", "hinf", "lcav", "hcav", "log", "scout"]) {
-      u.kind = k;
-      assert.strictEqual(unitFireKm(u), 0, `${k} 不该有火力圈`);
-    }
+    for (const k of Object.keys(UNIT_KINDS)) { u.kind = k; assert.strictEqual(unitFireKm(u), 3.5, k); }
+    u.range = 0; assert.strictEqual(unitFireKm(u), 2, "基线写 0 与没写一样，仍读旧多圈");
   });
   it("航点状态：setUnitWaypointStatus 设/清、同日改写保留 st、unitStatusAt 按航段取值", () => {
     const w = mkWorld();
@@ -1520,12 +1521,12 @@ describe("部队编辑内核（战术图）", () => {
     const w = mkWorld();
     const u = addUnit(w, "军", 1, 1, 0, "u1");
     u.ranges = [{ 名称: "弓弩", km: 2 }];
-    applyUnitForm(u, { 名称: "", faction: "", kind: "inf", strength: "", speed: "", note: "", vision: "8" });
+    applyUnitForm(u, { 名称: "", faction: "", kind: "army", strength: "", speed: "", note: "", vision: "8" });
     assert.strictEqual(u.vision, 8);
     assert.deepStrictEqual(u.ranges, [{ 名称: "弓弩", km: 2 }], "不传 range=遗留多圈不动");
-    applyUnitForm(u, { 名称: "", faction: "", kind: "inf", strength: "", speed: "", note: "" });
+    applyUnitForm(u, { 名称: "", faction: "", kind: "army", strength: "", speed: "", note: "" });
     assert.strictEqual(u.vision, 8, "不传 vision=不动");
-    applyUnitForm(u, { 名称: "", faction: "", kind: "inf", strength: "", speed: "", note: "", vision: "" });
+    applyUnitForm(u, { 名称: "", faction: "", kind: "army", strength: "", speed: "", note: "", vision: "" });
     assert.ok(!("vision" in u), "留空=删键");
   });
   it("setUnitFacing：写所处航段起点那一航点、整点展开保住别的键、归一到 [0,360)、未入场不写", () => {
@@ -1545,21 +1546,19 @@ describe("部队编辑内核（战术图）", () => {
     assert.strictEqual(setUnitFacing(w, "无此部队", 5, 10), false);
     assert.strictEqual(setUnitFacing(w, "u9", 5, NaN), false, "非数不写");
   });
-  it("applyUnitForm：视域各键——直射落键/曲射删键、射角只收 (0,90)、观察高度与雷达三项 0 合法、缺席不动、noFire 连 fire/射角一起清", () => {
+  it("applyUnitForm：视域各键——直射落键/曲射删键、射角只收 (0,90)、观察高度与目标高度 0 合法、缺席不动、换兵种不动火力", () => {
     const w = mkWorld();
     const u = addUnit(w, "炮", 1, 1, 0, "u2");
-    const base = { 名称: "", faction: "", kind: "rng", strength: "", speed: "", note: "" };
-    applyUnitForm(u, { ...base, range: "6", fire: "direct", arcDeg: "60", eyeM: "0", radar: "40", radarM: "12", radarTgtM: "0" });
-    assert.strictEqual(u.fire, "direct"); assert.strictEqual(u.arcDeg, 60); assert.strictEqual(u.eyeM, 0);
-    assert.strictEqual(u.radar, 40); assert.strictEqual(u.radarM, 12); assert.strictEqual(u.radarTgtM, 0);
+    const base = { 名称: "", faction: "", kind: "army", strength: "", speed: "", note: "" };
+    applyUnitForm(u, { ...base, range: "6", fire: "direct", arcDeg: "60", eyeM: "0", tgtM: "0" });
+    assert.deepStrictEqual([u.fire, u.arcDeg, u.eyeM, u.tgtM], ["direct", 60, 0, 0]);
     applyUnitForm(u, { ...base });
-    assert.strictEqual(u.fire, "direct", "缺席不动"); assert.strictEqual(u.radar, 40);
-    applyUnitForm(u, { ...base, fire: "", arcDeg: "95", radar: "0", radarM: "", radarTgtM: "-3" });
-    assert.ok(!("fire" in u), "曲射＝删键"); assert.ok(!("arcDeg" in u), "档外射角删键回落缺省");
-    assert.ok(!("radar" in u) && !("radarM" in u) && !("radarTgtM" in u), "空/非正/负＝删键");
+    assert.deepStrictEqual([u.fire, u.tgtM], ["direct", 0], "缺席不动");
+    applyUnitForm(u, { ...base, fire: "", arcDeg: "95", tgtM: "-3" });
+    assert.ok(!("fire" in u), "曲射＝删键"); assert.ok(!("arcDeg" in u), "档外射角删键回落缺省"); assert.ok(!("tgtM" in u), "负＝删键");
     u.fire = "direct"; u.arcDeg = 50; u.range = 3;
-    applyUnitForm(u, { ...base, kind: "linf" });
-    assert.ok(!("fire" in u) && !("arcDeg" in u) && !("range" in u), "无远程投射能力的兵种连火力档位与射角一起清");
+    applyUnitForm(u, { ...base, kind: "supply" });
+    assert.deepStrictEqual([u.fire, u.arcDeg, u.range], ["direct", 50, 3], "哪种部队都能有火力");
   });
 });
 
@@ -1791,7 +1790,7 @@ describe("只读态（分享链接 / 导出的只读网页 / 演示投屏）", (
 });
 
 describe("动向列表的行内编辑按行下标定位（同刻两行：第二行填的值不能落到第一行）", () => {
-  const mk = (): World => mkWorld({ units: [{ id: "u1", kind: "linf", track: [
+  const mk = (): World => mkWorld({ units: [{ id: "u1", kind: "army", track: [
     { t: 5, lon: 100, lat: 30, speed: 30 }, { t: 5, lon: 101, lat: 31, speed: 30 }, { t: 8, lon: 102, lat: 32 }] }] as never });
   it("存量 / 状态 / 朝向 / 坐标四个 setter 都改指定行，另一行原样", () => {
     const w = mk(), tr = w.units[0].track!;
@@ -1809,11 +1808,11 @@ describe("动向列表的行内编辑按行下标定位（同刻两行：第二�
     setUnitWaypointNum(w, "u1", 2, "altM", "-3"); assert.ok(!("altM" in tr[2]), "负值删键");
     setUnitWaypointNum(w, "u1", 2, "altM", "8000"); setUnitWaypointNum(w, "u1", 2, "altM", "");
     assert.ok(!("altM" in tr[2]), "空＝回到沿用");
-    applyUnitForm(u, { 名称: "", faction: "", kind: "mftr", strength: "", speed: "", note: "", altM: "9000" });
+    applyUnitForm(u, { 名称: "", faction: "", kind: "airforce", strength: "", speed: "", note: "", altM: "9000" });
     assert.strictEqual(u.altM, 9000);
-    applyUnitForm(u, { 名称: "", faction: "", kind: "mftr", strength: "", speed: "", note: "" });
+    applyUnitForm(u, { 名称: "", faction: "", kind: "airforce", strength: "", speed: "", note: "" });
     assert.strictEqual(u.altM, 9000, "未渲染的行不传＝不动");
-    applyUnitForm(u, { 名称: "", faction: "", kind: "mftr", strength: "", speed: "", note: "", altM: "" });
+    applyUnitForm(u, { 名称: "", faction: "", kind: "airforce", strength: "", speed: "", note: "", altM: "" });
     assert.ok(!("altM" in u), "留空删键＝不判");
   });
   it("图上拖动仍按时刻走 setUnitWaypoint＝末一个同刻点（与绘制拾取同源）", () => {
@@ -1901,7 +1900,7 @@ describe("表单提交：坏值照存、只报新问题", () => {
     const n = node(), ev = node({ id: "ev", type: "event", evtype: "battle" }), lab = node({ id: "lab", type: "label" });
     const e: Edge = { id: "e", type: "river", pts: [[100, 40], [101, 41]], widthM: 50, ws: [40, 50], mz: [3, 3] };
     const f: Faction = { id: "f", 名称: "派", color: "#112233", paint: [{ cells: [] }] };
-    applyNodeForm(n, { ...NF, kv: "人口：\n坏行", faction: "f", radiusKm: "-3", since: "9", until: "4", vision: "x", eyeM: "-1", radar: "0", radarM: "x", radarTgtM: "-9", certainty: "乱写",
+    applyNodeForm(n, { ...NF, kv: "人口：\n坏行", faction: "f", radiusKm: "-3", since: "9", until: "4", vision: "x", eyeM: "-1", tgtM: "-9", certainty: "乱写",
       ranges: [{ 名称: "空", km: "", fire: "arc", arcDeg: "" }, { 名称: "炮", km: "5", fire: "arc", arcDeg: "120" }, { 名称: "负", km: "-2", fire: "direct", arcDeg: "x" }] });
     addOwner(n, NaN); updateOwner(n, 0, { faction: "", since: "9", until: "4" });
     applyNodeForm(ev, { ...NF, year: "没有", sides: " ", result: "" });

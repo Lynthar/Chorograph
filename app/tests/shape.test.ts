@@ -75,7 +75,7 @@ describe("重跑与换种子", () => {
   it("改了描述再跑：只换地形与同名的河，城、疆域、部队、手画的河与挪过的标注都在", () => {
     const w = structuredClone(demo.w);
     w.factions.push({ id: "f", 名称: "甲", paint: [{ runs: { pd: 0.1, d: [1, 1, 5] } }] }); w.nodes.push({ id: "c", 名称: "城", type: "city", lon: 7, lat: 4 });
-    w.edges.push({ type: "river", 名称: "小溪", pts: [[1, 5], [2, 5]] }); w.units = [{ id: "u", 名称: "队", kind: "linf", track: [{ t: 0, lon: 5, lat: 5 }] }];
+    w.edges.push({ type: "river", 名称: "小溪", pts: [[1, 5], [2, 5]] }); w.units = [{ id: "u", 名称: "队", kind: "army", track: [{ t: 0, lon: 5, lat: 5 }] }];
     w.edges[0].note = "留着"; const lab = w.nodes.find(n => n.名称 === "北岭")!; lab.lon = 4.4;
     const keep = structuredClone({ f: w.factions, n: w.nodes, u: w.units });
     shapeWorld(w, { ...DEMO, mountains: DEMO.mountains!.slice(0, 1), rivers: [{ ...DEMO.rivers![0], widthM: 900 }, DEMO.rivers![1]] });

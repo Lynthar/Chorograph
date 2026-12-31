@@ -103,7 +103,7 @@ describe("提交：改没改与撤销步", () => {
   });
   const toastText = (): string => S.toastSig.value?.text ?? "";
   it("四张表单只动交来的那几格：缺席的键一个不碰（手编档里的写法也不顺手规范化），名称只填空白＝不改", () => {
-    const u = { id: "u", 名称: "营", kind: "mart", arm: "water", strength: 0.5, speed: -1, range: 9, ranges: [{ km: 3 }], track: [] } as unknown as Unit;
+    const u = { id: "u", 名称: "营", kind: "supply", arm: "water", strength: 0.5, speed: -1, range: 9, ranges: [{ km: 3 }], track: [] } as unknown as Unit;
     const n = { id: "n", 名称: "城", type: "city", lon: 1, lat: 2, radiusKm: -3, 字段: { 人口: "" } } as unknown as WorldNode;
     const e = { type: "river", widthM: -1, mz: [0, 5], pts: [[0, 0], [1, 1]] } as unknown as Edge, f = { id: "f", 名称: "甲", note: "" } as unknown as Faction;
     const was = structuredClone([u, n, e, f]);
@@ -111,8 +111,8 @@ describe("提交：改没改与撤销步", () => {
     assert.deepEqual([u, n, e, f], was);
     applyUnitForm(u, { speed: "40" }); applyFactionForm(f, { color: "#123456" });
     assert.deepEqual([u, f], [{ ...was[0], speed: 40 }, { ...was[3], color: "#123456" }]);
-    applyUnitForm(u, { kind: "linf" });
-    assert.ok(!("arm" in u) && !("range" in u) && !("ranges" in u), "换成没有远程火力、只能陆行的兵种：够不着的键清掉");
+    applyUnitForm(u, { kind: "army" });
+    assert.ok(!("arm" in u) && u.range === 9, "换成移动方式定死的兵种：手选的那一格清掉，别的不动");
   });
   it("提交一格：只报这次改出来的新问题", async () => {
     open({ nodes: [city("a", { since: 9, until: 3 })] });

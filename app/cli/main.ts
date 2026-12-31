@@ -166,14 +166,14 @@ const CMDS: Record<string, Cmd> = {
     use: "new strategic|tactical -o 文件 [选项]", what: "建一张空图，尺寸、网格与各种版本号都盖好；之后往里加东西",
     opts: { ...NEW_OPTS, bbox: "战略图的图幅：西,南,东,北（度）", flat: "战略图用平面世界（缺省是球面）", "km-per-deg": "平面图（--flat）与战术图：一度合多少公里（缺省 111.19）", radius: "球面图与战术图：星球半径（公里，缺省 6371）。和 --km-per-deg 写一个就行",
       terrain: "地形初稿：plain 空白平原（缺省）、auto 自动生成", style: "自动生成的样子：mono 单块大陆、multi 多块大陆、isles 群岛", land: "陆地占比 0–1", mountains: "山地多少 0–1", span: "时间轴的起止：战略图「1000,1200」，战术图「383-12-9,383-12-21」",
-      center: "战术图的中心：经,纬", size: "战术图的边长（公里，20–1000）", year: "战术图的年份", template: `战术图照模板生成地形：${TPL_ORDER.join(" / ")}`, "real-lon": "战术图按真实经纬度算东西距离（有 --heights 时总是这样）", modern: "现代战场" },
+      center: "战术图的中心：经,纬", size: "战术图的边长（公里，20–1000）", year: "战术图的年份", template: `战术图照模板生成地形：${TPL_ORDER.join(" / ")}`, "real-lon": "战术图按真实经纬度算东西距离（有 --heights 时总是这样）" },
     more: "例：new strategic -o w.json --name 沧海 --flat --km-per-deg 100 --bbox 0,0,30,20 --span 1000,1200\n    new tactical -o b.json --name 河口之战 --center 116.8,32.6 --size 80 --calendar-earth --year 383 --span 383-12-9,383-12-21 --real-lon",
     run([kind], o) {
       const tac = kind === "tactical";
       if (!tac && kind !== "strategic") throw new Oops("写 new strategic（战略图：国家、年代）或 new tactical（战术图：一场仗）");
       const out = one(o, "o");
       if (!out) throw new Oops("加 -o 文件名");
-      const wrong = Object.keys(o).filter(k => (tac ? ["bbox", "flat", "style", "land", "mountains"] : ["center", "size", "year", "template", "real-lon", "modern"]).includes(k));
+      const wrong = Object.keys(o).filter(k => (tac ? ["bbox", "flat", "style", "land", "mountains"] : ["center", "size", "year", "template", "real-lon"]).includes(k));
       if (wrong.length) throw new Oops(`${wrong.map(k => "--" + k).join("、")} 是${tac ? "战略图" : "战术图"}的选项`);
       const asc = one(o, "heights") ? readAsc(one(o, "heights")!) : null, cover = one(o, "cover") ? readAsc(one(o, "cover")!) : null;
       if (cover && !asc) throw new Oops("--cover 要和 --heights 一起用");
@@ -191,14 +191,14 @@ const CMDS: Record<string, Cmd> = {
           if (bad) throw new Oops(bad);
           w = demBlankWorld(box, "tactical", 名称, today(), R, asc.cell);
           if (long > side) console.error(`注意：高程文件长 ${long} km，战术图是方的，只用了正中间 ${side} km 见方的一块。要整块就建战略图`);
-          const b = blankTacticalWorld({ 名称, lon: 0, lat: 0, diaKm: side, battleYear: year, calendar, period: has(o, "modern") ? "modern" : undefined }, today());
-          for (const k of ["battleYear", "tacSpan", "calendar", "period", "说明"] as const) if (b.meta[k] !== undefined) Object.assign(w.meta, { [k]: b.meta[k] });
+          const b = blankTacticalWorld({ 名称, lon: 0, lat: 0, diaKm: side, battleYear: year, calendar }, today());
+          for (const k of ["battleYear", "tacSpan", "calendar", "说明"] as const) if (b.meta[k] !== undefined) Object.assign(w.meta, { [k]: b.meta[k] });
           if (has(o, "center") || has(o, "size")) console.error("有 --heights 时图幅照高程文件来，--center 与 --size 不起作用");
         } else {
           const c = pair(o, "center"), size = num(o, "size");
           if (!c || !size) throw new Oops("战术图要 --center 经,纬 和 --size 公里（或用 --heights 给高程文件）");
           if (size < 20 || size > 1000) throw new Oops("战术图的边长在 20–1000 公里之间");
-          w = blankTacticalWorld({ 名称, lon: c[0], lat: c[1], diaKm: size, kmPerDeg: kpd, battleYear: year, calendar, terrain, genSeed: seed, relief, lonRef: has(o, "real-lon"), period: has(o, "modern") ? "modern" : undefined,
+          w = blankTacticalWorld({ 名称, lon: c[0], lat: c[1], diaKm: size, kmPerDeg: kpd, battleYear: year, calendar, terrain, genSeed: seed, relief, lonRef: has(o, "real-lon"),
             tpl: pick(o, "template", TPL_ORDER), tplSeed: seed }, today());
           if (w.meta.tpl) {
             const t = templateTerrain(w.meta, gridGeom(w.meta));
@@ -356,9 +356,9 @@ const CMDS: Record<string, Cmd> = {
       if (!m.tac) throw new Oops("战略图的航点以年计，没有行程账；两地之间多少天用 route 命令");
       const s = sceneAt(m, m.range.year), us = m.w.units.filter(u => !who.length || who.includes(u.id) || who.includes(u.名称 || ""));
       if (!us.length) throw new Oops(who.length ? `没有叫「${who.join("、")}」的部队` : "图上没有部队");
-      const rows = us.map(u => ({ 部队: u.名称 || u.id, 行程: (m.w.meta.marchVer ? marchLegs(m.w.meta, s.g, s.roads, u) : unitLegs(m.w.meta, s.g, s.roads, u)).map(L => ({ 从: sayWhen(m, L.a.t), 到: sayWhen(m, L.b.t), 里程km: +L.km.toFixed(1), 需: fmtDur(L.need, m.cal.hpd), 有: fmtDur(L.days, m.cal.hpd), 赶得到: "pace" in L ? L.pace !== "over" : L.ok })) }));
+      const rows = us.map(u => ({ 部队: u.名称 || u.id, 行程: (m.w.meta.marchVer ? marchLegs(m.w.meta, s.g, s.roads, u) : unitLegs(m.w.meta, s.g, s.roads, u)).map(L => ({ 从: sayWhen(m, L.a.t), 到: sayWhen(m, L.b.t), 里程km: +L.km.toFixed(1), 需: L.need == null ? null : fmtDur(L.need, m.cal.hpd), 有: fmtDur(L.days, m.cal.hpd), 赶得到: "pace" in L ? L.pace !== "over" : L.ok })) }));
       if (json(o, rows)) return;
-      for (const r of rows) { print(`${r.部队}${r.行程.length ? "" : "　不移动"}`); for (const L of r.行程) print(`  ${L.从} → ${L.到}　${L.里程km} km，要 ${L.需}，给了 ${L.有}${L.赶得到 ? "" : "　赶不到"}`); }
+      for (const r of rows) { print(`${r.部队}${r.行程.length ? "" : "　不移动"}`); for (const L of r.行程) print(`  ${L.从} → ${L.到}　${L.里程km} km，${L.需 == null ? "没填速度，不核时间" : `要 ${L.需}`}，给了 ${L.有}${L.赶得到 ? "" : "　赶不到"}`); }
     }
   },
   date: {
@@ -444,7 +444,7 @@ const CMDS: Record<string, Cmd> = {
   }
 };
 
-const FLAGS = new Set(["json", "force", "quick", "flat", "ui", "land", "replace", "path", "calendar-earth", "real-lon", "modern"]);
+const FLAGS = new Set(["json", "force", "quick", "flat", "ui", "land", "replace", "path", "calendar-earth", "real-lon"]);
 /** 「--键 值」「--键=值」「-o 文件」；不认得的选项当场报错 @throws {Oops} */
 function parseArgs(argv: string[], cmd: Cmd, name: string): { args: string[]; o: Opts } {
   const args: string[] = [], o: Opts = {};

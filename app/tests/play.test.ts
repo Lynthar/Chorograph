@@ -11,7 +11,7 @@ import type { World } from "../src/core/types.ts";
 const TAC = (o: { phases?: number[]; track?: number[]; event?: number } = {}): World => normalizeWorld({
   meta: { 名称: "战", worldModel: "flat", mapKind: "tactical", terrain: "plain", battleYear: 0, tacSpan: [0, 360],
     bbox: { lonMin: 100, lonMax: 101, latMin: 30, latMax: 31 }, ...(o.phases ? { phases: o.phases.map(t => ({ t })) } : {}) },
-  units: o.track ? [{ id: "u", kind: "inf", track: o.track.map((t, i) => ({ t, lon: 100.2 + i / 100, lat: 30.5 })) }] : [],
+  units: o.track ? [{ id: "u", kind: "army", track: o.track.map((t, i) => ({ t, lon: 100.2 + i / 100, lat: 30.5 })) }] : [],
   nodes: o.event != null ? [{ id: "e", type: "event", evtype: "battle", lon: 100.5, lat: 30.5, year: o.event }] : []
 });
 const R = { min: 0, max: 360 };

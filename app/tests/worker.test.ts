@@ -217,21 +217,21 @@ describe("寻路（战术尺度）", () => {
 
 describe("部队（语义）", () => {
   it("unitPos：入场前 null / 航点间插值 / 末点停驻 / until 后离场", () => {
-    const u: Unit = { id: "u", kind: "inf", until: 200, track: [{ t: 100, lon: 100, lat: 30 }, { t: 110, lon: 101, lat: 31 }] };
+    const u: Unit = { id: "u", kind: "army", until: 200, track: [{ t: 100, lon: 100, lat: 30 }, { t: 110, lon: 101, lat: 31 }] };
     assert.strictEqual(unitPos(undefined, u, 99), null);
     assert.deepStrictEqual(unitPos(undefined, u, 105), { lon: 100.5, lat: 30.5, i: 0 });
     assert.deepStrictEqual(unitPos(undefined, u, 150), { lon: 101, lat: 31, i: 1 });
     assert.strictEqual(unitPos(undefined, u, 200), null);
   });
   it("setUnitPoint：同日改写、异日按日戳插入", () => {
-    const u: Unit = { id: "u", kind: "inf", track: [{ t: 100, lon: 100, lat: 30 }] };
+    const u: Unit = { id: "u", kind: "army", track: [{ t: 100, lon: 100, lat: 30 }] };
     setUnitPoint(u, 100, 105, 35);
     assert.deepStrictEqual(u.track, [{ t: 100, lon: 105, lat: 35 }]);
     setUnitPoint(u, 90, 99, 29);
     assert.deepStrictEqual(u.track.map(p => p.t), [90, 100]);
   });
   it("setUnitPoint：同日改写只动坐标——st/facing/兵力/速度/士气全保留（2026-08 审查：原先只捎 st，拖一下位置即静默抹掉存量声明）", () => {
-    const u: Unit = { id: "u", kind: "inf", track: [
+    const u: Unit = { id: "u", kind: "army", track: [
       { t: 100, lon: 100, lat: 30, st: "eng", facing: 45, strength: 8000, speed: 25, morale: 60 } as never] };
     setUnitPoint(u, 100, 105, 35);
     assert.deepStrictEqual(u.track, [
@@ -241,7 +241,7 @@ describe("部队（语义）", () => {
     const world = plainWorld();
     const { grid, roads } = mkGrid(world);
     const kmPerDay = distKm(META, 100.5, 30.5, 101.5, 30.5);   // 走 1 格的里程
-    const u: Unit = { id: "u", kind: "inf", speed: kmPerDay, track: [
+    const u: Unit = { id: "u", kind: "army", speed: kmPerDay, track: [
       { t: 0, lon: 100.5, lat: 30.5 }, { t: 1, lon: 101.5, lat: 30.5 },
       { t: 1.5, lon: 102.5, lat: 30.5 }, { t: 1.7, lon: 103.5, lat: 30.5 }] };
     const legs = unitLegs(META, grid, roads, u);
@@ -249,42 +249,42 @@ describe("部队（语义）", () => {
     /* ⚠ 语义翻转（2026-07 战术特化 P0）：原断言「半天走一格不可达」是 24 小时摊薄的产物——
        半日窗里装得下 8 小时行军＝走完一日配额，militarily 合法；真正的不可达该由更短的窗口触发 */
     assert.strictEqual(legs[1].ok, true, "半日窗内走完一日配额（8 小时行军装得进 12 小时）");
-    assert.ok(Math.abs(legs[1].need - 1 / 3) < 1e-9, "配额内耗时=纯行军时数 km/(3v)");
+    assert.ok(Math.abs(legs[1].need! - 1 / 3) < 1e-9, "配额内耗时=纯行军时数 km/(3v)");
     assert.strictEqual(legs[2].ok, false, "0.2 日（4.8 小时）装不下 8 小时行军");
-    const dup: Unit = { id: "d", kind: "inf", track: [{ t: 5, lon: 100.5, lat: 30.5 }, { t: 5, lon: 100.5, lat: 30.5 }] };
+    const dup: Unit = { id: "d", kind: "army", track: [{ t: 5, lon: 100.5, lat: 30.5 }, { t: 5, lon: 100.5, lat: 30.5 }] };
     assert.strictEqual(unitLegs(META, grid, roads, dup)[0].ok, false, "days=0 恒不可达");
   });
   it("unitLegs：亚日航段的可达按小时速率（v/8 km/时）记账", () => {
     const world = plainWorld();
     const { grid, roads } = mkGrid(world);
     const kmCell = distKm(META, 100.5, 30.5, 101.5, 30.5);
-    const u: Unit = { id: "u2", kind: "inf", speed: 4 * kmCell, track: [   // 配额=4 格/日 → 1 格=2 小时行军
+    const u: Unit = { id: "u2", kind: "army", speed: 4 * kmCell, track: [   // 配额=4 格/日 → 1 格=2 小时行军
       { t: 0, lon: 100.5, lat: 30.5 }, { t: 0.125, lon: 101.5, lat: 30.5 }, { t: 0.1875, lon: 102.5, lat: 30.5 }] };
     const legs = unitLegs(META, grid, roads, u);
-    assert.ok(Math.abs(legs[0].need - 1 / 12) < 1e-9, "1 格=四分之一配额=2 小时行军");
+    assert.ok(Math.abs(legs[0].need! - 1 / 12) < 1e-9, "1 格=四分之一配额=2 小时行军");
     assert.strictEqual(legs[0].ok, true, "3 小时窗装 2 小时行军");
     assert.strictEqual(legs[1].ok, false, "1.5 小时窗装不下 2 小时行军");
     /* 跨日超配额仍走旧公式：需日数=km/v（黄金基准 cav/navy/air 腿全在此域，平价锁定） */
-    const far: Unit = { id: "far", kind: "inf", speed: kmCell, track: [
+    const far: Unit = { id: "far", kind: "army", speed: kmCell, track: [
       { t: 0, lon: 100.5, lat: 30.5 }, { t: 1, lon: 102.5, lat: 30.5 }] };
     const fl = unitLegs(META, grid, roads, far);
-    assert.ok(fl[0].need > 1.9 && !fl[0].ok, "两格/日于一格配额=旧公式超速");
+    assert.ok(fl[0].need! > 1.9 && !fl[0].ok, "两格/日于一格配额=旧公式超速");
   });
   it("unitLegs：逐腿速度取出发航点当时生效的值，未重新声明＝沿用不弹回基线", () => {
     const world = plainWorld();
     const { grid, roads } = mkGrid(world);
     const kmCell = distKm(META, 100.5, 30.5, 101.5, 30.5);
-    const u: Unit = { id: "u3", kind: "linf", speed: kmCell, track: [
+    const u: Unit = { id: "u3", kind: "army", speed: kmCell, track: [
       { t: 0, lon: 100.5, lat: 30.5 },
       { t: 1, lon: 101.5, lat: 30.5, speed: 2 * kmCell },   // 自此腿起提速一倍（强行军）
       { t: 2, lon: 102.5, lat: 30.5 },
       { t: 3, lon: 103.5, lat: 30.5 }] };
     const legs = unitLegs(META, grid, roads, u);
-    assert.ok(Math.abs(legs[0].need - 1 / 3) < 1e-9, "第一腿用部队级基线");
-    assert.ok(Math.abs(legs[1].need - 1 / 6) < 1e-9, "第二腿按出发航点声明的速度记账");
-    assert.ok(Math.abs(legs[2].need - 1 / 6) < 1e-9, "第三腿未重新声明＝沿用提速，不弹回基线");
+    assert.ok(Math.abs(legs[0].need! - 1 / 3) < 1e-9, "第一腿用部队级基线");
+    assert.ok(Math.abs(legs[1].need! - 1 / 6) < 1e-9, "第二腿按出发航点声明的速度记账");
+    assert.ok(Math.abs(legs[2].need! - 1 / 6) < 1e-9, "第三腿未重新声明＝沿用提速，不弹回基线");
     /* 旧档没有航点速度：回溯必空、恒落部队级基线＝腿账逐位不变（黄金基准据此仍成立） */
-    const old: Unit = { id: "old", kind: "linf", speed: kmCell, track: u.track.map(({ t, lon, lat }) => ({ t, lon, lat })) };
+    const old: Unit = { id: "old", kind: "army", speed: kmCell, track: u.track.map(({ t, lon, lat }) => ({ t, lon, lat })) };
     assert.deepStrictEqual(unitLegs(META, grid, roads, old).map(L => L.need), [1 / 3, 1 / 3, 1 / 3]);
   });
 });
@@ -294,10 +294,10 @@ describe("阵形足印与朝向（柱B）", () => {
   const near = (a: number, b: number, eps = 1e-6) => assert.ok(Math.abs(a - b) < eps, `${a} ≈ ${b}`);
 
   it("unitFootKm：无正面＝null（标准框逐位不变）；纵深缺省由正面派生", () => {
-    assert.strictEqual(unitFootKm({ id: "a", kind: "inf", track: [] }), null);
-    assert.strictEqual(unitFootKm({ id: "a", kind: "inf", frontKm: 0, track: [] }), null, "0 视同未设");
-    assert.deepStrictEqual(unitFootKm({ id: "a", kind: "inf", frontKm: 3, track: [] }), { front: 3, depth: 3 / DEPTH_RATIO });
-    assert.deepStrictEqual(unitFootKm({ id: "a", kind: "inf", frontKm: 3, depthKm: 1, track: [] }), { front: 3, depth: 1 });
+    assert.strictEqual(unitFootKm({ id: "a", kind: "army", track: [] }), null);
+    assert.strictEqual(unitFootKm({ id: "a", kind: "army", frontKm: 0, track: [] }), null, "0 视同未设");
+    assert.deepStrictEqual(unitFootKm({ id: "a", kind: "army", frontKm: 3, track: [] }), { front: 3, depth: 3 / DEPTH_RATIO });
+    assert.deepStrictEqual(unitFootKm({ id: "a", kind: "army", frontKm: 3, depthKm: 1, track: [] }), { front: 3, depth: 1 });
   });
 
   it("bearingDeg：正北 0 / 正东 90 / 正南 180；经差按 cos 纬度折算；零长＝null", () => {
@@ -312,7 +312,7 @@ describe("阵形足印与朝向（柱B）", () => {
   });
 
   it("unitFacingAt：显式优先 → 行进方向 → 驻止沿用上一段 → 无从可取或未入场＝null", () => {
-    const u: Unit = { id: "a", kind: "inf", track: [
+    const u: Unit = { id: "a", kind: "army", track: [
       { t: 0, lon: 100, lat: 30 },                  // →正东行进
       { t: 1, lon: 101, lat: 30, facing: 200 },     // 显式朝向（自此生效）
       { t: 2, lon: 101, lat: 31 }                   // 驻止：沿用上一段（正北）
@@ -322,9 +322,9 @@ describe("阵形足印与朝向（柱B）", () => {
     near(unitFacingAt(META, u, 1)!, 200, 1e-9);
     near(unitFacingAt(META, u, 1.5)!, 200, 1e-9, );
     near(unitFacingAt(META, u, 9)!, 0, 1e-9);        // 末航点后驻止＝上一段方位（正北）
-    assert.strictEqual(unitFacingAt(META, { id: "b", kind: "inf", track: [{ t: 0, lon: 100, lat: 30 }] }, 0), null, "单点无从可取＝null（朝向箭头不画）");
+    assert.strictEqual(unitFacingAt(META, { id: "b", kind: "army", track: [{ t: 0, lon: 100, lat: 30 }] }, 0), null, "单点无从可取＝null（朝向箭头不画）");
     assert.strictEqual(unitFacingAt(META, u, -5), null, "未入场＝null");
-    near(unitFacingAt(META, { id: "c", kind: "inf", track: [{ t: 0, lon: 100, lat: 30, facing: -90 }] }, 0)!, 270, 1e-9);
+    near(unitFacingAt(META, { id: "c", kind: "army", track: [{ t: 0, lon: 100, lat: 30, facing: -90 }] }, 0)!, 270, 1e-9);
   });
 
   it("footCornersLL：朝北时前缘在北、正面沿东西；正面/纵深为真实 km", () => {
@@ -349,8 +349,8 @@ describe("阵形足印与朝向（柱B）", () => {
 
   it("unitSpots：足印够宽才成阵位条，否则标准框，都在真实位置", () => {
     const cam: Camera = { lon0: 100, lat0: 30, degPerPx: 0.0004, w: 800, h: 600, flat: false, lonShift: 0 };
-    const bar: Unit = { id: "bar", kind: "inf", frontKm: 4, track: [{ t: 0, lon: 100, lat: 30 }] };
-    const box: Unit = { id: "box", kind: "cav", track: [{ t: 0, lon: 100, lat: 30 }] };
+    const bar: Unit = { id: "bar", kind: "army", frontKm: 4, track: [{ t: 0, lon: 100, lat: 30 }] };
+    const box: Unit = { id: "box", kind: "recon", track: [{ t: 0, lon: 100, lat: 30 }] };
     const sp = unitSpots(cam, META, plainWorld({ units: [bar, box] }), 0);
     assert.ok(sp[0].foot, "正面 4km 在 0.0004°/px 下远超阈值＝阵位条");
     assert.strictEqual(sp[1].foot, null, "未设正面＝标准框");
@@ -363,7 +363,7 @@ describe("阵形足印与朝向（柱B）", () => {
 
   it("pickUnit：阵位条按条内判中（条心胜过邻框边缘），条外不中", () => {
     const cam: Camera = { lon0: 100, lat0: 30, degPerPx: 0.0004, w: 800, h: 600, flat: false, lonShift: 0 };
-    const bar: Unit = { id: "bar", kind: "inf", frontKm: 4, track: [{ t: 0, lon: 100, lat: 30, facing: 0 }] };
+    const bar: Unit = { id: "bar", kind: "army", frontKm: 4, track: [{ t: 0, lon: 100, lat: 30, facing: 0 }] };
     const world2 = plainWorld({ units: [bar] });
     const [cx, cy] = project(cam, 100, 30);
     assert.strictEqual(pickUnit(cam, META, world2, 0, cx, cy)!.u.id, "bar", "条心命中");
@@ -407,11 +407,11 @@ describe("寻路 Worker 协议", () => {
     const st: RouteCtx = {};
     assert.deepStrictEqual(handleRouteMsg(st, { t: "route", id: 1, A: { lon: 100.5, lat: 30.5 }, B: { lon: 104.5, lat: 30.5 }, arm: "land" }),
       { t: "route", id: 1, res: null });
-    assert.deepStrictEqual(handleRouteMsg(st, { t: "legs", id: 2, unit: { id: "u", kind: "inf", track: [] } }),
+    assert.deepStrictEqual(handleRouteMsg(st, { t: "legs", id: 2, unit: { id: "u", kind: "army", track: [] } }),
       { t: "legs", id: 2, legs: null });
     assert.deepStrictEqual(handleRouteMsg(st, { t: "marchRoute", id: 3, A: { lon: 100.5, lat: 30.5 }, B: { lon: 104.5, lat: 30.5 }, arm: "land" }),
       { t: "marchRoute", id: 3, res: null });
-    assert.deepStrictEqual(handleRouteMsg(st, { t: "march", id: 4, unit: { id: "u", kind: "inf", track: [] } }),
+    assert.deepStrictEqual(handleRouteMsg(st, { t: "march", id: 4, unit: { id: "u", kind: "army", track: [] } }),
       { t: "march", id: 4, legs: null });
   });
   it("ctx 后 route/legs 与直调 core 一致；roads 数组形式自动还原 Set", () => {
@@ -421,7 +421,7 @@ describe("寻路 Worker 协议", () => {
     const viaProto = handleRouteMsg(st, { t: "route", id: 7, A, B, arm: "land" });
     const direct = computeRoute(META, grid, roads, world, 3100, A, B, "land");
     assert.deepStrictEqual(viaProto, { t: "route", id: 7, res: direct });
-    const u: Unit = { id: "u", kind: "cav", track: [{ t: 0, lon: 100.5, lat: 30.5 }, { t: 3, lon: 104.5, lat: 30.5 }] };
+    const u: Unit = { id: "u", kind: "recon", track: [{ t: 0, lon: 100.5, lat: 30.5 }, { t: 3, lon: 104.5, lat: 30.5 }] };
     assert.deepStrictEqual(handleRouteMsg(st, { t: "legs", id: 8, unit: u }),
       { t: "legs", id: 8, legs: unitLegs(META, grid, roads, u) });
     assert.deepStrictEqual(handleRouteMsg(st, { t: "marchRoute", id: 9, A, B, arm: "land" }),
@@ -437,7 +437,7 @@ describe("寻路 Worker 协议", () => {
     handleRouteMsg(st, { t: "ctx", meta: META, roads: [], world: noRoad, yearNow: 3100 });
     assert.strictEqual(st.grid, grid);
     assert.strictEqual(st.world, noRoad);
-    const u: Unit = { id: "u", kind: "cav", track: [{ t: 0, lon: 100.5, lat: 30.5 }, { t: 3, lon: 104.5, lat: 30.5 }] };
+    const u: Unit = { id: "u", kind: "recon", track: [{ t: 0, lon: 100.5, lat: 30.5 }, { t: 3, lon: 104.5, lat: 30.5 }] };
     assert.deepStrictEqual(handleRouteMsg(st, { t: "legs", id: 9, unit: u }),
       { t: "legs", id: 9, legs: unitLegs(META, grid, new Set(), u) });
   });
@@ -1285,11 +1285,11 @@ describe("腿账读到 (0,1) 区间的航点速度（写端允许的正小数不
     const world = plainWorld();
     const { grid, roads } = mkGrid(world);
     const a = { lon: 100.5, lat: 30.5 }, b = { lon: 100.5 + 0.0064, lat: 30.5 };
-    const viaTrack: Unit = { id: "u", kind: "inf", speed: 30, track: [{ t: 0, ...a, speed: 0.5 } as never, { t: 1, ...b }] };
-    const viaBase: Unit = { id: "v", kind: "inf", speed: 0.5, track: [{ t: 0, ...a }, { t: 1, ...b }] };
+    const viaTrack: Unit = { id: "u", kind: "army", speed: 30, track: [{ t: 0, ...a, speed: 0.5 } as never, { t: 1, ...b }] };
+    const viaBase: Unit = { id: "v", kind: "army", speed: 0.5, track: [{ t: 0, ...a }, { t: 1, ...b }] };
     const [lt] = unitLegs(META, grid, roads, viaTrack), [lb] = unitLegs(META, grid, roads, viaBase);
     assert.strictEqual(lt.ok, lb.ok, "航点声明与部队基线同值＝同结论");
-    assert.ok(Math.abs(lt.need - lb.need) < 1e-9, "耗时同式");
+    assert.ok(Math.abs(lt.need! - lb.need!) < 1e-9, "耗时同式");
     assert.strictEqual(lt.ok, false, "0.64 km 按 0.5 km/日要一天多");
   });
 });

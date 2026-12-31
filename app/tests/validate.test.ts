@@ -105,7 +105,7 @@ const CASES: Record<string, { w: unknown; fatal?: string[]; warnings?: string[] 
   "坐标与公里量大得离谱、星球标定越出值域：各说各的，按边上算": {
     w: { meta: { planetRadiusKm: 1e12, kmPerDeg: 1e-9 }, nodes: [{ id: "a", type: "city", 名称: "甲", lon: 1e20, lat: 1, radiusKm: 2e9, ranges: [{ km: 3 }, { km: 1e300 }] }, { id: "b", type: "event", lon: 1e6, lat: -1e6, radiusKm: 1e9,
         ops: [{ kind: "attack", pts: [[1e7, 1], [2, -1e9], [3, 3]] }] }],
-      edges: [{ type: "wall", pts: [[1, 1], [2, 1e30]] }], units: [{ id: "u", kind: "linf", vision: 1e10, track: [{ t: 1, lon: -1e8, lat: 1, frontKm: 1e10 }] }] },
+      edges: [{ type: "wall", pts: [[1, 1], [2, 1e30]] }], units: [{ id: "u", kind: "army", vision: 1e10, track: [{ t: 1, lon: -1e8, lat: 1, frontKm: 1e10 }] }] },
     warnings: [
       "meta.planetRadiusKm|星球半径须在 100–500000 km 之间（现为 1000000000000），按 500000 km 计",
       "meta.kmPerDeg|每度里程须在 1–100000 km 之间（现为 1e-9），按 1 km 计",
@@ -122,7 +122,7 @@ const CASES: Record<string, { w: unknown; fatal?: string[]; warnings?: string[] 
   "时刻大得离谱：时段钳到边上，别的当没写": {
     w: { meta: { battleYear: -1e300, tacSpan: [0, 1e300], span: [0, 1e300], phases: [{ t: 1e300 }, { t: "10", 名称: "二" }, { t: null }, { t: "" }, 7, { t: 3 }] }, factions: [{ id: "f", paint: [{ cells: [], until: 1e300 }] }],
       nodes: [{ id: "a", type: "event", lon: 1, lat: 1, year: 1e300, owners: [{ since: -1e300, until: 9999 }], ops: [{ kind: "attack", pts: [[1, 1], [2, 2]], since: 2e13 }] }], edges: [],
-      units: [{ id: "u", kind: "linf", track: [{ t: "1e300", lon: 1, lat: 1 }, { t: 1e13, lon: 1, lat: 1 }] }], heightOverrides: [{ lon: 1, lat: 1, dh: 1, until: 1e300 }],
+      units: [{ id: "u", kind: "army", track: [{ t: "1e300", lon: 1, lat: 1 }, { t: 1e13, lon: 1, lat: 1 }] }], heightOverrides: [{ lon: 1, lat: 1, dh: 1, until: 1e300 }],
       baseOverrides: { terrain: [{ lon: 1, lat: 1, t: "hill", since: -2e13 }, { lon: 1, lat: 1, t: 3 }] } },
     warnings: [
       "meta.span|时间轴的起止超出 ±10 万亿，打开时将被丢弃，范围按内容定",
@@ -144,7 +144,7 @@ const CASES: Record<string, { w: unknown; fatal?: string[]; warnings?: string[] 
   },
   "该是文本的不是文本": {
     w: { meta: { phases: {} }, factions: [{ id: "f", 名称: 3, link: {} }], nodes: [{ id: "a", type: "city", lon: 1, lat: 1, 名称: 1812, link: true }], edges: [{ type: "wall", pts: [[1, 1], [2, 2]], 名称: ["x"] }],
-      units: [{ id: "u", kind: "linf", 名称: 20 }], decor: [{ id: "d", lon: 1, lat: 1 }, { id: "e", kind: 7, lon: 1, lat: 1 }, { kind: "怪", lon: 1e20, lat: 1 }],
+      units: [{ id: "u", kind: "army", 名称: 20 }], decor: [{ id: "d", lon: 1, lat: 1 }, { id: "e", kind: 7, lon: 1, lat: 1 }, { kind: "怪", lon: 1e20, lat: 1 }],
       terrainOverrides: [{ lon: 1, lat: 1, t: 3 }, { lon: 1, lat: 1, t: ["hill"] }, { lon: 1, lat: 1 }] },
     warnings: [
       "meta.phases|相位不是数组，打开时将被丢弃",
@@ -232,7 +232,7 @@ const CASES: Record<string, { w: unknown; fatal?: string[]; warnings?: string[] 
     ]
   },
   "部队与独立的线（线排在部队之后）": {
-    w: { meta: {}, nodes: [], units: [{ id: "u", kind: "linf", faction: "无" }, { id: "u", kind: "linf" }],
+    w: { meta: {}, nodes: [], units: [{ id: "u", kind: "army", faction: "无" }, { id: "u", kind: "army" }],
       ops: [{ kind: "trail", pts: "x" }, { kind: "trail", pts: [[1, 1], [2, 2]] }] },
     warnings: [
       "units[0].faction|引用了不存在的派系「无」",

@@ -33,7 +33,7 @@ function mkCtx(): { ctx: ShellCtx; seen: Seen } {
   return { ctx, seen };
 }
 /** 平原小战术图：hop＝航点（时刻, 经度），同一纬度上东西走 */
-const U = (id: string, ...hop: [number, number][]) => ({ id, 名称: id, kind: "inf", track: hop.map(([t, lon]) => ({ t, lon, lat: 30.1 })) });
+const U = (id: string, ...hop: [number, number][]) => ({ id, 名称: id, kind: "army", track: hop.map(([t, lon]) => ({ t, lon, lat: 30.1 })) });
 const W = (units: object[], meta: object = {}): World => normalizeWorld({
   meta: { 名称: "战", worldModel: "flat", kmPerDeg: 111.19, terrain: "plain", mapKind: "tactical", bbox: { lonMin: 100, lonMax: 100.2, latMin: 30, latMax: 30.2 }, ...meta }, units
 });

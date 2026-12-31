@@ -127,4 +127,4 @@ export const tacWorld = (over: object = {}, meta: object = {}): object => ({
   nodes: [], factions: [], edges: [], units: [], ...structuredClone(over)   // 世界是原地改的：几个用例共用一份夹具会串
 });
 export const city = (id: string, lon: number, lat: number, over: object = {}): object => ({ id, 名称: id, type: "city", lon, lat, ...over });
-export const unit = (id: string, lon: number, lat: number, over: object = {}): object => ({ id, 名称: id, kind: "linf", arm: "land", strength: 1000, track: [{ t: 0, lon, lat }], ...over });
+export const unit = (id: string, lon: number, lat: number, over: object = {}): object => ({ id, 名称: id, kind: "army", arm: "land", strength: 1000, track: [{ t: 0, lon, lat }], ...over });

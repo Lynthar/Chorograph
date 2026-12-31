@@ -1,7 +1,7 @@
 /* 领域常量（自 v0.14 index.html 原样迁移；黄金基准测试与旧实现深度比对——
    改这里的任何数值都是行为变更，须先想清楚旧存档兼容）。 */
 import { tget } from "./util.ts";
-import type { Arm, Climate, Ecotype, Landform, MarkShape, NoteMark, Op, TerrainId, WorldNode } from "./types.ts";
+import type { Arm, Climate, Ecotype, GearType, Landform, MarkShape, NoteMark, Op, TerrainId, WorldNode } from "./types.ts";
 
 /** 水陆判据：高程低于所在格水面 − WATER_EPS 即水（视线判定与侵蚀的陆地下限读它；着色器与 CPU 瓦片写的是字面 0.02，要改一起改） */
 export const WATER_EPS = 0.02;
@@ -81,17 +81,15 @@ export const LAYERS: LayerDef[] = [
   { id: "units", 名: "军事·部队(兵棋)", on: true },
   { id: "ranges", 名: "军事·火力射程", on: true, tacOnly: true },
   /* 视野（v0.15 新增，平价白名单）：部队侦察/瞭望半径点线圈 */
-  { id: "vision", 名: "军事·视野范围", on: true, tacOnly: true },
-  /* 雷达覆盖（2026-09-09 视域第二批，平价白名单）：现代战术图（meta.period）才画、层面板才出行 */
-  { id: "radar", 名: "军事·雷达覆盖", on: true, tacOnly: true }
+  { id: "vision", 名: "军事·视野范围", on: true, tacOnly: true }
 ];
 export const PRESETS: Record<string, Record<string, 1>> = {
   "政治": { terrain: 1, politics: 1, range: 1, road: 1, rail: 1, nodes: 1, labels: 1, notes: 1 },
-  "军事": { terrain: 1, politics: 1, range: 1, road: 1, rail: 1, river: 1, wall: 1, nodes: 1, labels: 1, notes: 1, events: 1, arrows: 1, units: 1, ranges: 1, vision: 1, radar: 1 },
+  "军事": { terrain: 1, politics: 1, range: 1, road: 1, rail: 1, river: 1, wall: 1, nodes: 1, labels: 1, notes: 1, events: 1, arrows: 1, units: 1, ranges: 1, vision: 1 },
   "经济": { terrain: 1, road: 1, rail: 1, river: 1, trade: 1, range: 1, nodes: 1, labels: 1, notes: 1 },
   "地理": { terrain: 1, contour: 1, spots: 1, decor: 1, graticule: 1, river: 1, range: 1, nodes: 1, labels: 1, notes: 1 },
-  "战术": { terrain: 1, contour: 1, spots: 1, decor: 1, road: 1, rail: 1, river: 1, wall: 1, range: 1, nodes: 1, labels: 1, notes: 1, events: 1, arrows: 1, units: 1, ranges: 1, vision: 1, radar: 1 },   // contour: 战场地文=棱线/凹路,等高线即战术图的骨架（2026-07 特化 P0 白名单）；wall=柱B 同批白名单
-  "全部": { terrain: 1, contour: 1, spots: 1, decor: 1, graticule: 1, politics: 1, range: 1, road: 1, rail: 1, river: 1, trade: 1, wall: 1, nodes: 1, labels: 1, notes: 1, events: 1, arrows: 1, units: 1, ranges: 1, vision: 1, radar: 1 }
+  "战术": { terrain: 1, contour: 1, spots: 1, decor: 1, road: 1, rail: 1, river: 1, wall: 1, range: 1, nodes: 1, labels: 1, notes: 1, events: 1, arrows: 1, units: 1, ranges: 1, vision: 1 },   // contour: 战场地文=棱线/凹路,等高线即战术图的骨架（2026-07 特化 P0 白名单）；wall=柱B 同批白名单
+  "全部": { terrain: 1, contour: 1, spots: 1, decor: 1, graticule: 1, politics: 1, range: 1, road: 1, rail: 1, river: 1, trade: 1, wall: 1, nodes: 1, labels: 1, notes: 1, events: 1, arrows: 1, units: 1, ranges: 1, vision: 1 }
 };
 
 /* 地点类型（11 类）→ 记号。rank 控制随缩放显隐：0=永远可见…4=贴近才见 */
@@ -249,11 +247,8 @@ export const UNIT_STATUS: Record<string, { 名: string; color: string; old?: tru
 export const OP_KIND: Record<Op["kind"], { icon: string; 名: string }> = {
   attack: { icon: "⚔", 名: "攻势线" }, defense: { icon: "🛡", 名: "防线" }, trail: { icon: "〰", 名: "轨迹" }, supply: { icon: "📦", 名: "补给线" }, fire: { icon: "💥", 名: "开火线" }
 };
-/** 战场记号（标注的 mark 键）：留在地上的事，与挂在部队角上、跟着部队走的状态分开。modern＝只在现代图的清单里出 */
-export const NOTE_MARKS: Record<NoteMark, { 名: string; modern?: true }> = { fire: { 名: "起火" }, sunk: { 名: "沉没" }, death: { 名: "阵亡" }, strike: { 名: "轰炸", modern: true } };
-/** 清单里列哪些记号；当前就是它（cur）时照列，否则「什么都不改就保存」会把它换掉 */
-export const noteMarkChoices = (modern: boolean, cur?: string | null): [NoteMark, string][] =>
-  (Object.keys(NOTE_MARKS) as NoteMark[]).filter(k => !NOTE_MARKS[k].modern || modern || k === cur).map(k => [k, NOTE_MARKS[k].名]);
+/** 战场记号（标注的 mark 键）：留在地上的事，与挂在部队角上、跟着部队走的状态分开 */
+export const NOTE_MARKS: Record<NoteMark, { 名: string }> = { fire: { 名: "起火" }, sunk: { 名: "沉没" }, death: { 名: "阵亡" }, strike: { 名: "轰炸" } };
 /** 地点在卡片、搜索与提示里的称呼：没写字的战场记号报记号名 */
 export const nodeTitle = (n: WorldNode): string => n.名称 || tget(NOTE_MARKS, n.mark)?.名 || n.id;
 /** 事件点已经有自己的战术图：记号上的角标、卡片与表单同读 */
@@ -267,90 +262,24 @@ export const ARR_L: readonly [number, number] = [0.5, 3], ARR_W: readonly [numbe
 /** 作战线的粗细（px）：悬浮框滑杆的两端。存档里粗过上端的收到上端，比下端细的照收（轨迹常写 0.8） */
 export const OP_W: readonly [number, number] = [1, 8];
 
-/* 兵棋部队兵种预设（符号/默认速度/默认移动方式）。
-   2026-07-30 整表换代为通用十三类，2026-07-31 加「运输」＝十四类。表的次序即表单下拉次序：
-   陆战主力（轻重步/轻重骑）→ 远程 → 后勤 → 运输 → 非陆行（舰船/飞行）→ 侦察 → 重型装备 →
-   兜底三档（合成/特殊/指挥）。字形沿北约兵棋式几何符号、轻重成对（✕⊠、╱╳）；「帅」用汉字是既定理由：
-   单位框字形走 system-ui 粗体，汉字跨平台恒定、不入 emoji 表现摇摆。
-   ⚠ arm 只是**默认移动方式**——Unit.arm 可显式覆写且优先（unitArm），但表单只对 armOptional 的兵种
-   给这一行（骑兵肯定陆行、舰船肯定水行）。
-   `noFire` = 该兵种无远程投射能力（步/骑/后勤/侦察），火力圈对它们一律不成立：判据收在 unitFireKm
-   一处，渲染/拾取/手柄/图例/表单全部随之，别在消费端各写一份。 */
-export const UNIT_KINDS: Record<string, { 名: string; glyph: string; v: number; arm: Arm; noFire?: boolean }> = {
-  linf:  { 名: "轻步兵", glyph: "✕", v: 30, arm: "land", noFire: true },
-  hinf:  { 名: "重步兵", glyph: "⊠", v: 24, arm: "land", noFire: true },
-  lcav:  { 名: "轻骑兵", glyph: "╱", v: 60, arm: "land", noFire: true },
-  hcav:  { 名: "重骑兵", glyph: "╳", v: 45, arm: "land", noFire: true },
-  rng:   { 名: "远程部队", glyph: "⌒", v: 30, arm: "land" },
-  log:   { 名: "后勤部队", glyph: "▭", v: 20, arm: "land", noFire: true },
-  trans: { 名: "运输", glyph: "▤", v: 20, arm: "land", noFire: true },
-  navy:  { 名: "舰船", glyph: "≈", v: 35, arm: "water" },
-  air:   { 名: "飞行部队", glyph: "▲", v: 200, arm: "air" },
-  scout: { 名: "侦察", glyph: "◇", v: 75, arm: "land", noFire: true },
-  siege: { 名: "重型装备", glyph: "◎", v: 15, arm: "land" },
-  comb:  { 名: "合成部队", glyph: "⊕", v: 24, arm: "land" },
-  spec:  { 名: "特殊", glyph: "✦", v: 30, arm: "land" },
-  cmd:   { 名: "指挥", glyph: "帅", v: 60, arm: "land" }
+/* 兵种六类：只定移动方式与陆行的默认速度，具体是什么部队由装备类型、型号与名字说。
+   arm 有值＝移动方式由它定；缺＝表单里自己选（缺省陆行）。v 只对陆行成立（km/日）：水行与飞行跨时代差几十倍，不给缺省，没填就不核对行程 */
+export interface UnitKindDef { 名: string; glyph: string; v?: number; arm?: Arm }
+export const UNIT_KINDS: Record<string, UnitKindDef> = {
+  army:     { 名: "陆军", glyph: "陆", v: 30, arm: "land" },
+  fleet:    { 名: "海军", glyph: "海", arm: "water" },
+  airforce: { 名: "空军", glyph: "空", arm: "air" },
+  recon:    { 名: "侦察", glyph: "侦", v: 60 },
+  hq:       { 名: "指挥", glyph: "帅", v: 60 },
+  supply:   { 名: "后勤", glyph: "勤", v: 20 }
+};
+/** 装备类型（Unit.gearT）：哪种部队都能选，型号另填在 Unit.gear。表的次序即表单下拉次序 */
+export const GEAR_TYPES: Record<GearType, string> = {
+  armor: "装甲载具", vehicle: "地面载具", amphib: "水陆两栖载具", ship: "舰船", aircraft: "飞行器", fires: "火力输出"
 };
 
-/* 现代兵种（2026-09-10 用户给的清单；`meta.period==="modern"` 的战术图用这张表）。
-   ⚠ **另立一张表，古代 UNIT_KINDS 被平价基线逐位锁着，一个字都不许动**；两表键不相交，
-   查表一律走合表 ALL_KINDS（按 id 解析，与时代无关）——时代只决定表单下拉给哪张清单。
-   `v` 是行军速度 km/日（舰船按 15~20 节折算、航空器按一次出动的转场量级）；`noFire` 同古代表之义。 */
-export const MODERN_KINDS: Record<string, { 名: string; glyph: string; v: number; arm: Arm; noFire?: boolean }> = {
-  /* 陆军 */
-  mcomb:  { 名: "合成部队",     glyph: "合", v: 100, arm: "land" },
-  minf:   { 名: "轻步兵",       glyph: "步", v: 40,  arm: "land" },
-  mmech:  { 名: "机械化步兵",   glyph: "机", v: 150, arm: "land" },
-  marmor: { 名: "装甲部队",     glyph: "甲", v: 150, arm: "land" },
-  mart:   { 名: "火炮部队",     glyph: "炮", v: 100, arm: "land" },
-  maa:    { 名: "防空部队",     glyph: "防", v: 100, arm: "land" },
-  mavn:   { 名: "陆军航空兵",   glyph: "旋", v: 600, arm: "air" },
-  mmsl:   { 名: "导弹部队",     glyph: "弹", v: 80,  arm: "land" },
-  meng:   { 名: "工兵部队",     glyph: "工", v: 80,  arm: "land", noFire: true },
-  /* 空军 */
-  mftr:   { 名: "战斗机",       glyph: "歼", v: 1500, arm: "air" },
-  mbmb:   { 名: "轰炸机",       glyph: "轰", v: 2000, arm: "air" },
-  mawc:   { 名: "预警机",       glyph: "警", v: 1200, arm: "air", noFire: true },
-  mtkr:   { 名: "加油机",       glyph: "油", v: 1200, arm: "air", noFire: true },
-  muav:   { 名: "无人机",       glyph: "无", v: 1000, arm: "air" },
-  /* 海军 */
-  mcv:    { 名: "航空母舰",     glyph: "航", v: 700, arm: "water" },
-  mddg:   { 名: "驱逐舰",       glyph: "驱", v: 800, arm: "water" },
-  mbb:    { 名: "战列舰",       glyph: "列", v: 600, arm: "water" },
-  mcg:    { 名: "巡洋舰",       glyph: "巡", v: 750, arm: "water" },
-  mffg:   { 名: "护卫舰",       glyph: "护", v: 700, arm: "water" },
-  mpgg:   { 名: "导弹艇",       glyph: "艇", v: 900, arm: "water" },
-  mpat:   { 名: "巡逻舰",       glyph: "逻", v: 700, arm: "water" },
-  mssbn:  { 名: "战略核潜艇",   glyph: "核", v: 600, arm: "water" },
-  mssn:   { 名: "攻击核潜艇",   glyph: "攻", v: 750, arm: "water" },
-  mssk:   { 名: "常规潜艇",     glyph: "潜", v: 400, arm: "water" },
-  mlha:   { 名: "两栖攻击舰",   glyph: "栖", v: 600, arm: "water" },
-  mlst:   { 名: "登陆舰",       glyph: "登", v: 500, arm: "water" },
-  msup:   { 名: "补给舰",       glyph: "补", v: 550, arm: "water", noFire: true },
-  moil:   { 名: "油船",         glyph: "燃", v: 500, arm: "water", noFire: true },
-  mhosp:  { 名: "医疗船",       glyph: "医", v: 500, arm: "water", noFire: true },
-  mmcm:   { 名: "扫雷舰",       glyph: "扫", v: 350, arm: "water" }
-};
-/** 合表：兵种查表的唯一入口（两表键不相交，按 id 解析与时代无关）。时代只决定表单下拉给哪张清单，
-    否则把地图改回古代就会让现代部队的符号、速度、移动方式集体失效。 */
-export const ALL_KINDS: Record<string, { 名: string; glyph: string; v: number; arm: Arm; noFire?: boolean }> =
-  { ...UNIT_KINDS, ...MODERN_KINDS };
-
-/* 火力缺省按兵种（2026-09-10）：缺 `Unit.fire` 时查这里——在表内＝直射（视线），不在＝曲射（弹道）。
-   古代兵种一个都不在表内＝缺键仍是曲射，旧档逐位不变（2026-09-09 拍板未破）。⚠ 另立一张表，
-   不给平价逐位比对的 UNIT_KINDS 加字段；判据只在 core/units.unitFireDirect 一处。 */
-export const FIRE_DIRECT_KIND = new Set(["minf", "mmech", "marmor", "maa", "mavn", "mftr", "muav", "mpat", "mlst", "mmcm"]);
-
-/* 观察高度缺省（米）：兵种未列者取 EYE_M（站立的人）；舰船按桅顶／舰桥瞭望，装甲与防空按车顶。另立一张表，
-   不给平价逐位比对的 UNIT_KINDS 加字段（同 ARM_OPT_KINDS 之规）；判据只在 core/units.unitEyeM 一处。 */
-export const EYE_M = 2;
-export const EYE_M_KIND: Record<string, number> = {
-  navy: 15,
-  mmech: 2.5, marmor: 2.5, maa: 3,
-  mcv: 40, mddg: 20, mbb: 25, mcg: 22, mffg: 18, mpgg: 8, mpat: 10,
-  mssbn: 8, mssn: 8, mssk: 8, mlha: 30, mlst: 12, msup: 18, moil: 18, mhosp: 18, mmcm: 10
-};
+/** 观察高度缺省（米）：站立的人；水行的按桅顶、舰桥。判据只在 core/units.unitEyeM 一处 */
+export const EYE_M = 2, EYE_M_WATER = 15;
 /* 地点的观察高度缺省（米）：城楼、望楼、炮台胸墙；未列者取 EYE_M。另立一张表，不给平价锁定的 NODE_STYLE
    加字段；判据只在 core/units.nodeEyeM 一处。 */
 export const EYE_M_NODE: Record<string, number> = { fortress: 10, camp: 3, battery: 5, radarsite: 10 };
@@ -362,32 +291,8 @@ export const VANTAGE_M = 100;
 export const VANTAGE_GAIN_M = 1;
 /** 曲射缺省射角（度）：最大射程射角，弹道最高点＝射程的四分之一 */
 export const ARC_DEG = 45;
-/** 雷达缺省：天线高度 / 假定目标高度（米，低空） */
-export const RADAR_M = 10;
-export const RADAR_TGT_M = 100;
-/** 时代显示名（设置项「时代」；数据键 meta.period 缺键＝古代） */
-export const PERIOD_NAME = { ancient: "古代", modern: "现代" } as const;
 /* 移动方式（旧称「军种」，数据键仍是 Arm/u.arm＝存档兼容）显示名：检查器卡片与部队表单同源，免两处漂移 */
 export const ARM_NAME: Record<Arm, string> = { land: "陆行", water: "水行", air: "飞行" };
-
-/* 移动方式可选的兵种（2026-07-31 用户点单）：步/骑/远程/合成/重型/舰船/飞行的移动方式由本体决定
-   （骑兵肯定陆行、舰船肯定水行），给个选项只是噪音；只有编制上真有陆运/水运/空运之分的
-   后勤·运输·侦察·特殊·指挥才出这一行。⚠ 另立一张表，不给平价逐位比对的 UNIT_KINDS 加字段
-   （同 NODE_CATS 之规）；判据只此一处，表单显隐与 applyUnitForm 的删键同走它。 */
-export const ARM_OPT_KINDS = ["log", "trans", "scout", "spec", "cmd"];
-export function armOptional(kind: string): boolean { return ARM_OPT_KINDS.includes(kind); }
-
-/* 旧兵种迁移（旧存档/导入自动升级，同 LEGACY_TYPE 之例）：navy/scout/siege/cmd/**air** 五键原样存活
-   （air 旧名「飞舟」，新表的「飞行部队」同键同字形同速度同军种＝旧档逐位不变），其余在此改嫁。
-   ⚠ 记下旧速度档与旧军种：新键的 v/arm 与旧值不同者（mage 150·飞行），由 normalizeWorld 就地落成显式
-   speed/arm——否则旧档的行军账房会因换表凭空变快变慢，而账房是本工具的立身之本。 */
-export const LEGACY_KIND: Record<string, { to: string; v: number; arm: Arm }> = {
-  inf:  { to: "linf", v: 30, arm: "land" },
-  cav:  { to: "lcav", v: 60, arm: "land" },
-  bow:  { to: "rng", v: 30, arm: "land" },
-  sup:  { to: "log", v: 20, arm: "land" },
-  mage: { to: "spec", v: 150, arm: "air" }
-};
 
 /* 地形 → 示意高程 / 自然色阶（渲染层）。
    ⚠ forest/desert 取平原值＝两轴模型下**生态不带高程**（同见 ECO.elevBias）：分类器里森林/荒漠

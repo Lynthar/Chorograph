@@ -4,7 +4,7 @@
 import { CERTAINTY, CERTAINTY_ORDER, EDGE_STYLE, hasTacMap, MARK_SHAPES, NODE_STYLE, NODE_TYPES, NOTE_MARKS, OP_KIND, UNIT_STATUS } from "../core/constants.ts";
 import { activeAt, headsAt, opVisibleAt, ownerAt } from "../core/time.ts";
 import { tget } from "../core/util.ts";
-import { isModern, nodeVisionKm, radarKmOf, unitFacingAt, unitFactionAt, unitFireKmAt, unitFootKmAt, unitMainAt, idxAt, unitRadarKmAt, unitShape, unitStateAt, unitVisionKmAt } from "../core/units.ts";
+import { nodeVisionKm, unitFacingAt, unitFactionAt, unitFireKmAt, unitFootKmAt, unitMainAt, idxAt, unitShape, unitStateAt, unitVisionKmAt, zoneFront } from "../core/units.ts";
 import { detectedBy } from "../core/viewshed.ts";
 import type { Camera } from "../core/projection.ts";
 import { drawEdges, drawOp, edgeFaction } from "./edges.ts";
@@ -45,8 +45,7 @@ export function legendItems(world: World, T: number, layers?: Record<string, boo
   const ringed = (open: boolean, u: (u: Unit) => boolean, n: (n: WorldNode) => boolean) => open ? { units: here.filter(u), nodes: nodes.filter(n) } : { units: [], nodes: [] };
   const ring: Record<RingKind, { units: Unit[]; nodes: WorldNode[] }> = {
     fire: ringed(on("ranges"), u => unitFireKmAt(u, T) > 0, n => (n.ranges || []).some(r => +r.km > 0)),
-    vision: ringed(on("vision"), u => unitVisionKmAt(u, T) > 0, n => nodeVisionKm(n) > 0),
-    radar: ringed(on("radar") && isModern(meta), u => unitRadarKmAt(u, T) > 0, n => radarKmOf(n) > 0)
+    vision: ringed(on("vision"), u => unitVisionKmAt(u, T) > 0, n => nodeVisionKm(n) > 0)
   };
   const rings = Object.values(ring), pinned = on("notes") ? nodes.filter(n => pinnedAt(n, T)) : [];
   const whose = new Set<string | null | undefined>([
@@ -66,7 +65,7 @@ export function legendItems(world: World, T: number, layers?: Record<string, boo
     tacEv: types.has("event") && nodes.some(hasTacMap),
     edges: Object.keys(EDGE_STYLE).filter(t => edges.some(e => e.type === t)),
     ops: (Object.keys(OP_KIND) as Op["kind"][]).filter(k => opsNow.some(o => o.kind === k)),
-    foot: live.some(u => unitFootKmAt(u, T)) ? isModern(meta) ? "zone" as const : "line" as const : null,
+    foot: live.some(u => unitFootKmAt(u, T)) ? zoneFront(meta) ? "zone" as const : "line" as const : null,
     arrow: live.some(u => unitFacingAt(meta, u, T) != null),
     rings: (Object.keys(ring) as RingKind[]).filter(k => ring[k].units.length + ring[k].nodes.length),
     detect: live.some(u => detectedBy(seen.detect?.get(u.id)).length > 0),
@@ -118,7 +117,7 @@ export function legendRows(it: ReturnType<typeof legendItems>, full: boolean): L
       g.strokeStyle = g.fillStyle = UNIT_GREY; g.lineWidth = 2; g.beginPath(); g.moveTo(3, ROW / 2); g.lineTo(13, ROW / 2); g.stroke();
       g.beginPath(); g.moveTo(20, ROW / 2); g.lineTo(12, ROW / 2 - 4.5); g.lineTo(12, ROW / 2 + 4.5); g.closePath(); g.fill();
     }));
-    if (it.foot) add("foot:" + it.foot, it.foot === "zone" ? "方框：防区" : "粗线：阵形的正面", (g, x, y) =>
+    if (it.foot) add("foot:" + it.foot, it.foot === "zone" ? "方框：防区" : "粗线：前沿线", (g, x, y) =>
       drawBarBody(g, [[x + 1, y - 4], [x + 19, y - 4], [x + 19, y + 5], [x + 1, y + 5]], UNIT_GREY, null, false, it.foot === "line", 1));
   }
   for (const k of it.marks) add("m:" + k, NOTE_MARKS[k].名, (g, x, y) => drawNoteMark(g, k, x + 8, y, UNIT_GREY, 6.5));
@@ -127,7 +126,7 @@ export function legendRows(it: ReturnType<typeof legendItems>, full: boolean): L
       g.beginPath(); g.arc(cx, y, 8, 0, 7); if (fill) { g.fillStyle = "rgba(107,107,107,.12)"; g.fill(); }
       g.strokeStyle = UNIT_GREY; g.lineWidth = 1.2; g.setLineDash(dash); g.stroke(); g.setLineDash([]);
     };
-    /* 三种圈：虚线是半径，里头实线围着够得着的地方（被地形挡住的缺一角）；选中的火力圈在那里画斜纹 */
+    /* 两种圈：虚线是半径，里头实线围着够得着的地方（被地形挡住的缺一角）；选中的火力圈在那里画斜纹 */
     const reach = (k: RingKind): LegendRow["draw"] => (g, x, y) => {
       const cx = x + 10;
       dashed(g, cx, y, RING_DASH[k]);
@@ -137,7 +136,7 @@ export function legendRows(it: ReturnType<typeof legendItems>, full: boolean): L
       if (k === "fire") { g.clip(); g.beginPath(); for (let d = -9; d <= 9; d += 4.5) { g.moveTo(cx + d - 6, y - 6); g.lineTo(cx + d + 6, y + 6); } g.stroke(); }
       g.restore();
     };
-    for (const k of it.rings) add("r:" + k, { fire: "火力圈（选中的画斜纹）", vision: "视野圈", radar: "雷达圈" }[k], reach(k));
+    for (const k of it.rings) add("r:" + k, { fire: "火力圈（选中的画斜纹）", vision: "视野圈" }[k], reach(k));
     if (it.detect) add("detect", "探测圈：飞机被他派看见", (g, x, y) => { mark(g, x + 10, y, "tri", 1, 1, 3.6); dashed(g, x + 10, y, RING_DASH.vision); });
     if (it.nodeRange) add("range", "地点范围", (g, x, y) => dashed(g, x + 10, y, NODE_RANGE_DASH, true));
   }

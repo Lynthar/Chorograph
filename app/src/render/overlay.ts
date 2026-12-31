@@ -9,7 +9,6 @@ import { PAPER } from "./material.ts";
 import { kmPerDeg, lonCos, wrapLon } from "../core/geo.ts";
 import { calOf, fmtT, fmtYear } from "../core/calendar.ts";
 import { fmtKm } from "../core/util.ts";
-import { isModern } from "../core/units.ts";
 import { drawDecor } from "./decor.ts";
 import { drawRanges, drawUnitUnder, drawUnits } from "./units.ts";
 import { layoutUnits, unitSelSet } from "./unitlayout.ts";
@@ -114,8 +113,8 @@ export function drawOverlay(
       if (on("decor")) drawDecor(ctx, c2, world, yearNow, opts.grid ? opts.grid.step : 1, decorSel);   // 手绘布景（印章尺度随格距 step；生态笔刷落的真实印章同此层）
       const names = on("politics") ? drawFactions(ctx, c2, meta, world, yearNow, opts.smooth ?? 2, opts.loopBudget) : [], marks = createLabelField();   // 派系名最后写；marks 只记记号占的地方，给派系名看
       if (on("range")) drawNodeRanges(ctx, c2, meta, world, yearNow, opts.selId);   // 地点范围虚线圈
-      if (on("ranges") || on("vision") || on("radar")) drawRanges(ctx, c2, meta, world, yearNow, {   // 火力射程/视野/雷达圈：垫在连线/地点之下
-        fire: on("ranges"), vision: on("vision"), radar: on("radar") && isModern(meta), masks: opts.visMasks,   // 雷达层随时代（层面板同门）
+      if (on("ranges") || on("vision")) drawRanges(ctx, c2, meta, world, yearNow, {   // 火力射程/视野圈：垫在连线/地点之下
+        fire: on("ranges"), vision: on("vision"), masks: opts.visMasks,
         focus, focusNodes,                                               // 选中/框选的部队与带火力圈的地点＝焦点：斜纹加粗，其余只留描边（部队的圈没选中恒只留描边）
         handleUnit: opts.editing ? (opts.unitSelId || null) : null,     // 编辑态选中对象的圈带半径拖动手柄
         handleNode: opts.editing ? (opts.selId || null) : null

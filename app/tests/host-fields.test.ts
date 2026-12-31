@@ -695,7 +695,7 @@ describe("规则场只认工作档，精修档只进画面（host 高程场记�
     await flush();
     isEq(erodePhaseSig.peek(), "ultra", "前置：精修单在飞");
     const erodes0 = seen.erodes, ver0 = gridVerSig.peek();
-    mutateWorld(w => { Object.assign(w.meta, { climate: "arid", contourM: 50, period: "modern" }); }, { grid: "ifChanged" });
+    mutateWorld(w => { Object.assign(w.meta, { climate: "arid", contourM: 50, frontStyle: "zone" }); }, { grid: "ifChanged" });
     host.rebuildIfNeeded();
     isEq(gridVerSig.peek(), ver0, "气候 / 等高距 / 时代不进地形键：不要求重建");
     isEq(seen.cancels, 0, "在飞的精修单没撤");

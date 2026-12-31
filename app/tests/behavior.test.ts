@@ -19,8 +19,8 @@ import { ELEV, MZ_MAX, NO_WATER, RANK_KM_PX, WATER_EPS } from "../src/core/const
 import { ZOOM_CELL_PX, clampView, minDegPerPx, minDppFor, project, projectSeq, unproject, type Camera } from "../src/core/projection.ts";
 import { TILE_MAX_X } from "../src/core/tiles.ts";
 import { esc, errText, fmtKm, hexA, newId, parseKV, safeName } from "../src/core/util.ts";
-import { ALL_KINDS, ARM_OPT_KINDS, EDGE_STYLE, EYE_M, EYE_M_KIND, EYE_M_NODE, FIRE_DIRECT_KIND, LEGACY_KIND, MODERN_KINDS, NODE_CATS, NODE_CAT_ORDER, NODE_STYLE, NODE_TMPL, NODE_TYPES, TERRAIN, TERRAIN_ORDER, UNIT_KINDS, armOptional, certaintyStyle, flattenTerrain, isValidTerrain, nodeCatOf, parseComposite, terrainProps } from "../src/core/constants.ts";
-import { fmtStrength, nodeEyeM, parseStrength, rangeDirect, setUnitPoint, unitAltAt, unitFireDirect, unitInheritedAt, unitLegs, unitMoraleAt, unitPos, unitSpeedAt, unitStrengthAt } from "../src/core/units.ts";
+import { EDGE_STYLE, EYE_M, EYE_M_NODE, EYE_M_WATER, NODE_CATS, NODE_CAT_ORDER, NODE_STYLE, NODE_TMPL, NODE_TYPES, TERRAIN, TERRAIN_ORDER, UNIT_KINDS, certaintyStyle, flattenTerrain, isValidTerrain, nodeCatOf, parseComposite, terrainProps } from "../src/core/constants.ts";
+import { fmtStrength, nodeEyeM, parseStrength, rangeDirect, setUnitPoint, speedDefault, unitAltAt, unitEyeM, unitFireDirect, unitInheritedAt, unitLegs, unitMoraleAt, unitPos, unitSpeed, unitSpeedAt, unitsForce, unitStrengthAt } from "../src/core/units.ts";
 import { astar, computeRoute } from "../src/core/route.ts";
 import { drawEdges, RIVER_FAR_KM, RIVER_FAR_PX, RIVER_HEAD_PX, RIVER_MIN_PX, riverFloorPx, riverHeads, riverNear, riverShape, riverTaper, riverWpx, wallTeeth } from "../src/render/edges.ts";
 import { RIVER_WATER_PX, riverGeom, riverSet, riverThr } from "../src/render/rivers.ts";
@@ -39,7 +39,7 @@ import { CLIM_STOPS, ELEV_RAMP, FOREST_CANOPY, FX, MICRO_F0, NOISE, NRM0, SNOW_L
 import { terrainOpts, contourStepOf } from "../src/render/renderer.ts";
 import { CLIMATE, CLIMATE_ORDER, allComposites, canonComposite } from "../src/core/constants.ts";
 import { poolInsert } from "../src/app/stamps.ts";
-import type { Edge, HeightOverride, Meta, TerrainOverride, World, WorldNode } from "../src/core/types.ts";
+import type { Edge, HeightOverride, Meta, TerrainOverride, Unit, World, WorldNode } from "../src/core/types.ts";
 import { validateWorld } from "../src/core/validate.ts";
 import { existsSync, readFileSync } from "node:fs";
 
@@ -958,7 +958,7 @@ describe("世界规范化（语义）", () => {
   });
   it("收敛：第二次规范化起是不动点（首轮 v0.9 迁移的事件点要到次轮才补 evtype——旧版原语义）", () => {
     const raw = { meta: {}, nodes: [{ id: "a", type: "vassalseat", lon: 1, lat: 2 }],
-      events: [{ id: "e1", at: "a", year: 3000 }], units: [{ id: "u", kind: "cav", track: [{ t: 2, lon: 0, lat: 0 }, { t: 1, lon: 1, lat: 1 }] }] };
+      events: [{ id: "e1", at: "a", year: 3000 }], units: [{ id: "u", kind: "recon", track: [{ t: 2, lon: 0, lat: 0 }, { t: 1, lon: 1, lat: 1 }] }] };
     const J = (x: unknown) => JSON.parse(JSON.stringify(x));
     const once = J(normalizeWorld(J(raw)));
     const twice = J(normalizeWorld(J(once)));
@@ -970,7 +970,7 @@ describe("世界规范化（语义）", () => {
     assert.deepStrictEqual(once, twice);
   });
   it("部队航点按日戳升序，稳定排序保留同刻相对顺序", () => {
-    const w = normalizeWorld({ meta: {}, nodes: [], units: [{ id: "u", kind: "inf",
+    const w = normalizeWorld({ meta: {}, nodes: [], units: [{ id: "u", kind: "army",
       track: [{ t: 3, tag: "c" }, { t: 1, tag: "a" }, { t: 3, tag: "d" }, { t: 2, tag: "b" }] }] });
     assert.deepStrictEqual(w.units[0].track.map(p => (p as { tag?: string }).tag), ["a", "b", "c", "d"]);
   });
@@ -980,7 +980,7 @@ describe("世界规范化（语义）", () => {
       meta: {},
       nodes: [null, { id: "a", type: "city", lon: 1, lat: 2, owners: [null, { faction: "f" }], ops: [null, { kind: "attack", pts: [[1, 2], [3, 4]] }] }, 42],
       edges: [null, { from: "a", to: "a", type: "road" }],
-      units: [{ id: "u", kind: "inf", track: [null, { t: 1, lon: 0, lat: 0 }, "x"] }],
+      units: [{ id: "u", kind: "army", track: [null, { t: 1, lon: 0, lat: 0 }, "x"] }],
       factions: [{ id: "f", paint: [null, { cells: [null, [1, 2]] }] }],
       terrainOverrides: [null, { lon: 1, lat: 2, t: "water" }],
       heightOverrides: [null, { lon: 1, lat: 2, dh: 0.1 }]
@@ -1226,16 +1226,15 @@ describe("战场表达（柱B）：微地物/工事线/主帅", () => {
     assert.strictEqual(NODE_CATS.settle.def, "city", "定居点默认型须为城市＝旧缺省落点行为逐位");
     assert.strictEqual(nodeCatOf("vassalseat"), null, "旧类型未归类＝表单回退全量下拉（不锁死）");
   });
-  it("工事线型与指挥兵种就位（渲染先行，寻路不吃 wall）", () => {
+  it("工事线型就位（渲染先行，寻路不吃 wall）", () => {
     assert.deepStrictEqual(EDGE_STYLE.wall, { color: "#55504a", w: 2.8, 名: "工事" });
-    assert.deepStrictEqual(UNIT_KINDS.cmd, { 名: "指挥", glyph: "帅", v: 60, arm: "land" });
   });
   it("朝向手柄：在箭头尖外沿朝向方向，绘制与拾取同源，7px 内命中、外围不中；有没有前沿线都有，未选中不拾取", () => {
     const cam: Camera = { lon0: 0, lat0: 0, degPerPx: 0.0001, w: 800, h: 600, flat: true };
     const meta = { worldModel: "flat", kmPerDeg: 111.19, mapKind: "tactical" } as Meta;
     const w = { meta, factions: [], nodes: [], edges: [], decor: [],
-      units: [{ id: "a", 名称: "阵", kind: "linf", frontKm: 2, depthKm: 0.4, track: [{ t: 0, lon: 0, lat: 0, facing: 0 }] },
-              { id: "b", 名称: "点", kind: "linf", track: [{ t: 0, lon: 0.02, lat: 0, facing: 0 }] }] } as unknown as World;
+      units: [{ id: "a", 名称: "阵", kind: "army", frontKm: 2, depthKm: 0.4, track: [{ t: 0, lon: 0, lat: 0, facing: 0 }] },
+              { id: "b", 名称: "点", kind: "army", track: [{ t: 0, lon: 0.02, lat: 0, facing: 0 }] }] } as unknown as World;
     const handleOf = (ww: World, id: string): [number, number] => {
       const lay = layoutUnits(cam, meta, ww, 0, null), s2 = [...lay.singles, ...lay.lifted].find(q => q.u.id === id)!;
       return facingHandlePx(spotArrow(cam, meta, s2, 0, true)!);
@@ -1256,48 +1255,42 @@ describe("战场表达（柱B）：微地物/工事线/主帅", () => {
     const [ex, ey] = handleOf(east, "a");
     assert.ok(ex > spot.x && Math.abs(ey - spot.y) < 0.5, "朝向 90°＝正东，手柄转到部队位置右侧");
   });
-  it("现代兵种另立一表：与古代表键不相交、合表按 id 解析、符号互不相同、附表的键都在合表里", () => {
-    assert.strictEqual(Object.keys(MODERN_KINDS).length, 30, "陆军九 + 空军五 + 海军十六");
-    for (const k of Object.keys(MODERN_KINDS)) assert.ok(!UNIT_KINDS[k], `现代键「${k}」与古代表撞了——撞了就无从按 id 解析`);
-    assert.strictEqual(Object.keys(ALL_KINDS).length, Object.keys(UNIT_KINDS).length + 30);
-    const glyphs = Object.values(ALL_KINDS).map(d => d.glyph);
-    assert.strictEqual(new Set(glyphs).size, glyphs.length, "合表内符号必须互不相同（图上靠它认兵种）");
-    for (const [k, d] of Object.entries(MODERN_KINDS)) {
-      assert.ok(["land", "water", "air"].includes(d.arm), `「${k}」移动方式非法`);
-      assert.ok(d.v > 0 && d.名, `「${k}」速度或名缺`);
-    }
-    for (const k of FIRE_DIRECT_KIND) {
-      assert.ok(ALL_KINDS[k], `火力缺省表里的「${k}」不在合表里`);
-      assert.ok(!UNIT_KINDS[k], `古代兵种「${k}」不得进直射缺省表——旧档缺键必须仍是曲射`);
-      assert.ok(!ALL_KINDS[k].noFire, `「${k}」无火力却列了直射缺省`);
-    }
-    for (const k of Object.keys(EYE_M_KIND)) assert.ok(ALL_KINDS[k], `观察高度表里的「${k}」不在合表里`);
+  it("兵种六类：陆海空的移动方式定死，侦察、指挥、后勤自己选；缺省速度只给陆行", () => {
+    assert.deepStrictEqual(Object.entries(UNIT_KINDS).map(([k, d]) => [k, d.名, d.arm ?? null]),
+      [["army", "陆军", "land"], ["fleet", "海军", "water"], ["airforce", "空军", "air"], ["recon", "侦察", null], ["hq", "指挥", null], ["supply", "后勤", null]]);
+    assert.deepStrictEqual(Object.keys(UNIT_KINDS).map(k => speedDefault(k, "land")), [30, 30, 30, 60, 60, 20]);
+    assert.strictEqual(speedDefault("没有这一类", "land"), 30); assert.strictEqual(speedDefault("__proto__", "land"), 30);
+    for (const k of Object.keys(UNIT_KINDS)) for (const arm of ["water", "air"] as const) assert.strictEqual(speedDefault(k, arm), null);
+    assert.strictEqual(unitSpeed({ id: "a", kind: "recon", arm: "water", track: [] }), null, "走水路的侦察没有缺省");
+    assert.strictEqual(unitSpeed({ id: "a", kind: "fleet", speed: 90, track: [] }), 90);
   });
-  it("火力缺省随兵种：缺键查表、显式 direct/arc 优先、古代兵种缺键仍是曲射", () => {
-    assert.strictEqual(unitFireDirect({ id: "a", kind: "marmor", track: [] }), true, "装甲缺键＝直射");
-    assert.strictEqual(unitFireDirect({ id: "a", kind: "mart", track: [] }), false, "火炮缺键＝曲射");
-    assert.strictEqual(unitFireDirect({ id: "a", kind: "rng", track: [] }), false, "古代远程缺键＝曲射（2026-09-09 拍板不破）");
-    assert.strictEqual(unitFireDirect({ id: "a", kind: "marmor", fire: "arc", track: [] }), false, "显式曲射压过兵种缺省");
-    assert.strictEqual(unitFireDirect({ id: "a", kind: "mart", fire: "direct", track: [] }), true, "显式直射压过兵种缺省");
-    assert.strictEqual(unitFireDirect({ id: "a", kind: "__proto__", track: [] }), false, "原型键不得当成直射兵种");
-    assert.strictEqual(unitFireDirect({ id: "a", kind: "mbmb", fire: "arc", track: [] }), true, "飞行部队恒直射（从飞行高度按视线判）");
-    assert.strictEqual(unitFireDirect({ id: "a", kind: "log", arm: "air", track: [] }), true, "可选移动方式选了飞行也算");
-    assert.strictEqual(unitFireDirect({ id: "a", kind: "air", fire: "arc", track: [] }), true, "古代飞行部队（已发布旧档）显式曲射也读作直射");
+  it("直射还是曲射：缺键＝曲射、显式直射才直射、飞行恒直射；观察高度按移动方式", () => {
+    const at = (o: Partial<Unit>): Unit => ({ id: "a", kind: "army", track: [], ...o });
+    assert.deepStrictEqual([at({}), at({ fire: "arc" }), at({ fire: "direct" }), at({ kind: "airforce", fire: "arc" }), at({ kind: "supply", arm: "air" }), at({ kind: "__proto__" })].map(unitFireDirect), [false, false, true, true, true, false]);
+    assert.deepStrictEqual([at({}), at({ kind: "fleet" }), at({ kind: "recon", arm: "water" }), at({ kind: "airforce" }), at({ eyeM: 0 })].map(unitEyeM), [EYE_M, EYE_M_WATER, EYE_M_WATER, EYE_M, 0]);
+  });
+  it("装备合计：同一类型加在一起，型号都一样写型号、不一样写类型；没选类型的按型号分", () => {
+    const u = (gearT: Unit["gearT"], gear: string | undefined, gearN: number): Unit => ({ id: "x", kind: "army", gearT, gear, gearN, track: [{ t: 0, lon: 0, lat: 0 }] }), sum = (...us: Unit[]): string => unitsForce(us, 0).gear;
+    assert.strictEqual(sum(u("armor", "T-34", 30), u("armor", "T-34", 22)), "T-34 52");
+    assert.strictEqual(sum(u("armor", "T-34", 30), u("armor", "虎式", 22)), "装甲载具 52");
+    assert.strictEqual(sum(u("armor", "T-34", 30), u("armor", undefined, 5), u("aircraft", "伊尔-2", 80)), "伊尔-2 80 · 装甲载具 35");
+    assert.strictEqual(sum(u(undefined, "弩机", 7), u(undefined, "弩机", 3), u(undefined, undefined, 2)), "弩机 10 · 装备 2");
+    assert.strictEqual(sum(u("armor", "T-34", 30), u(undefined, "T-34", 5)), "T-34 30 · T-34 5", "类型没选的不猜它归哪一类");
   });
   it("飞行高度（unitAltAt）：航点声明回溯再回落基线、航段内按两端生效值线性插值、一端缺就取起点、全无＝null", () => {
     const tr = (...pts: [number, number?][]) => pts.map(([t, altM]) => ({ t, lon: 100, lat: 30, ...(altM != null ? { altM } : {}) }));
-    const u = { id: "j", kind: "mftr", altM: 1000, track: tr([0], [10, 3000], [20], [30, 500]) };
+    const u = { id: "j", kind: "airforce", altM: 1000, track: tr([0], [10, 3000], [20], [30, 500]) };
     assert.strictEqual(unitAltAt(u, 0), 1000, "首航点未声明＝基线");
     assert.strictEqual(unitAltAt(u, 5), 2000, "基线 → 3000 线性爬升");
     assert.strictEqual(unitAltAt(u, 15), 3000, "未声明的航点沿用 3000（平飞）");
     assert.strictEqual(unitAltAt(u, 25), 1750, "3000 → 500 线性下滑");
     assert.strictEqual(unitAltAt(u, 40), 500, "末航点后停在末值");
     assert.strictEqual(unitAltAt(u, -1), null, "未入场");
-    const late = { id: "k", kind: "mftr", track: tr([0], [10, 3000]) };
+    const late = { id: "k", kind: "airforce", track: tr([0], [10, 3000]) };
     assert.strictEqual(unitAltAt(late, 5), null, "起点无高度（无基线）＝不判，不从后面的声明倒推");
     assert.strictEqual(unitAltAt(late, 10), 3000);
-    assert.strictEqual(unitAltAt({ id: "z", kind: "mftr", altM: 0, track: tr([0]) }, 0), 0, "海拔 0 合法");
-    assert.strictEqual(unitAltAt({ id: "z", kind: "mftr", altM: -5, track: tr([0]) }, 0), null, "负值不算声明");
+    assert.strictEqual(unitAltAt({ id: "z", kind: "airforce", altM: 0, track: tr([0]) }, 0), 0, "海拔 0 合法");
+    assert.strictEqual(unitAltAt({ id: "z", kind: "airforce", altM: -5, track: tr([0]) }, 0), null, "负值不算声明");
   });
   it("地点视域缺省：火力圈缺键＝曲射（旧档据点圈）、观察高度按类型表且显式 0 合法、原型键不命中", () => {
     assert.strictEqual(rangeDirect({ km: 3 }), false, "旧档缺键＝曲射");
@@ -1310,32 +1303,9 @@ describe("战场表达（柱B）：微地物/工事线/主帅", () => {
     assert.strictEqual(at("fortress", "坏"), EYE_M_NODE.fortress, "坏值回落缺省");
     assert.strictEqual(at("__proto__"), EYE_M, "原型键不得命中");
   });
-  it("兵种换代：旧键全可解析、新表恰十四类、旧速度与移动方式由 normalizeWorld 就地保住", () => {
-    assert.strictEqual(Object.keys(UNIT_KINDS).length, 14);
-    for (const [old, lg] of Object.entries(LEGACY_KIND)) {
-      assert.ok(UNIT_KINDS[lg.to], `旧兵种「${old}」的迁移目标「${lg.to}」须在新表里`);
-      assert.ok(!UNIT_KINDS[old], `旧键「${old}」不该同时留在新表里——否则迁移永不触发`);
-    }
-    /* 三种情形各一：速度与新键不同（修士 150·飞行→落显式键）／相同（骑兵 60→不落，档形不因升级变胖）／
-       旧键原样存活（飞舟 air 即新的飞行部队，同键同速同军种＝逐位不变，故根本不进迁移表） */
-    const w = normalizeWorld({ meta: {}, units: [{ id: "a", kind: "mage" }, { id: "b", kind: "cav" }, { id: "c", kind: "air" }] });
-    assert.deepStrictEqual(w.units.map(u => [u.kind, u.speed, u.arm]),
-      [["spec", 150, "air"], ["lcav", undefined, "land"], ["air", undefined, "air"]]);
-  });
-  /* 移动方式（旧称军种）只对编制上真有陆运/水运/空运之分的兵种可选（2026-07-31 用户点单）：
-     判据只在 armOptional 一处——表单显隐与 applyUnitForm 的删键同走它，漏一个即「换了兵种却留着
-     够不着又相矛盾的水行」。 */
-  it("移动方式可选集：骑兵/舰船等由本体决定不给选项，后勤/运输/侦察/特殊/指挥才可另择", () => {
-    for (const k of ARM_OPT_KINDS) assert.ok(UNIT_KINDS[k], `可选集里的「${k}」须是真兵种`);
-    for (const k of ["log", "trans", "scout", "spec", "cmd"]) assert.strictEqual(armOptional(k), true, k);
-    for (const k of ["linf", "hinf", "lcav", "hcav", "rng", "comb", "siege", "navy", "air"])
-      assert.strictEqual(armOptional(k), false, `${k} 的移动方式由本体决定`);
-    assert.strictEqual(armOptional("未知兵种"), false);
-    assert.deepStrictEqual(UNIT_KINDS.trans, { 名: "运输", glyph: "▤", v: 20, arm: "land", noFire: true });
-  });
   it("逐航点存量：兵力/速度/士气自该航点起生效，未声明＝沿用而非回默认", () => {
     const u = {
-      id: "u1", kind: "linf", strength: 100000, morale: 80,
+      id: "u1", kind: "army", strength: 100000, morale: 80,
       track: [{ t: 0, lon: 0, lat: 0 }, { t: 1, lon: 0, lat: 0, strength: 30000, speed: 40, morale: 0 }, { t: 2, lon: 0, lat: 0 }]
     } as unknown as import("../src/core/types.ts").Unit;
     assert.strictEqual(unitStrengthAt(u, 0), 100000, "首段用部队级基线");
@@ -1362,9 +1332,9 @@ describe("战场表达（柱B）：微地物/工事线/主帅", () => {
     assert.strictEqual(fmtStrength(undefined), "");
     assert.strictEqual(fmtStrength("号称二十万"), "号称二十万", "未经归一的旧数据原样返回，显示层不吞内容");
     const w = normalizeWorld({ meta: {}, units: [
-      { id: "a", kind: "linf", strength: "号称二十万（实数无定论）", note: "旧注" },
-      { id: "b", kind: "linf", strength: "25000" },
-      { id: "c", kind: "linf", strength: "" }
+      { id: "a", kind: "army", strength: "号称二十万（实数无定论）", note: "旧注" },
+      { id: "b", kind: "army", strength: "25000" },
+      { id: "c", kind: "army", strength: "" }
     ] });
     assert.ok(!("strength" in w.units[0]), "非数值兵力删键");
     assert.strictEqual(w.units[0].note, "旧注\n兵力：号称二十万（实数无定论）", "史料注记挪进说明，接在既有说明之后");
@@ -1850,7 +1820,7 @@ describe("拾取图层门（绘制与拾取同源，防隐形可选）", () => {
   it("layerOn：tacOnly 层在非战术图上一律不画（层面板没有它们的行＝用户关不掉）", () => {
     const tacM = { mapKind: "tactical" } as const, strM = {};
     /* ⚠ units 2026-07-31 起**不再** tacOnly（战略图可摆基础部队）；战场尺度的圈仍是战术图专属 */
-    for (const id of ["ranges", "vision", "radar"]) {
+    for (const id of ["ranges", "vision"]) {
       assert.strictEqual(layerOn({}, strM, id), false, `${id} 在战略图上不该画`);
       assert.strictEqual(layerOn({}, tacM, id), true, `${id} 在战术图上缺省开`);
       assert.strictEqual(layerOn({ [id]: false }, tacM, id), false, "战术图上开关照旧生效");
@@ -2522,9 +2492,9 @@ describe("出图图例条目 legendItems", () => {
             { id: "n2", type: "city", faction: "f2", lon: 2, lat: 2, certainty: "legend", since: 200 }],
     edges: [{ from: "n1", to: "n2", type: "road", certainty: "legend" },
             { from: "n1", to: "n2", type: "wall", certainty: "inferred" }],
-    units: [{ id: "u1", kind: "linf", shape: "ci", faction: "f1", track: [{ t: 0, lon: 1, lat: 1, st: "battle" }] },
-            { id: "u2", kind: "lcav", shape: "tri", track: [{ t: 300, lon: 2, lat: 2 }] },
-            { id: "u3", kind: "lcav", track: [{ t: 400, lon: 2, lat: 2, st: "standoff" }] }],
+    units: [{ id: "u1", kind: "army", shape: "ci", faction: "f1", track: [{ t: 0, lon: 1, lat: 1, st: "battle" }] },
+            { id: "u2", kind: "recon", shape: "tri", track: [{ t: 300, lon: 2, lat: 2 }] },
+            { id: "u3", kind: "recon", track: [{ t: 400, lon: 2, lat: 2, st: "standoff" }] }],
     decor: [], terrainOverrides: []
   } as unknown as Parameters<typeof legendItems>[0];
   const named = { ...W, meta: { ...W.meta, markNames: { ci: "步兵", tri: "骑兵", sq: "辎重" } } } as typeof W;
@@ -3318,7 +3288,7 @@ describe("嵌套集合非数组＝删键（normalizeWorld 统一守卫）", () =
     meta: {},
     factions: [{ id: "f", paint: "坏", territory: "坏" }],
     nodes: [{ id: "n", type: "city", lon: 1, lat: 1, owners: "坏", ops: "坏", ranges: [null, { km: 3 }] }],
-    units: [{ id: "u", kind: "inf", ranges: "坏" }]
+    units: [{ id: "u", kind: "army", ranges: "坏" }]
   });
   it("五个嵌套集合非数组一律删键，消费端拿到的形状都是「没有」", () => {
     const w = normalizeWorld(BAD()) as unknown as Record<string, never[]>;
@@ -3484,21 +3454,21 @@ describe("导入不变量提示（一律 warning，不拒开）", () => {
     assert.ok(V({ nodes: [{ id: "n", type: "city", lon: 1, lat: 1, since: 300, until: 100 }] }).some(m => m.includes("起讫倒置")));
   });
   it("负行军速度：need 会变负并被判成不超速", () => {
-    assert.ok(V({ units: [{ id: "u", kind: "inf", speed: -0.1 }] }).some(m => m.includes("speed")));
+    assert.ok(V({ units: [{ id: "u", kind: "army", speed: -0.1 }] }).some(m => m.includes("speed")));
   });
   it("部队 / 布景 id 重复", () => {
-    assert.ok(V({ units: [{ id: "u", kind: "inf" }, { id: "u", kind: "inf" }] }).some(m => m.includes("部队 id")));
+    assert.ok(V({ units: [{ id: "u", kind: "army" }, { id: "u", kind: "army" }] }).some(m => m.includes("部队 id")));
     assert.ok(V({ decor: [{ id: "d", kind: "tree" }, { id: "d", kind: "tree" }] }).some(m => m.includes("布景 id")));
   });
   it("同刻多个航点：只有最后一个生效", () => {
-    assert.ok(V({ units: [{ id: "u", kind: "inf", track: [{ t: 5, lon: 1, lat: 1 }, { t: 5, lon: 9, lat: 9 }] }] }).some(m => m.includes("只有最后一个生效")));
+    assert.ok(V({ units: [{ id: "u", kind: "army", track: [{ t: 5, lon: 1, lat: 1 }, { t: 5, lon: 9, lat: 9 }] }] }).some(m => m.includes("只有最后一个生效")));
   });
   it("合法档零噪音（防守卫把正常数据也报一遍）", () => {
     assert.deepStrictEqual(V({ nodes: [{ id: "n", type: "city", lon: 1, lat: 1, since: 100, until: 200 },
         { id: "e", type: "event", lon: 1, lat: 1, ops: [{ kind: "attack", pts: [[1, 1], [2, 2]], side: "f", since: 100, until: 200 }] }],
       factions: [{ id: "f", paint: [{ cells: [[1, 1]], since: 100, until: 200 }, { runs: { pd: 0.5, d: [0, 0, 1] }, since: 200 }] }],
       ops: [{ kind: "trail", pts: [[1, 1], [2, 2]], side: null }],
-      units: [{ id: "u", kind: "inf", speed: 30, track: [{ t: 1, lon: 1, lat: 1 }, { t: 2, lon: 2, lat: 2 }] }] }), []);
+      units: [{ id: "u", kind: "army", speed: 30, track: [{ t: 1, lon: 1, lat: 1 }, { t: 2, lon: 2, lat: 2 }] }] }), []);
   });
 });
 
@@ -3506,7 +3476,7 @@ describe("导入不变量提示（一律 warning，不拒开）", () => {
    findIndex 改首个＝「选中当日拖一下」画面纹丝不动。 */
 describe("同刻航点：改写与显示指同一点", () => {
   const mkU = (track: { t: number; lon: number; lat: number }[]) =>
-    ({ id: "u", kind: "inf", track }) as unknown as Parameters<typeof setUnitPoint>[0];
+    ({ id: "u", kind: "army", track }) as unknown as Parameters<typeof setUnitPoint>[0];
   it("拖动改的是 unitPos 显示的那一个", () => {
     const u = mkU([{ t: 5, lon: 1, lat: 1 }, { t: 5, lon: 9, lat: 9 }]);
     assert.deepStrictEqual(unitPos(undefined, u, 5), { lon: 9, lat: 9, i: 1 });
@@ -3565,7 +3535,7 @@ describe("涂域行程编码的解码工作量与自报 pd 脱钩（校验通过
 
 describe("逐航点速度的合法值域＝任意正数（写端落 0.5，读端与腿账不得按 ≥1 跳过它）", () => {
   it("unitSpeedAt / unitInheritedAt 读到 0.5；0 与负数仍不算声明", () => {
-    const u = { id: "u", kind: "linf", track: [{ t: 0, lon: 0, lat: 0, speed: 0.5 }, { t: 1, lon: 0, lat: 0 }, { t: 2, lon: 0, lat: 0, speed: 0 }] } as never;
+    const u = { id: "u", kind: "army", track: [{ t: 0, lon: 0, lat: 0, speed: 0.5 }, { t: 1, lon: 0, lat: 0 }, { t: 2, lon: 0, lat: 0, speed: 0 }] } as never;
     assert.strictEqual(unitSpeedAt(u, 0), 0.5);
     assert.strictEqual(unitSpeedAt(u, 1.5), 0.5, "下一航点未声明＝沿用");
     assert.strictEqual(unitSpeedAt(u, 2), 0.5, "0 不是合法声明，继续回溯到 0.5");

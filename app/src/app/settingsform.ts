@@ -9,7 +9,7 @@ import { CLIMATE, MARK_PX, MARK_SHAPES } from "../core/constants.ts";
 import { erodeMode } from "../core/erode.ts";
 import { kmPerDeg, kmPerDegXY, lonRefOf } from "../core/geo.ts";
 import { gridStepDeg } from "../core/grid.ts";
-import { MARCH_STAMP } from "../core/units.ts";
+import { MARCH_STAMP, zoneFront } from "../core/units.ts";
 import { brushActualKm, brushRadiusCells, fmtBrushKm, BRUSH_NOTCHES } from "../core/brush.ts";
 import { tget } from "../core/util.ts";
 import { exagSetOf } from "../render/material.ts";
@@ -20,8 +20,8 @@ import { DEFAULT_BBOX, type BBox, type CalendarCfg, type Climate, type GenStyle,
 
 /** 面板上的控件。值一律是控件上的原样字符串（勾选框＝"1" / ""，单选组＝选中那一项的值）；没渲染的行不在表单里 */
 export type FormKey = "名称" | "vault" | "terrain" | "genStyle" | "genSeed" | "genLand" | "genMtn" | "genIsl" | "genRiv" | "genWater"
-  | "relief" | "climate" | "contourM" | "period" | "lonRef"
-  | "outside" | "exag" | "erode" | "mark" | "markPx" | "mn_sq" | "mn_ci" | "mn_tri" | "era"
+  | "relief" | "climate" | "contourM" | "lonRef"
+  | "outside" | "exag" | "erode" | "mark" | "markPx" | "mn_sq" | "mn_ci" | "mn_tri" | "front" | "era"
   | "model" | "radius" | "kmdeg" | "lonMin" | "lonMax" | "latMin" | "latMax" | "clon" | "clat" | "dia" | "byear" | "tpl" | "tplSeed" | "cal";
 export type Form = Partial<Record<FormKey, string>>;
 
@@ -45,7 +45,7 @@ const slider = (m: Meta, k: "genLand" | "genMtn" | "genIsl" | "genRiv" | "genWat
 const sharedForm = (m: Meta, gen2: boolean, seed0: number) => ({
   genStyle: gen2 ? v2Style(m.genStyle) : v1Style(m.genStyle) as string, genSeed: String((m.genSeed as number | 0) || seed0),
   genLand: slider(m, "genLand"), genMtn: slider(m, "genMtn"), genIsl: slider(m, "genIsl"), genRiv: slider(m, "genRiv"), genWater: slider(m, "genWater"),
-  climate: tget(CLIMATE, m.climate as string) ? m.climate as string : "", contourM: m.contourM != null ? String(m.contourM) : "", period: m.period === "modern" ? "modern" : "ancient"
+  climate: tget(CLIMATE, m.climate as string) ? m.climate as string : "", contourM: m.contourM != null ? String(m.contourM) : ""
 });
 
 /** 「设置」的预填：这张图现在的值。seed0＝没有种子的图点开时给的一颗 */
@@ -54,7 +54,7 @@ export function appForm(m: Meta, seed0: number) {
   return { ...sharedForm(m, gen2Offered(m), seed0), 名称: m.名称 || "新地图", vault: m.vault || "", terrain: terrainShown(m),
     relief: String(m.relief != null ? +m.relief : 0), lonRef: lonRefOf(m) ? "1" : "",
     outside: m.outside === "land" ? "land" : "sea", exag: exag == null ? "" : String(exag), erode: erodeMode(m) as string,
-    mark: m.markPx != null ? "hand" : "auto", markPx: String(m.markPx ?? 16), mn_sq: names.sq || "", mn_ci: names.ci || "", mn_tri: names.tri || "",
+    mark: m.markPx != null ? "hand" : "auto", markPx: String(m.markPx ?? 16), mn_sq: names.sq || "", mn_ci: names.ci || "", mn_tri: names.tri || "", front: zoneFront(m) ? "zone" : "line",
     era: calOf(m.calendar).era };
 }
 
@@ -116,7 +116,7 @@ function writeItems(w: World, v: Form, was: Form): string {
   if (moved("climate")) { if (tget(CLIMATE, v.climate)) m.climate = v.climate as Climate; else delete m.climate; }   // 缺键＝未设定
   if (moved("exag")) { const x = num(v.exag, 0); if (x > 0) m.exag = x; else delete m.exag; }   // 缺键＝按格边自动
   if (moved("contourM")) { const c = num(v.contourM, 0); if (c > 0) m.contourM = c; else delete m.contourM; }   // 缺键＝10
-  if (moved("period")) { if (v.period === "modern") m.period = "modern"; else delete m.period; }   // 改回古代只收起表单行，数据不动
+  if (moved("front")) { if (v.front === "zone") m.frontStyle = "zone"; else delete m.frontStyle; }
   if (moved("mark", "markPx")) {
     const px = Math.round(num(v.markPx, NaN));
     if (v.mark === "hand" && isFinite(px)) m.markPx = Math.min(MARK_PX[1], Math.max(MARK_PX[0], px)); else delete m.markPx;
@@ -241,7 +241,7 @@ function tacticalSpec(v: Form, c: CreateCtx): BlankTacSpec {
     /* 战场模板不是一种 TerrainMode：换成模板键交给 blankTacticalWorld（它把地形初稿记成 snapshot） */
     terrain: v.terrain === "tpl" ? "plain" : (v.terrain || "auto") as TerrainMode, tpl, tplSeed: tpl ? seedAt(v, c, "tplSeed") : undefined,
     genSeed: seedAt(v, c, "genSeed"), genStyle: v1Style(v.genStyle), relief: num(v.relief, 0), contourM: positive(v.contourM), vault: (v.vault ?? "").trim() || undefined,
-    period: v.period === "modern" ? "modern" : undefined, lonRef: !!v.lonRef };
+    lonRef: !!v.lonRef };
 }
 
 /** 按面板建一张新图。today＝YYYY-MM-DD */
