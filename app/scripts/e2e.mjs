@@ -113,6 +113,7 @@ const send = (method, params = {}) => new Promise((res, rej) => {
   waits.set(id, { res, rej });
   ws.send(JSON.stringify(sessionId ? { id, method, params, sessionId } : { id, method, params }));
 });
+await send("Browser.setDownloadBehavior", { behavior: "deny" });   // 出图那段真的会触发下载：不拦就每跑一次往用户的下载文件夹里存一张
 const targets = (await send("Target.getTargets")).targetInfos.filter(t => t.type === "page");
 sessionId = null;
 const att = await send("Target.attachToTarget", { targetId: targets[0].targetId, flatten: true });
