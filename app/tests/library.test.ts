@@ -7,7 +7,7 @@ import { createLibraryIO, type LibraryIO } from "../src/shell/library.ts";
 import { parseHash } from "../src/shell/deeplink.ts";
 import type { FolderHandle, ShellCtx } from "../src/shell/ctx.ts";
 import type { Host } from "../src/shell/host.ts";
-import { canUndoSig, detectSig, editSubSig, geoImportSig, gridVerSig, libActionsSig, libViewSig, loadStageSig, modeSig, railToolOf, readOnlySig, selSig, settingsSig, setWorldState, toastDone, toastSig, undoWorld, visFailSig, visMaskSig, worldSig, yearSig } from "../src/app/state.ts";
+import { canUndoSig, detectSig, editSubSig, geoImportSig, gridVerSig, landedRuleField, libActionsSig, libViewSig, loadStageSig, modeSig, railToolOf, readOnlySig, ruleFieldSig, selSig, setGrain, settingsSig, setWorldState, spotTableSig, subDaySig, toastDone, toastSig, undoWorld, visFailSig, visMaskSig, worldSig, yearSig } from "../src/app/state.ts";
 import { GEO_NEW, guessMapping, type GeoNewMap } from "../src/core/geojson.ts";
 import { errText } from "../src/core/util.ts";
 import { distKm } from "../src/core/geo.ts";
@@ -533,6 +533,18 @@ describe("导入 JSON 替换当前图", () => {
     assert.strictEqual(canUndoSig.peek(), false);
     assert.strictEqual(said.length, 1);
     assert.match(said[0], /只读分享的地图，未作改动/);
+  });
+  it("上一份的高点、规则场与时间轴粗细档不留给新的；手动切过的档也不算数", () => {
+    mk();
+    const day = { meta: { 名称: "一日", mapKind: "tactical", tacSpan: [3, 5], phases: [{ t: 3.5, 名称: "午" }] }, nodes: [] };
+    setWorldState(normalizeWorld(structuredClone(day)), "m1"); setGrain(true);
+    ruleFieldSig.value = { data: new Float32Array(4) } as never; landedRuleField();
+    spotTableSig.value = { f: ruleFieldSig.peek()!, t: { idx: new Int32Array(0), prom: new Float32Array(0) } };
+    act().replaceCurrent({ meta: { 名称: "战略" }, nodes: [{ id: "a", type: "city", lon: 1, lat: 2, since: 100, until: 200 }] }, "甲.json");
+    const now = () => [subDaySig.peek(), spotTableSig.peek(), ruleFieldSig.peek(), landedRuleField()];
+    assert.deepStrictEqual(now(), [false, null, null, null]);
+    setWorldState(worldSig.peek()!, "m1");
+    assert.strictEqual(subDaySig.peek(), false, "再开这张图也按新内容定");
   });
   it("上一份的选中与视域结果一并清掉，年份钳进新档的范围；撤销回到原图", () => {
     mk();

@@ -126,6 +126,14 @@ describe("check 报得出常见的错", () => {
     ["压过经度的图写了真实经度", w => { w.meta.lonRef = { lon: 116, k: 0.85 }; w.nodes[0].lon = 116.2; }, "error", "nodes[0]", /经度压过/]
   ];
   for (const [name, f, level, at, what] of T) it(`战术图：${name}`, () => { const w = tac(); f(w); says(w, level, at, what); });
+  it("船停在沿海、沼泽不算在陆上（寻路走得过去），停在平原才报", () => {
+    const ashore = (t: string): number => {
+      const w = tac(), q = w.units[0].track[0]; w.units[0].kind = "navy"; w.units[0].arm = "water";
+      w.terrainOverrides = [...(w.terrainOverrides || []), { lon: q.lon, lat: q.lat, t, step: 0.05 }];
+      return look(w).filter(x => x.path === "units[0].track[0]" && /却在陆上/.test(x.msg)).length;
+    };
+    assert.deepStrictEqual(["water", "coast", "plain/marsh", "plain"].map(ashore), [0, 0, 0, 1]);
+  });
 });
 
 describe("时刻与地名", () => {

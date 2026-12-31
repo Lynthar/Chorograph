@@ -24,6 +24,13 @@ export function legText(L: Leg | MarchLeg, arm: Arm, hpd: number): string {
   return why ? `${text} · ${why}` : text;
 }
 
+/** 检查器顶上那几句：超速的与两个航点同一时刻的分开说。fix＝带上怎么改（只读的图不带） */
+export function legAlerts(legs: readonly Leg[], fix: boolean): string[] {
+  const same = legs.filter(L => L.days === 0).length, over = legs.filter(L => !L.ok && L.days !== 0).length;
+  return [over && `${over} 段行程超出速度上限（图上标红）${fix ? "：拉长间隔、绕开险地或调整速度" : ""}`,
+    same && `${same} 段行程的${SAME_T}${fix ? "：把其中一个的时刻改开" : ""}`].filter(x => x !== 0);
+}
+
 /** 核对结果分两堆数：强行军不算有问题；一段里还有别的毛病的两边都算 */
 export const hasFault = (q: MarchIssue): boolean => q.faults.some(f => f.kind !== "forced");
 export function issueCount(issues: MarchIssue[]): string {

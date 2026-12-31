@@ -1,7 +1,7 @@
 /* 行军读数的文案（ui/marchread）与图上选中部队的航迹标色（render/units）。算账本身在 marchledger.test */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { costNote, dayNote, hasFault, isForced, issueCount, legText, marchKmh, pointName, routeText, shiftText } from "../src/ui/marchread.ts";
+import { costNote, dayNote, hasFault, isForced, issueCount, legAlerts, legText, marchKmh, pointName, routeText, shiftText } from "../src/ui/marchread.ts";
 import { FORCED_COLOR, drawUnits } from "../src/render/units.ts";
 import { layoutUnits } from "../src/render/unitlayout.ts";
 import { MARCH_STAMP, marchLegs, unitLegs, type Leg } from "../src/core/units.ts";
@@ -18,6 +18,17 @@ const gridOf = (cols: number, rows: number, at: (r: number, c: number) => string
 const PLAIN = gridOf(120, 20), road = (row: number): Set<string> => new Set(Array.from({ length: 120 }, (_, c) => `${row},${c}`));
 /** 日行程 24 km，自 (1.5, 5.5) 起向东；hops＝[时刻（时）, 里程] */
 const U = (hops: [number, number][], over: object = {}): Unit => ({ id: "u", 名称: "甲", kind: "linf", speed: 24, track: hops.map(([h, x]) => ({ t: h / 24, lon: 0.015 + x / 100, lat: 0.055 })), ...over }) as unknown as Unit;
+
+describe("检查器顶上那几句", () => {
+  it("两个航点同一时刻不算超速，分开说；都没有就一句不说；只读的图不教怎么改", () => {
+    const legs = (hops: [number, number][], stamp = false): Leg[] => (stamp ? marchLegs : unitLegs)({ ...M, ...(stamp && { marchVer: MARCH_STAMP }) }, PLAIN, undefined, U(hops));
+    for (const stamp of [false, true]) {
+      assert.deepEqual(legAlerts(legs([[0, 0], [0, 10], [24, 20], [26, 80]], stamp), false), ["1 段行程超出速度上限（图上标红）", "1 段行程的两个航点在同一时刻，中间没有时间走"]);
+      assert.deepEqual(legAlerts(legs([[0, 0], [0, 10]], stamp), true), ["1 段行程的两个航点在同一时刻，中间没有时间走：把其中一个的时刻改开"]);
+      assert.deepEqual(legAlerts(legs([[0, 0], [24, 10]], stamp), true), []);
+    }
+  });
+});
 
 describe("动向里一段行程的那句话", () => {
   const say = (km: number, h: number, g = PLAIN, roads?: Set<string>, over: object = {}): string => legText(marchLegs(M, g, roads, U([[0, 0], [h, km]], over))[0], (over as { kind?: string }).kind === "navy" ? "water" : "land", 24);

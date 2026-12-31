@@ -27,7 +27,7 @@ import { UnitForm } from "./UnitForm.tsx";
 import { FactionOptions, Fold } from "./FormParts.tsx";
 import { useLiveForm } from "./liveform.ts";
 import { inheritPh, trackNumIssue, unitNowLine } from "./unitnow.ts";
-import { FORCED_BAR, dayNote, isForced, legText, marchKmh } from "./marchread.ts";
+import { FORCED_BAR, dayNote, isForced, legAlerts, legText, marchKmh } from "./marchread.ts";
 
 /** 卡片标题行：✕＝清选中（检查器随之收起） */
 function CardHead({ title }: { title: string }) {
@@ -484,11 +484,11 @@ function UnitCard({ u, world }: { u: Unit; world: World }) {
   const fid = unitFactionAt(u, T), f = fid ? world.factions.find(x => x.id === fid) : null;
   const p = unitPos(world.meta, u, T);
   const legs = unitLegsSig.value.get(u.id) || [];
-  const bad = legs.filter(L => !L.ok), forced = legs.filter(isForced).length;
+  const forced = legs.filter(isForced).length;
   const { men } = unitForce(u, T), gearN = unitGearAt(u, T);
   const morale = unitMoraleAt(u, T);
   const march = <>
-    {bad.length > 0 && <div class="err">⚠ {bad.length} 段行程超出速度上限（图上标红）{canWrite() ? "：拉长间隔、绕开险地或调整速度" : ""}</div>}
+    {legAlerts(legs, canWrite()).map(t => <div key={t} class="err">⚠ {t}</div>)}
     {forced > 0 && <div class="hint" style={FORCED_BAR}>{forced} 段行程要强行军才赶得到（图上标黄）</div>}
   </>;
   if (editingNow()) {

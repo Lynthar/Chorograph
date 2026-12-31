@@ -25,6 +25,13 @@ describe("搜索", () => {
     assert.deepEqual(landing(w, hit("甲道"), 80).fly, { lon: 12, lat: 22 });
     assert.deepEqual(landing(w, hit("甲墙"), 0).fly, { lon: 5, lat: 5 }, "整条线缩成一点也有落点");
   });
+  it("跨 180° 的线飞到画着的那一段正中，不是地球背面；平面图照经度直着算", () => {
+    const over = (worldModel: string) => ({ ...w, meta: { worldModel }, nodes: [{ id: "a", type: "city", 名称: "东", lon: 170, lat: 0 }, { id: "b", type: "city", 名称: "西", lon: -178, lat: 4 }],
+      edges: [{ id: "r", type: "road", 名称: "跨线道", from: "a", to: "b" }, { id: "s", type: "river", 名称: "跨线河", pts: [[178, 10], [-178, 10], [-170, 10]] }] }) as unknown as World;
+    const fly = (m: string, q: string) => { const x = over(m); return landing(x, searchAll(x, q)[0], 0).fly; };
+    assert.deepEqual([fly("sphere", "跨线道"), fly("sphere", "跨线河")], [{ lon: 176, lat: 2 }, { lon: -176, lat: 10 }]);
+    assert.deepEqual(fly("flat", "跨线道"), { lon: -4, lat: 2 });
+  });
   it("找不着端点的连线不飞，照样选中", () => {
     const l = landing(w, hit("断头路"), 0);
     assert.deepEqual([l.fly, l.sel], [undefined, { kind: "edge", id: "cut" }]);

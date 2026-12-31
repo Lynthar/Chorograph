@@ -1,10 +1,12 @@
 /* 顶栏搜索的纯逻辑：搜得到什么、选中之后落在哪。组件在 SearchBox。 */
 import { EDGE_STYLE, NODE_STYLE, nodeTitle } from "../core/constants.ts";
+import { wrapLon } from "../core/geo.ts";
 import { activeAt } from "../core/time.ts";
 import { tget } from "../core/util.ts";
 import { namedWaters, type Waters } from "../core/waters.ts";
+import { degGap } from "../app/editops.ts";
 import type { Sel } from "../app/state.ts";
-import type { Edge, Faction, World, WorldNode } from "../core/types.ts";
+import type { Edge, Faction, Meta, World, WorldNode } from "../core/types.ts";
 
 export type Hit =
   | { kind: "node"; ref: WorldNode; label: string; sub: string }
@@ -34,13 +36,13 @@ export function searchAll(w: World | null, q: string, waters: Waters | null = nu
   return R.slice(0, 9);
 }
 
-/** 折线沿线正中的那一点（按经纬度量长短） */
-function midOf(pts: [number, number][]): { lon: number; lat: number } {
-  const seg = pts.slice(1).map((p, i) => Math.hypot(p[0] - pts[i][0], p[1] - pts[i][1]));
+/** 折线沿线正中的那一点（按经纬度量长短；跨 180° 的一段走短边，同画出来的） */
+function midOf(meta: Meta, pts: [number, number][]): { lon: number; lat: number } {
+  const seg = pts.slice(1).map((p, i) => Math.hypot(...degGap(meta, pts[i], p)));
   let want = seg.reduce((a, b) => a + b, 0) / 2, i = 0;
   while (i < seg.length - 1 && want > seg[i]) want -= seg[i++];
-  const [a, b] = [pts[i], pts[i + 1]], t = seg[i] ? want / seg[i] : 0;
-  return { lon: a[0] + (b[0] - a[0]) * t, lat: a[1] + (b[1] - a[1]) * t };
+  const a = pts[i], d = degGap(meta, a, pts[i + 1]), t = seg[i] ? want / seg[i] : 0;
+  return { lon: wrapLon(a[0] + d[0] * t, meta.worldModel === "flat"), lat: a[1] + d[1] * t };
 }
 
 /** 选中一项之后：飞到哪（没有位置的不飞）、选中什么、时间轴拨到哪一刻（这一刻就在场的不拨） */
@@ -55,5 +57,6 @@ export function landing(w: World, r: Hit, T: number): { fly?: { lon: number; lat
   }
   if (r.kind === "faction") return { sel: { kind: "faction", id: r.ref.id }, year };
   const e = r.ref, a = w.nodes.find(n => n.id === e.from), b = w.nodes.find(n => n.id === e.to);
-  return { fly: Array.isArray(e.pts) && e.pts.length >= 2 ? midOf(e.pts) : a && b ? { lon: (a.lon + b.lon) / 2, lat: (a.lat + b.lat) / 2 } : undefined, sel: { kind: "edge", id: e.id! }, year };
+  const line = Array.isArray(e.pts) && e.pts.length >= 2 ? e.pts : a && b ? [[a.lon, a.lat], [b.lon, b.lat]] as [number, number][] : null;
+  return { fly: line ? midOf(w.meta, line) : undefined, sel: { kind: "edge", id: e.id! }, year };
 }

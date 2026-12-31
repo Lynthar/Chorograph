@@ -1,7 +1,7 @@
 /* 「图对不对」的检查：写了但画不出来的、放错地方的、名字写错的。
    core/validate 管「数据坏没坏」，两份合起来就是 check 命令的输出；这一份不进网页产物 */
 import { yearSpanT } from "../src/core/calendar.ts";
-import { ALL_KINDS, CLIMATE, ECO_ORDER, EDGE_STYLE, EVENT_TYPES, isValidTerrain, LANDFORM_ORDER, NODE_STYLE, OP_KIND, UNIT_STATUS } from "../src/core/constants.ts";
+import { ALL_KINDS, CLIMATE, ECO_ORDER, EDGE_STYLE, EVENT_TYPES, isValidTerrain, LANDFORM_ORDER, NODE_STYLE, OP_KIND, terrainProps, UNIT_STATUS } from "../src/core/constants.ts";
 import { inFrame, mapFrame } from "../src/core/frame.ts";
 import { distKm, geoLon, shortLon } from "../src/core/geo.ts";
 import { marchIssues } from "../src/core/march.ts";
@@ -244,7 +244,7 @@ export function lintScene(s: Scene, raw?: unknown): Finding[] {
       timed(at(j), q, ["t"]);
       if (outside(at(j), `${who}的航点`, q.lon, q.lat) || !cellOf(g, q.lon, q.lat)) return;
       if (land && wet(q.lon, q.lat)) say("warn", at(j), `${who}走陆路，这个航点却在水里`);
-      if (sea && !wet(q.lon, q.lat)) say("warn", at(j), `${who}走水路，这个航点却在陆上（河不算水面，只有海和湖算）`);
+      if (sea && !terrainProps(typeAt(q.lon, q.lat)!).water) say("warn", at(j), `${who}走水路，这个航点却在陆上（船走得了海、湖、沿海和沼泽，河不在地形格里）`);
     });
     if (tac && u.track.length > 1) {
       const legs = meta.marchVer ? marchLegs(meta, g, s.roads, u) : unitLegs(meta, g, s.roads, u);

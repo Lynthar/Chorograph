@@ -208,7 +208,7 @@ function claimLine(w: World, line: Edge | Op, head: boolean): void {
 }
 const pt5 = (meta: Meta, lon: number, lat: number): [number, number] => [+dataLon(meta, lon).toFixed(5), +lat.toFixed(5)];
 /** 从 a 到 b 差几度经、几度纬（球面跨 180° 走短边） */
-const degGap = (meta: Meta, a: readonly [number, number], b: readonly [number, number]): [number, number] => [meta.worldModel === "flat" ? b[0] - a[0] : shortLon(b[0] - a[0]), b[1] - a[1]];
+export const degGap = (meta: Meta, a: readonly [number, number], b: readonly [number, number]): [number, number] => [meta.worldModel === "flat" ? b[0] - a[0] : shortLon(b[0] - a[0]), b[1] - a[1]];
 /** 把第 k 个点挪到 (lon, lat)。was＝起手时的全部点；lo 与 hi 之间的别的点按离它沿线多远跟着挪，两头的不动 */
 export function dragLinePoint(w: World, line: Edge | Op, was: readonly [number, number][], { k, lo, hi }: LineSpot, lon: number, lat: number): void {
   claimLine(w, line, k === 0);

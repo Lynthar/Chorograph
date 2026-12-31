@@ -570,6 +570,18 @@ function dropWorldRefs(keep: Sel = null, op: string | null = null): void {
   visMaskSig.value = noMasks(); detectSig.value = new Map(); visFailSig.value = false;
 }
 
+/** 换成另一份内容（换图、替换当前图）：会话里指着旧内容的全部作废，时刻钳进新内容的范围，时间轴粗细档按 fine、没给就按内容定。在 batch 里调 */
+function landContent(w: World, fine?: boolean): void {
+  dropWorldRefs();
+  hoverSig.value = null; marchCheckSig.value = null; marchMoveSig.value = null;
+  spotTableSig.value = null;
+  watersSig.value = null;
+  ruleFieldSig.value = null; ruleLanded = null;   // 新内容的规则场还没落定：上一份的场不留给规则消费者
+  const r = yearRangeOf(w, yearSig.peek());
+  yearSig.value = r.year;   // 两份的时基可能不同（日戳与年份），不钳＝时段过滤全空、一片白图
+  subDaySig.value = fine ?? startsFine(fineTimesOf(w), r);
+}
+
 /** 用另一份世界（已规范化）替换当前图的内容，算一步撤销。没开图或只读＝不动，返 false */
 export function replaceWorld(next: World): boolean {
   let done = false;
@@ -580,9 +592,8 @@ export function replaceWorld(next: World): boolean {
       done = true;
     }, { grid: true });
     if (!done) return;
-    dropWorldRefs();
-    hoverSig.value = null; marchCheckSig.value = null;
-    yearSig.value = yearRangeOf(next, yearSig.peek()).year;   // 两份的时基可能不同（日戳与年份），不钳＝时段过滤全空、一片白图
+    if (grainId != null) grainPicks.delete(grainId);   // 手动切的档是对着旧内容切的
+    landContent(next);
   });
   return done;
 }
@@ -634,18 +645,11 @@ export function redoWorld(): void {
 /** 换世界：赋值 + 年份按新世界范围钳制 + 时间轴定粗细档 + 清撤销栈/选中/分析态（对应旧 enterWorld）。id＝图库里的图号，手动切过的档按它记 */
 export function setWorldState(w: World, id: string | null = null): void {
   batch(() => {
-    dropWorldRefs();
+    landContent(w, id != null ? grainPicks.get(id) : undefined);
     hist.clear();
     syncHistFlags();
-    hoverSig.value = null; marchCheckSig.value = null; marchMoveSig.value = null;
-    spotTableSig.value = null;
-    watersSig.value = null;
-    ruleFieldSig.value = null; ruleLanded = null;   // 新图的规则场还没落定：上一张图的场不留给新图的规则消费者
     worldSig.value = w;
-    const r = yearRangeOf(w, yearSig.peek());
-    yearSig.value = r.year;
     grainId = id;
-    subDaySig.value = (id != null ? grainPicks.get(id) : undefined) ?? startsFine(fineTimesOf(w), r);
   });
 }
 

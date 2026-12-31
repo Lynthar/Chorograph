@@ -94,6 +94,13 @@ describe("出图：分帧与单张", () => {
     assert.match(told(), /第 2 帧的视域圈没算出来/);
     assert.strictEqual(toastSig.peek()!.err, true);
   });
+  it("哪一帧的侵蚀算不出就点名哪一帧，图照出", async () => {
+    onShot = () => { erodeDownSig.value = shots.length === 1; };   // 只有第二帧等到的是「算不出」
+    go(); await ended();
+    assert.strictEqual(shots.length, 3);
+    assert.strictEqual(told(), "已导出 3 帧；第 2 帧的侵蚀没算出来，按屏上当时的地形出的图");
+    assert.strictEqual(toastSig.peek()!.err, true);
+  });
   it("时间轴范围外的相位不出，回执说跳过几个", async () => {
     worldSig.peek()!.meta.phases!.push({ t: 40 });
     go(); await ended();

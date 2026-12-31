@@ -889,7 +889,7 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
       if (k == null) return;
       stopPlay();
       const nm = meta.名称 || "舆图", cal = calOf(meta.calendar), T0 = yearSig.peek();
-      const stale: number[] = [], noPeak: number[] = [], bad: number[] = [];
+      const rough: number[] = [], stale: number[] = [], noPeak: number[] = [], bad: number[] = [];
       let at = 0, t = T0, unhold = (): void => {};
       const mine = (): boolean => worldSig.value?.meta === meta && yearSig.value === t;
       try {
@@ -899,6 +899,7 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
           unhold = holdToast(`分帧出图 ${no} / ${n}`);
           await caughtUp(mine);
           if (!mine()) break;
+          if (erodeDownSig.peek()) rough.push(no);
           if (visPendSig.peek() || visFailSig.peek()) stale.push(no);
           if (peaksOwed()) noPeak.push(no);
           const b = await composeFrame(k);
@@ -911,9 +912,9 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
       }
       const which = (a: number[]): string => `第 ${a.join("、")} 帧`;
       const notes = [at < n ? `时间轴或地图被动过，后面 ${n - at} 帧没出` : "", bad.length ? `${which(bad)}没合成出来` : "",
-        stale.length ? `${which(stale)}的视域圈没算出来，画的是之前那一份` : "", noPeak.length ? `${which(noPeak)}的高点没算出来，图上没标` : "", k < uiPrefsSig.peek().exportScale ? `超出本机画布上限，清晰度按 ×${Math.round(k * 10) / 10}` : "",
+        rough.length ? `${which(rough)}的侵蚀没算出来，按屏上当时的地形出的图` : "", stale.length ? `${which(stale)}的视域圈没算出来，画的是之前那一份` : "", noPeak.length ? `${which(noPeak)}的高点没算出来，图上没标` : "", k < uiPrefsSig.peek().exportScale ? `超出本机画布上限，清晰度按 ×${Math.round(k * 10) / 10}` : "",
         n < all.length ? `${all.length - n} 个相位在时间轴的起止之外，跳过了` : ""].filter(x => x);
-      showToast([`已导出 ${at - bad.length} 帧`, ...notes].join("；"), { err: at < n || bad.length + stale.length + noPeak.length > 0 });
+      showToast([`已导出 ${at - bad.length} 帧`, ...notes].join("；"), { err: at < n || bad.length + rough.length + stale.length + noPeak.length > 0 });
     }, undefined),
     /* 设置弹层「↺ 重置为内置示例」：重置为内置示例大陆（单块那张） */
     async resetToSample() {
