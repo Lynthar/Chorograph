@@ -6,7 +6,7 @@ import { autoGridN, fitGridN, gridGeom } from "./grid.ts";
 import { GEO_NEW, rasterizeMask, type GeoCaps } from "./geojson.ts";
 import { SCALE_PROFILES, scaleProfile } from "./scale.ts";
 import { packSnap } from "./snap.ts";
-import { blankTacticalWorld, TAC_DIA_KM, TAC_KM_PER_DEG } from "./tactical.ts";
+import { blankTacticalWorld, TAC_DIA_KM, TAC_KM_PER_DEG, TAC_LAT_MAX } from "./tactical.ts";
 import { labelBodies } from "./waters.ts";
 import { blankWorld } from "./world.ts";
 import type { BBox, Ecotype, Landform, Meta, World } from "./types.ts";
@@ -71,10 +71,15 @@ export function demTacSide(b: BBox, radiusKm: number): { side: number; short: nu
   return { side: Math.max(TAC_DIA_KM[0], Math.min(TAC_DIA_KM[1], short)), short, grown: short < TAC_DIA_KM[0] };
 }
 
-/** 战略图是球面，图幅收在 ±180° 之内（core/world.clampWorldBBox）：栅格越过去的那一半会被悄悄切掉，所以不给导，说该怎么办。
-    全球栅格按像素中心配准时两头各多出半个像素，不算越过。没有问题＝null */
-export const demLonIssue = (b: BBox, kind: DemKind): string | null => kind === "strategic" && (b.lonMin < -180.5 || b.lonMax > 180.5)
-  ? "栅格的范围跨过了 180° 经线，战略图不支持。先用 GDAL 把经度换成 -180 ~ 180，或裁成 180° 经线一侧的一块再导入；范围不大的可以选战术图" : null;
+/** 这份栅格照这种图导不导得了：导不了就说该怎么办，没有问题＝null。
+    战略图是球面，图幅收在 ±180° 之内（core/world.clampWorldBBox），越过去的那一半会被悄悄切掉；全球栅格按像素中心配准时两头各多出半个像素，不算越过。
+    战术图只到 TAC_LAT_MAX，图幅伸过去会被悄悄挪开或截短 */
+export function demExtIssue(b: BBox, kind: DemKind, radiusKm: number): string | null {
+  if (kind === "strategic") return b.lonMin < -180.5 || b.lonMax > 180.5
+    ? "栅格的范围跨过了 180° 经线，战略图不支持。先用 GDAL 把经度换成 -180 ~ 180，或裁成 180° 经线一侧的一块再导入；范围不大的可以选战术图" : null;
+  const top = Math.abs(b.latMin + b.latMax) / 2 + demTacSide(b, radiusKm).side / (radiusKm * Math.PI / 180) / 2;
+  return top > TAC_LAT_MAX + 1e-6 ? `战术图只到南北纬 ${TAC_LAT_MAX}°，照这份栅格建会伸到 ${top.toFixed(1)}°。裁到 ${TAC_LAT_MAX}° 以内再导入，或者选战略图` : null;
+}
 
 /** 有真山河的战略图至少开这么多格：整幅放在屏上约一格一个像素。照 6.7 km 一格，几百公里的图只有几十列，山脉成了几团 */
 export const DEM_CELLS = 600_000;
@@ -304,7 +309,7 @@ export function landformer(g: ReliefIn): (i: number) => Landform {
   const isSteep = (i: number): boolean => {
     if (!steep[i]) {
       const r = (i / cols) | 0, c = i - r * cols, d = r > 0 ? i - cols : i, u = r < rows - 1 ? i + cols : i, w = c > 0 ? i - 1 : i, e = c < cols - 1 ? i + 1 : i;
-      steep[i] = Math.hypot((at(u, i) - at(d, i)) / ((u - d) / cols * kmy), (at(e, i) - at(w, i)) / ((e - w) * g.kmx(r))) / 1000 >= cut ? 2 : 1;
+      steep[i] = Math.hypot((at(u, i) - at(d, i)) / ((u - d || cols) / cols * kmy), (at(e, i) - at(w, i)) / ((e - w || 1) * g.kmx(r))) / 1000 >= cut ? 2 : 1;
     }
     return steep[i] === 2;
   };

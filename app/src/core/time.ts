@@ -244,7 +244,7 @@ export function strategicExtent(world: World): { lo: number; hi: number; last: n
   return hi >= lo ? { lo, hi, last: last > -Infinity ? last : hi } : null;
 }
 
-/** 用户在时间轴上设的起止（meta.span）成不成形：两个有限数、量级不离谱、起早于止。不成形的按没设 */
+/** 存档里写的时间轴范围（meta.span / tacSpan）成不成形：两个有限数、量级不离谱、起早于止。不成形的按没设 */
 export const spanOk = (v: unknown): v is [number, number] =>
   Array.isArray(v) && v.length === 2 && v.every(t => typeof t === "number" && isFinite(t) && !timeOver(t)) && v[0] < v[1];
 
@@ -260,8 +260,7 @@ export function yearRangeOf(world: World, yearNow: number): YearRange {
     const c = calOf(m.calendar);
     const y = isFinite(m.battleYear as number) ? (m.battleYear as number) : fromT(c, yearNow || 0).y;
     const span = yearSpanT(c, y);   // 自该年（带月则自该月首日）起一整年的日戳范围
-    let lo = set ? set[0] : Array.isArray(m.tacSpan) && isFinite(m.tacSpan[0]) ? m.tacSpan[0] : span[0];
-    let hi = set ? set[1] : Array.isArray(m.tacSpan) && isFinite(m.tacSpan[1]) ? m.tacSpan[1] : span[1];
+    let [lo, hi] = set || (spanOk(m.tacSpan) ? m.tacSpan : span);
     let a = Infinity, b = -Infinity;   // 循环取极值（避免 spread 大数组栈溢出）
     for (const t of tacTimes(world)) { if (t < a) a = t; if (t > b) b = t; }
     if (!set && lo === span[0] && hi === span[1]) {   // 出生时写的那一整年不是谁定的：内容有了前后两个时刻就收到内容上，前后各留一日好接着往外拨

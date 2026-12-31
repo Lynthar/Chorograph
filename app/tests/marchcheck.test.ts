@@ -91,6 +91,23 @@ describe("核对行军编排", () => {
     assert.deepEqual(seen.sent, ["甲", "乙"]);
   });
 
+  it("取消之后马上再点：上一趟收场就开新的，不必再点一下；点过再取消的不会自己又开", async () => {
+    open(W([U("甲", ...OK), U("乙", ...OK)]));
+    seen.hang.add("甲");
+    marchReqSig.value = true;
+    await until(() => seen.sent.length === 1);
+    marchReqSig.value = true;                                // 算着的时候多点了一下
+    marchCheckSig.value = null;                              // 随后取消
+    await new Promise(r => setTimeout(r, 30));
+    assert.deepEqual([seen.sent, marchCheckSig.peek()], [["甲"], null]);
+    marchReqSig.value = true;
+    await until(() => seen.sent.length === 2);
+    seen.hang.clear();
+    marchCheckSig.value = null; marchReqSig.value = true;    // 同一拍里取消又点：上一趟还没收场
+    await until(finished);
+    assert.deepEqual([seen.sent, marchCheckSig.peek()!.total], [["甲", "甲", "甲", "乙"], 2]);
+  });
+
   it("核对之后或核对途中改过图、撤销过：版本与当前不等", async () => {
     open(W([U("甲", ...OK), U("乙", ...OK)]));
     marchReqSig.value = true;

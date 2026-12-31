@@ -171,7 +171,7 @@ export function dropWeights(meta: Meta | undefined, from: Grid, to: Grid, only: 
  * @param d 同一份 now 的 deltaOf。带着 aux 时这一回的结果按 fine.data 记着、下一回只重算变了的那片：fine.data 与返回的数组都不许原地改，改了下一回照抄的就是错的
  * @param now 屏上含涂改的粗格场  @param cells 屏上的地类（不传＝不钳）
  * @param free 不钳陆地地板的粗格（画的盆地 Grid.meso.basin：盆底可低于类型地板与海面）
- * @param sf now 所出的那份 Surface：涂改合计为负的粗格上陆地地板随涂改下移，改以该格水面的判据线为底（不传＝地板不动，被涂低的地停在类型地板上）
+ * @param sf now 所出的那份 Surface：陆格以该格水面的判据线为底，涂改合计为负的粗格上陆地地板随涂改下移（不传＝地板不动、不看水面，被涂低的地停在类型地板上）
  * @returns 补丁窗碰不到这块＝fine 本身（引用不变）
  */
 export function applyDelta<F extends ElevField>(fine: F, d: CoarseDelta, now: Float32Array, geom: FieldGeom, cells?: string[][], free?: Uint8Array | null, sf?: Surface | null): F {
@@ -201,8 +201,7 @@ export function applyDelta<F extends ElevField>(fine: F, d: CoarseDelta, now: Fl
           const k = pr * cols + pc, lo = low ? low[k] : 0;
           v = p.lf === "water" ? Math.min(v, Math.max(WATER_CEIL, now[k]))
             : free && free[k] ? v
-            : lo < 0 ? Math.max(v, Math.min(Math.min(LAND_FLOOR, p.elev) + lo, fine.data[i]), sf!.wsurf[k] + SHORE_LAND)
-            : Math.max(v, Math.min(Math.min(LAND_FLOOR, p.elev), fine.data[i]));
+            : Math.max(v, Math.min(Math.min(LAND_FLOOR, p.elev) + lo, fine.data[i]), sf ? sf.wsurf[k] + SHORE_LAND : -Infinity);
         }
         data[i] = v;
       }

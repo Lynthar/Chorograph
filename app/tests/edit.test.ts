@@ -53,6 +53,15 @@ describe("撤销栈", () => {
     h.undo(at(3)); h.push(at(5)); h.undo(at(6)); h.dropLast();
     assert.strictEqual(h.redo(at(5))!.nodes[0].lon, 6); assert.strictEqual(h.canRedo(), false);
   });
+  it("这一步没压成（世界串不出来）：作罢与空笔都没有东西可收，上一步还在", () => {
+    const at = (lon: number): World => mkWorld({ nodes: [{ id: "a", type: "city", lon, lat: 0 }] }), bad = at(2) as World & { me?: unknown };
+    bad.me = bad;
+    const h = createHistory();
+    h.push(at(1)); assert.strictEqual(h.push(bad), false);
+    h.dropLast(); assert.strictEqual(h.revert(at(2)), null);
+    assert.strictEqual(h.undo(at(2))!.nodes[0].lon, 1);
+    h.push(at(3)); assert.strictEqual(h.revert(at(4))!.nodes[0].lon, 3, "下一步压成了，照旧收得回");
+  });
   it("容量上限：最老的快照被挤掉", () => {
     const h = createHistory();
     for (let i = 0; i < UNDO_MAX + 5; i++) h.push(mkWorld({ nodes: [{ id: "n" + i, type: "city", lon: i, lat: 0 }] }));
@@ -494,6 +503,23 @@ describe("编辑操作内核", () => {
     paintUpliftPath(w, g, 3100, [[101.5, 31.5], [103.5, 33.5]], { peakM: 0 }, 2, true, null);
     applyUplift(w);
     assert.ok(!("upliftOverrides" in w), "擦空再应用：删键（缺键不落盘）");
+  });
+  it("造山的橡皮碰到叠着几个时段的目标：没勾 ⏳ 一笔只擦看得见的那一层，别的年份的留着；勾着只切掉那一段", () => {
+    const M = { worldModel: "sphere", terrain: "plain", gridN: 4, bbox: { lonMin: 100, lonMax: 104, latMin: 30, latMax: 34 }, genVer: 2 } as never as import("../src/core/types.ts").Meta;
+    const g = buildGridCells(M, [], 3000), P: [number, number][] = [[101.5, 31.5]], era = (since: number | null, until: number | null) => ({ on: true, since, until });
+    const mk = (...aims: [Parameters<typeof paintUpliftPath>[4], ReturnType<typeof era> | null][]): World => { const w = { meta: M, factions: [], nodes: [], edges: [], decor: [], terrainOverrides: [], units: [] } as never as World; for (const [a, e] of aims) paintUpliftPath(w, g, 3000, P, a, 1, false, e); return w; };
+    const left = (w: World): unknown[] => (w.upliftDraft || []).map(o => [o.peakM ?? -o.floorM!, o.since ?? null, o.until ?? null]), rub = (w: World, T: number, e: ReturnType<typeof era> | null = null, st = { n: 0 }): boolean => paintUpliftPath(w, g, T, P, { peakM: 0 }, 1, true, e, st);
+    const w = mk([{ peakM: 2000 }, null], [{ peakM: 5000 }, era(2990, 3010)]), one = { n: 0 };
+    assert.ok(rub(w, 3000, null, one) && !rub(w, 3000, null, one), "一笔来回擦，一格只擦一层");
+    assert.deepStrictEqual(left(w), [[2000, null, null]]);
+    assert.ok(rub(w, 3000)); assert.deepStrictEqual(left(w), [], "再擦一笔才轮到底下那层");
+    const low = mk([{ peakM: 5000 }, null], [{ peakM: 2000 }, era(2990, 3010)]);
+    rub(low, 3000); assert.deepStrictEqual(left(low), [[2000, 2990, 3010]], "同格取高的：先擦看得见的 5000，不是后画的 2000");
+    const mix = mk([{ floorM: -100 }, null], [{ peakM: 4000 }, era(2990, 3010)]);
+    rub(mix, 3000); assert.deepStrictEqual(left(mix), [[4000, 2990, 3010]], "盆压过峰");
+    const cut = mk([{ peakM: 2000 }, null], [{ peakM: 5000 }, era(2990, 3010)]);
+    assert.ok(rub(cut, 3000, era(3000, 3005)));
+    assert.deepStrictEqual(left(cut), [[2000, null, 3000], [2000, 3005, null], [5000, 2990, 3000], [5000, 3005, 3010]]);
   });
   it("造盆地：记目标盆底（可为负、取整到米）；同值空笔；山盆在同一格互相覆盖；擦空＝不留草稿", () => {
     const M = { worldModel: "sphere", terrain: "plain", gridN: 4, bbox: { lonMin: 100, lonMax: 104, latMin: 30, latMax: 34 } } as never as import("../src/core/types.ts").Meta;

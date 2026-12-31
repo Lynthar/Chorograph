@@ -330,8 +330,8 @@ export function validateWorld(w: unknown): ValidateResult {
     W("meta.exag", `晕渲夸张须在 ${EXAG_RANGE[0]}–${EXAG_RANGE[1]} 之间（现为 ${JSON.stringify(meta.exag)}），按「自动」处理`);
   if (meta.lonRef != null && !lonRefOf(meta as Meta))
     W("meta.lonRef", "经度换算无效（中心经度须在 ±360° 内、压缩比在 0.087–1 之间），读数与导入按图上经度处理");
-  if (meta.span != null && !spanOk(meta.span))
-    W("meta.span", [meta.span].flat().some(timeOver) ? `时间轴的起止${HUGE_T}，打开时将被丢弃，范围按内容定` : `时间轴的起止须是两个数、起早于止（现为 ${JSON.stringify(meta.span)}），打开时将被丢弃，范围按内容定`);
+  for (const [k, 名, 退] of [["span", "时间轴的起止", "范围按内容定"], ["tacSpan", "战术图时间轴的缺省范围", "范围按战役年份定"]] as const)
+    if (meta[k] != null && !spanOk(meta[k])) W(`meta.${k}`, `${名}${[meta[k]].flat().some(timeOver) ? HUGE_T : `须是两个数、起早于止（现为 ${JSON.stringify(meta[k])}）`}，打开时将被丢弃，${退}`);
   if (meta.bbox != null) {
     const b = meta.bbox as Record<string, unknown>;
     if (!isObj(b) || !isNum(b.lonMin) || !isNum(b.lonMax) || !isNum(b.latMin) || !isNum(b.latMax)
@@ -359,7 +359,7 @@ export function validateWorld(w: unknown): ValidateResult {
     if (v > 0 && isFinite(v) && (v < lo || v > hi)) W(`meta.${k}`, `${名}须在 ${lo}–${hi} km 之间（现为 ${JSON.stringify(meta[k])}），按 ${v < lo ? lo : hi} km 计`);
   }
 
-  for (const [k, 名] of [["battleYear", "战役年份"], ["tacSpan", "时间轴范围"]] as const) if ([meta[k]].flat().some(timeOver)) W(`meta.${k}`, `${名}${HUGE_T}，打开时将被丢弃`);
+  if (timeOver(meta.battleYear)) W("meta.battleYear", `战役年份${HUGE_T}，打开时将被丢弃`);
   if (meta.phases != null && !Array.isArray(meta.phases)) W("meta.phases", "相位不是数组，打开时将被丢弃");
   else ((meta.phases as unknown[]) || []).forEach((q, i) => {
     const p = `meta.phases[${i}]`, t = isObj(q) ? q.t : null;

@@ -412,17 +412,17 @@ export function mutateWorld(fn: (w: World) => void | boolean, opts: { grid?: boo
   const w = worldSig.peek();
   if (!w || roBlocked()) return false;
   if (playRun) stopPlay();   // 逐帧播放中改图：先停在整分上，fn 里现取的时刻才是看得见的那一刻
-  const snap = hist.push(w);
+  hist.push(w);
   const tk0 = opts.grid === "ifChanged" ? terrKey(w) : "";
   let same: boolean;
   try {
     same = fn(w) === false;
   } catch (e) {
-    const prev = snap ? hist.revert(w) : null;
+    const prev = hist.revert(w);
     if (prev) applyRestored(w, prev); else syncHistFlags();
     throw e;
   }
-  if (same) { if (snap) hist.dropLast(); syncHistFlags(); return false; }
+  if (same) { hist.dropLast(); syncHistFlags(); return false; }
   const regrid = opts.grid === "ifChanged" ? terrKey(w) !== tk0 : !!opts.grid;
   batch(() => {
     worldSig.value = { ...w };

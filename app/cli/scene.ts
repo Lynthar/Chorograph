@@ -7,7 +7,7 @@ import { buildGridCells, gridGeom, roadCellSet, turnLon, type Grid } from "../sr
 import { mapLon } from "../src/core/geo.ts";
 import { snapField } from "../src/core/snap.ts";
 import { yearRangeOf, type YearRange } from "../src/core/time.ts";
-import { genRiverEdgesOf, normalizeWorld } from "../src/core/world.ts";
+import { genRiverEdgesOf, genRiverKey, normalizeWorld } from "../src/core/world.ts";
 import type { World, WorldNode } from "../src/core/types.ts";
 
 /** 用法或输入不对：主程序打印这句话、以 2 退出，不打堆栈 */
@@ -55,7 +55,7 @@ export function sceneAt(m: MapFile, T: number, fast = false): Scene {
   const { w } = m, geom = gridGeom(w.meta);
   let meso;
   if (!fast && isGen2(w.meta)) {
-    const key = JSON.stringify([w.meta.genSeed, geom.cols, geom.rows]);
+    const key = genRiverKey(w.meta);
     if (solved?.key !== key) { console.error("自动生成的地形要现算，等一会儿……"); solved = { key, r: gen2Meso(w.meta, geom) }; }
     const g0 = buildGridCells(w.meta, w.terrainOverrides, T), up = upliftCells(w.meta, w.upliftOverrides, g0, T);
     const r = up ? gen2Uplift(solved.r.st, up, riverParams(w.meta)) : solved.r;

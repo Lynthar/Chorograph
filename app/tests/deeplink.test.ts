@@ -2,7 +2,8 @@
    这个文件此前零测试，而分享链接是外来输入——与存档同级不可信。 */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { parseHash } from "../src/shell/deeplink.ts";
+import { parseDeepLink, parseHash } from "../src/shell/deeplink.ts";
+import type { ShellCtx } from "../src/shell/ctx.ts";
 import { PRESETS } from "../src/core/constants.ts";
 
 /* 原型键名同 behavior.test 的对抗集：查表的键名也是用户数据，深链是它的另一个入口 */
@@ -97,6 +98,15 @@ describe("深链解析 parseHash", () => {
     assert.strictEqual(parseHash("#d=" + payload + "&year=3107").year, 3107, "长载荷不影响其后参数的解析");
   });
 
+  it("#hold= 只在本机的开发与预览服务上发那次图片请求：线上版与双击打开的单文件不发", () => {
+    const g = globalThis as Record<string, unknown>, asked: string[] = [], was = [g.location, g.Image, g.document];
+    g.Image = class { style = {}; set src(u: string) { asked.push((g.location as { hostname: string }).hostname + u); } };
+    g.document = { body: { appendChild() {} } };
+    try {
+      for (const hostname of ["lynthar.github.io", "", "localhost.evil.com", "localhost", "127.0.0.1", "[::1]"]) { g.location = { hash: "#hold=900", hostname }; parseDeepLink({ meta: {}, view: {} } as unknown as ShellCtx); }
+      assert.deepStrictEqual(asked, ["localhost", "127.0.0.1", "[::1]"].map(h => h + "/__hold__?ms=900"));
+    } finally { [g.location, g.Image, g.document] = was; }
+  });
   it("前导 # 可有可无（供测试与非浏览器环境直接喂串）", () => {
     assert.deepStrictEqual(parseHash("#year=100"), parseHash("year=100"));
   });

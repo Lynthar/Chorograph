@@ -396,8 +396,7 @@ function EraCtx() {
   const tac = isTacSig.value;
   const cal = calOf((world.meta || {}).calendar);
   const era = eraNewSig.value;
-  /* 造山 / 造盆地的橡皮擦的是目标，不看时段 */
-  const brush = editSubSig.value === "terrain" && !(terrainAxisSig.value === "height" && upliftModeOf(upliftModeSig.value, world.meta) !== "sculpt");
+  const brush = editSubSig.value === "terrain";
   /* 倒置的时段会让之后新画的东西一件也不出现：改完一格或勾上时报 */
   const noteSpan = () => { const e = eraNewSig.peek(), bad = e.on && spanIssue(e, t => fmtWhenForm(cal, tac, t)); if (bad) noteFormWarn(`⏳ 新对象时间段　${bad}`); };
   return (

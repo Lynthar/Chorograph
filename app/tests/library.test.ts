@@ -417,6 +417,24 @@ describe("换图", () => {
       assert.deepStrictEqual([(got.at(-1)![0] as { lon0: number }).lon0, (got.at(-1)![0] as { lat0: number }).lat0], [103, 30.5]);
     } finally { hostStub.setView = was; }
   });
+  it("只读演示一张本机图：回图库与切走都不改它存着的视角", async () => {
+    const { ctx, io } = mk(), view = { lon0: 103.5, lat0: 33, degPerPx: 0.02 };
+    await io.boot();
+    const e = await ctx.lib!.create({ meta: { 名称: "演示" }, nodes: [] } as never), seen = async () => (await ctx.lib!.getWorldAt(e.id)).entry!.view;
+    await ctx.lib!.patchEntry(e.id, { view }, false);
+    const go = async (): Promise<void> => { act().open(e.id); await until(() => ctx.mapId === e.id && !loadStageSig.peek(), "开图"); ctx.view.lon0 = 1; await io.goHome(); await soon(); };
+    readOnlySig.value = true; await go();
+    assert.deepStrictEqual(await seen(), view);
+    readOnlySig.value = false; await go();
+    assert.strictEqual((await seen())!.lon0, 1, "平常开着的照存");
+  });
+  it("文件夹写不进去：弹框带着原因", async () => {
+    const { ctx, io } = mk();
+    await io.boot();
+    ctx.source = "folder"; ctx.folderDir = { ...folder({}), getFileHandle: async () => { throw new Error("授权收回了"); } } as unknown as FolderHandle;
+    await act().importFiles([file("甲.json", { meta: { 名称: "甲" }, nodes: [] })]);
+    assert.ok(said.some(s => /^弹框 写入文件夹失败：授权收回了/.test(s)), said.join("\n"));
+  });
   it("上一张图的保存时刻与保存失败不带到新图上", async () => {
     const { ctx, io } = mk();
     await io.boot();

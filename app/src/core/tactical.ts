@@ -78,15 +78,17 @@ export interface BlankTacSpec {
   tpl?: TplKind; tplSeed?: number;   // 战场模板与种子：给了就是模板图（terrain＝snapshot），底稿由 core/battlefield 另行生成后挂上；边长过 TPL_DIA_MAX_KM 时不认，按 terrain 建
 }
 
+/** 战术图的图幅到南北纬多少度为止：再往极点，经度一度没有多宽，平面坐标撑不住 */
+export const TAC_LAT_MAX = 85;
 /** 新建一张空白战术战场（恒平面）。today=YYYY-MM-DD（外部传入以保持纯函数，同 blankWorld） */
 export function blankTacticalWorld(s: BlankTacSpec, today: string): World {
   const d = tacDiaClamp(s.diaKm);
-  const lat = Math.max(-85, Math.min(85, s.lat));
+  const lat = Math.max(-TAC_LAT_MAX, Math.min(TAC_LAT_MAX, s.lat));
   const kmdeg = +(s.kmPerDeg as number) > 0 ? +(s.kmPerDeg as number) : TAC_KM_PER_DEG;
   const span = d / kmdeg;
   const bbox = {
     lonMin: +(s.lon - span / 2).toFixed(4), lonMax: +(s.lon + span / 2).toFixed(4),
-    latMin: +Math.max(-85, lat - span / 2).toFixed(4), latMax: +Math.min(85, lat + span / 2).toFixed(4)
+    latMin: +Math.max(-TAC_LAT_MAX, lat - span / 2).toFixed(4), latMax: +Math.min(TAC_LAT_MAX, lat + span / 2).toFixed(4)
   };
   const cs = calOf(s.calendar);
   const meta: Meta = {

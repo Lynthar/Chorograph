@@ -2,7 +2,7 @@
    normalizeWorld 是"单点迁移"哲学的载体：外部导入/旧存档缺什么补什么、旧字段就地升级，
    改这里的任何分支都是行为变更——旧档打开后的内容会跟着变，先想兼容。 */
 import { ALL_KINDS, ARR_L, ARR_W, LEGACY_KIND, LEGACY_TYPE, ERODE_STAMP, EVENT_TYPES, MARK_PX, MARK_SHAPES, MZ_MAX, OP_W, UNIT_KINDS } from "./constants.ts";
-import { autoGridN, gridGeom } from "./grid.ts";
+import { autoGridN, gridGeom, segInGrid, turnCol, wrapsRound } from "./grid.ts";
 import { gen2Params, gen2Rivers, isGen2, type GenRiver } from "./gen2.ts";
 import { MARCH_STAMP, marchKnown, parseStrength } from "./units.ts";
 import { phasesOf, spanOk, timeOver, TIME_MAX } from "./time.ts";
@@ -101,7 +101,7 @@ export function normalizeWorld(w: unknown): World {
   for (const a of [o.factions, o.nodes, o.edges, o.decor, o.units, o.ops, o.terrainOverrides, o.heightOverrides, o.upliftOverrides, o.upliftDraft, ...Object.values(o.baseOverrides || {})]) capSpans(a);
   for (const d of o.decor) capKeys(d, POS_KEYS, COORD_ABS);
   /* 别的时刻量级离谱就当没写：钳到边上的话，时间轴会被它拉到天边 */
-  for (const k of ["battleYear", "tacSpan"]) if ([o.meta[k]].flat().some(timeOver)) delete o.meta[k];
+  if (timeOver(o.meta.battleYear)) delete o.meta.battleYear;
   if (o.meta.phases != null) {
     o.meta.phases = phasesOf(o.meta);
     for (const p of o.meta.phases) text(p, ["名称"]);
@@ -207,7 +207,7 @@ export function normalizeWorld(w: unknown): World {
     if (Array.isArray(o.ops)) o.ops = o.ops.filter(okOp);
     if (!Array.isArray(o.ops) || !o.ops.length) delete o.ops;
   }
-  if (o.meta.span != null && !spanOk(o.meta.span)) delete o.meta.span;   // 时间轴起止不成形＝没设
+  for (const k of ["span", "tacSpan"]) if (o.meta[k] != null && !spanOk(o.meta[k])) delete o.meta[k];   // 时间轴起止不成形＝没设
   // 记号大小只收 MARK_PX 内的整数；形状含义只收三种形状的非空文本——认不得的删，都删光就删键
   if (o.meta.markPx != null) { const v = Math.round(+o.meta.markPx); if (isFinite(v)) o.meta.markPx = Math.min(MARK_PX[1], Math.max(MARK_PX[0], v)); else delete o.meta.markPx; }
   if (o.meta.markNames != null) {
@@ -379,18 +379,17 @@ export function sampleWorld(kind: SampleKind, today: string): World {
   return w;
 }
 
-/** 折线经过的格（这张图的地形网格；每段按不超过半格的步长取样，升序去重）：删改记录与重抽时的比对同用这一份 */
+/** 折线经过的格（这张图的地形网格；每段裁进图幅、按不超过半格的步长取样，升序去重）：删改记录、重抽时的比对与造山绕开河谷同用这一份 */
 export function riverCells(meta: Meta, pts: [number, number][]): number[] {
-  const { bb, step, cols, rows } = gridGeom(meta), set = new Set<number>();
-  const add = (x: number, y: number): void => {
-    const c = Math.floor((x - bb.lonMin) / step), r = Math.floor((y - bb.latMin) / step);
-    if (c >= 0 && r >= 0 && c < cols && r < rows) set.add(r * cols + c);
-  };
-  for (let k = 0; k < pts.length; k++) {
-    const [x, y] = pts[k];
-    if (!k) { add(x, y); continue; }
-    const [x0, y0] = pts[k - 1], n = Math.max(1, Math.ceil(Math.max(Math.abs(x - x0), Math.abs(y - y0)) / (0.5 * step)));
-    for (let t = 1; t <= n; t++) add(x0 + (x - x0) * t / n, y0 + (y - y0) * t / n);
+  const geom = gridGeom(meta), { bb, step, cols, rows } = geom, g = { bb, cols, wrap: wrapsRound(meta, geom) || undefined }, set = new Set<number>();
+  for (let k = 1; k < pts.length; k++) {
+    const s = segInGrid(g, pts[k - 1], pts[k]);
+    if (!s) continue;
+    const [x0, y0, x1, y1] = s, n = Math.max(1, Math.ceil(Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0)) / (0.5 * step)));
+    for (let t = 0; t <= n; t++) {
+      const c = turnCol(g, Math.floor((x0 + (x1 - x0) * t / n - bb.lonMin) / step)), r = Math.floor((y0 + (y1 - y0) * t / n - bb.latMin) / step);
+      if (c >= 0 && r >= 0 && c < cols && r < rows) set.add(r * cols + c);
+    }
   }
   return [...set].sort((a, b) => a - b);
 }

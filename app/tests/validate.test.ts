@@ -126,8 +126,8 @@ const CASES: Record<string, { w: unknown; fatal?: string[]; warnings?: string[] 
       baseOverrides: { terrain: [{ lon: 1, lat: 1, t: "hill", since: -2e13 }, { lon: 1, lat: 1, t: 3 }] } },
     warnings: [
       "meta.span|时间轴的起止超出 ±10 万亿，打开时将被丢弃，范围按内容定",
+      "meta.tacSpan|战术图时间轴的缺省范围超出 ±10 万亿，打开时将被丢弃，范围按战役年份定",
       "meta.battleYear|战役年份超出 ±10 万亿，打开时将被丢弃",
-      "meta.tacSpan|时间轴范围超出 ±10 万亿，打开时将被丢弃",
       "meta.phases[0]|相位的时刻超出 ±10 万亿，打开时将被剔除",
       "meta.phases[1].t|相位的时刻存成了文本（现为 \"10\"），打开时转成数",
       "meta.phases[2]|相位需要数字时刻 t，打开时将被剔除",

@@ -209,6 +209,8 @@ describe("涂与建图", () => {
       for (const [x, y] of [[6, 3], [1, 3], [6, 8.5]]) assert.ok(Math.abs(heightM(s, x, y) - 100 - 20 * y) < 3, `${x},${y}：${heightM(s, x, y)}`);
       writeFileSync(path.join(dir, "bad.asc"), "ncols 3\nnrows 3\nxllcorner 0\nyllcorner 0\ncellsize 1\n1 2 3 4");
       assert.throws(() => readAsc(path.join(dir, "bad.asc")), /应有 3×3＝9 个数，实有 4 个/);
+      writeFileSync(path.join(dir, "half.asc"), "ncols 2.5\nnrows 2\nxllcorner 0\nyllcorner 0\ncellsize 1\n1 2 3 4 5");
+      assert.throws(() => readAsc(path.join(dir, "half.asc")), /格数是整数/);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
   it("只换底稿：高程换成新的，图幅、网格、城、疆域、河与侵蚀设置都不动；盖不满图幅就不动手", () => {
@@ -228,6 +230,15 @@ describe("涂与建图", () => {
       assert.ok(Math.abs(heightM(s, 102, 22) - 900) < 2 && s.g.cells[10][s.g.cols - 5] === "water");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
+  it("同一个进程里接连看几张自动生成的图：种子与格数一样、别的参数不同，各是各的地形与河", () => {
+    const at = (o: object): string => { const s = sceneAt(openWorld(blankWorld({ 名称: "t", worldModel: "sphere", planetRadiusKm: 6371, terrain: "auto", genVer: 2, genStyle: "mono", genSeed: 6, genLand: 0.5, genMtn: 0.5, bbox: { lonMin: 100, lonMax: 112, latMin: 30, latMax: 40 }, ...o }, "2026-01-01")), 0); return JSON.stringify([s.g.cells, s.w.edges.map(e => e.pts)]); };
+    const say = console.error; console.error = () => {};
+    try {
+      const a = at({}), land = at({ genLand: 0.2 }), riv = at({ genRiv: 1 });
+      assert.ok(a !== land && a !== riv);
+      assert.strictEqual(at({}), a);
+    } finally { console.error = say; }
+  });
   it("星球半径：照高程文件建的战术图也按它算里程，写一度多少公里也行；写重了、写错地方当场说", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "cli-")), out = path.join(dir, "t.json"), h = path.join(dir, "h.asc");
     const make = (...a: string[]): { m: World["meta"]; err: string } => { const r = spawnSync(process.execPath, ["cli/main.ts", "new", ...a, "-o", out, "--force"], { cwd: ROOT, encoding: "utf8" }); return { m: r.status ? {} : JSON.parse(readFileSync(out, "utf8")).meta, err: r.stderr }; };
@@ -238,9 +249,15 @@ describe("涂与建图", () => {
       assert.deepStrictEqual([big.kmPerDeg, per.kmPerDeg, earth.kmPerDeg], [300.0046, 300, 111.19]);
       assert.ok(Math.abs(side(big) - 0.2 * 300 * Math.cos(30.1 * Math.PI / 180)) < 0.5, `边长 ${side(big)}`);   // 取较短边：东西向
       assert.strictEqual(make("tactical", "--center", "10,30", "--size", "40", "--year", "1", "--radius", "17189").m.kmPerDeg, 300.0046);
+      assert.deepStrictEqual([make(...tac, "--relief", "0.5", "--seed", "7").m, earth].map(m => [m.relief, m.reliefSeed]), [[0.5, 7], [undefined, undefined]], "写了起伏就留着，没写照高程文件的来");
       assert.match(make(...tac, "--radius", "17189", "--km-per-deg", "300").err, /一件事，写一个/);
       assert.match(make("strategic", "--bbox", "0,0,4,4", "--km-per-deg", "300").err, /要配 --flat/);
       assert.match(make("strategic", "--bbox", "0,0,4,4", "--flat", "--radius", "17189").err, /平面图没有半径/);
+      const asc = (x0: number, y0: number, W: number, H: number, cell: number): string => { writeFileSync(h, `ncols ${W}\nnrows ${H}\nxllcorner ${x0}\nyllcorner ${y0}\ncellsize ${cell}\n` + Array.from({ length: W * H }, () => 50).join(" ")); return h; };
+      const wide = make("tactical", "--heights", asc(10, 30, 80, 20, 0.05), "--year", "1");   // 约 386 × 111 km
+      assert.ok(/长 38\d km.*正中间 111 km/.test(wide.err) && /边长≈111km/.test(wide.m.说明!), wide.err + wide.m.说明);
+      assert.match(make("strategic", "--heights", asc(170, 0, 20, 10, 1)).err, /跨过了 180° 经线/);
+      assert.match(make("tactical", "--heights", asc(0, 84, 30, 20, 0.1), "--year", "1").err, /只到南北纬 85°/);
       const g = gridGeom(make("strategic", "--bbox=-20.7,-40.3,-19,-38.9", "--radius", "17189").m);
       assert.ok(g.cols * g.rows > 590_000 && g.cols * g.rows < 620_000, `空白图 ${g.cols}×${g.rows}`);
     } finally { rmSync(dir, { recursive: true, force: true }); }

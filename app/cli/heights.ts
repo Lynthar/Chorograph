@@ -16,7 +16,7 @@ export function readAsc(file: string): Asc {
   for (let m; (m = /^\s*([A-Za-z_]+)\s+(-?[\d.eE+-]+)[^\S\n]*\n?/.exec(s.slice(at, at + 200))); at += m[0].length) h[m[1].toLowerCase()] = +m[2];
   const W = h.ncols, H = h.nrows, cell = h.cellsize;
   const lon0 = h.xllcorner ?? h.xllcenter - cell / 2, south = h.yllcorner ?? h.yllcenter - cell / 2;
-  if (!(W > 1 && H > 1 && cell > 0 && isFinite(lon0) && isFinite(south))) throw new Oops(`${file} 的头不全：要有 ncols nrows xllcorner yllcorner cellsize（经纬度，度）`);
+  if (!(Number.isInteger(W) && Number.isInteger(H) && W > 1 && H > 1 && cell > 0 && isFinite(lon0) && isFinite(south))) throw new Oops(`${file} 的头不全：要有 ncols nrows xllcorner yllcorner cellsize（经纬度，度），格数是整数`);
   if (W * H > 6e7) throw new Oops(`${file} 有 ${W}×${H} 个点，超过 6000 万`);
   const v = new Float64Array(W * H), re = /[^\s,]+/g;
   re.lastIndex = at;

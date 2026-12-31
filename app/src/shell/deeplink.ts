@@ -134,7 +134,7 @@ export function parseDeepLink(ctx: ShellCtx): DeepLink {
   if (dl.lon != null) ctx.view.lon0 = dl.lon;
   if (dl.lat != null) ctx.view.lat0 = dl.lat;
   if (dl.z != null) ctx.view.degPerPx = dl.z;
-  if (dl.hold != null) {   // 截图等待：压后 load 到异步启动完成后
+  if (dl.hold != null && /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)) {   // 截图等待：压后 load 到异步启动完成后。只有本机的开发与预览服务认这个地址，别处不发请求
     const i = new Image(); i.style.display = "none"; i.src = "/__hold__?ms=" + dl.hold;
     document.body.appendChild(i);
   }

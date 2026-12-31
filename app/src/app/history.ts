@@ -51,9 +51,9 @@ export interface History {
   push(w: World): boolean;
   undo(cur: World): World | null;
   redo(cur: World): World | null;
-  /** 收回刚压的那一步（空笔：起笔已 push 但整笔无改动），它清掉的重做放回去 */
+  /** 收回刚压的那一步（空笔：起笔已 push 但整笔无改动），它清掉的重做放回去；那一步没压成＝不动 */
   dropLast(): void;
-  /** 收回刚压的那一步，它清掉的重做放回去：cur 与它不同＝返还原的世界（编辑中途抛错、手势作罢），相同返 null */
+  /** 收回刚压的那一步，它清掉的重做放回去：cur 与它不同＝返还原的世界（编辑中途抛错、手势作罢），相同或那一步没压成返 null */
   revert(cur: World): World | null;
   canUndo(): boolean;
   canRedo(): boolean;
@@ -66,6 +66,7 @@ export interface History {
 
 export function createHistory(max = UNDO_MAX): History {
   const undo: Snap[] = [], redo: Snap[] = [];
+  let held = false;       // 最近一次 push 压成了没有：没压成还照收，收走的是上一步
   let cut: Snap[] = [];   // 最近一次 push 清掉的重做：那一步什么都没改就被收回时，重做照旧接得上
   const uncut = (): void => { redo.push(...cut); cut = []; };
   const put = (arr: Snap[], w: World): void => { arr.push(encode(w, arr[arr.length - 1])); };
@@ -77,8 +78,8 @@ export function createHistory(max = UNDO_MAX): History {
         put(undo, w);
         if (undo.length > max) undo.shift();
         cut = redo.splice(0);
-        return true;
-      } catch { return false; /* 序列化失败=放弃这步撤销，不阻塞编辑 */ }
+        return held = true;
+      } catch { return held = false; /* 序列化失败=放弃这步撤销，不阻塞编辑 */ }
     },
     undo(cur) {
       cut = [];
@@ -92,9 +93,9 @@ export function createHistory(max = UNDO_MAX): History {
       try { put(undo, cur); } catch { /* 同上 */ }
       return decode(redo.pop()!);
     },
-    dropLast() { if (undo.pop()) uncut(); },
+    dropLast() { if (held && undo.pop()) uncut(); },
     revert(cur) {
-      const s = undo.pop();
+      const s = held ? undo.pop() : undefined;
       if (!s) return null;
       uncut();
       try { const c = encode(cur, s); if (c.t === s.t && c.o === s.o && c.s === s.s) return null; } catch { /* 串不出来＝按改过处理 */ }

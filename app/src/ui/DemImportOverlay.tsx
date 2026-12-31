@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { scrimProps, useModalFocus } from "./modal.ts";
 import { closeDemImport, demBusySig, demImportSig, libActionsSig } from "../app/state.ts";
-import { demAutoKind, demLonIssue, demTacSide, extKm, type DemFileInfo, type DemKind, type DemProgress, type DemRivers } from "../core/demimport.ts";
+import { demAutoKind, demExtIssue, demTacSide, extKm, type DemFileInfo, type DemKind, type DemProgress, type DemRivers } from "../core/demimport.ts";
 import { GEO_NEW } from "../core/geojson.ts";
 import { WORLD_RADIUS_KM } from "../core/world.ts";
 import { snapNumInput } from "./numfield.ts";
@@ -56,8 +56,8 @@ function DemCard() {
   const busy = prog !== null;
   useEffect(() => { demBusySig.value = busy; return () => { demBusySig.value = false; }; }, [busy]);
   const kind: DemKind = kindSet || (dem ? demAutoKind(dem.v.ext, radius) : "strategic");
-  const lonBad = dem ? demLonIssue(dem.v.ext, kind) : null;
-  const est = dem && acts && !lonBad ? acts.demEstimate(dem.f, cover ? cover.f : null, kind, radius) : null;
+  const extBad = dem ? demExtIssue(dem.v.ext, kind, radius) : null;
+  const est = dem && acts && !extBad ? acts.demEstimate(dem.f, cover ? cover.f : null, kind, radius) : null;
 
   const pickTiff = (f: File, set: (p: Picked<DemFileInfo> | null) => void, setErr: (s: string) => void, isDem: boolean): void => {
     setErr("");
@@ -139,7 +139,7 @@ function DemCard() {
             </div>
             <span class="sub">按地势推出来的，导入后逐条可改可删。平原上的河和从图外流进来的大河要对着地图核一遍</span>
           </div>
-          {lonBad && <div class="hint">⚠ {lonBad}</div>}
+          {extBad && <div class="hint">⚠ {extBad}</div>}
           {est && <div class="setrow">
             <label>读取</label>
             <span class="sub">
@@ -163,7 +163,7 @@ function DemCard() {
         <span class="sp" />
         {busy
           ? <button class="bt tr" onClick={() => ctrl.current?.abort()}>取消导入</button>
-          : <button class="bt zhu tr" disabled={!dem || !!lonBad} onClick={run}>✔ 导入</button>}
+          : <button class="bt zhu tr" disabled={!dem || !!extBad} onClick={run}>✔ 导入</button>}
       </div>
     </div>
   );

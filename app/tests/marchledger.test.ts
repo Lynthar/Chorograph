@@ -181,6 +181,9 @@ describe("陆行三档：走满 8 小时就歇赶得到 · 当天多走几小时
     const M2 = leg(45, 30);  // 十五小时的路给一天零六小时：第二天只剩六小时，头一天要走九小时
     assert.strictEqual(M2.pace, "forced"); near(forcedDayH(M2, 24), 9);
   });
+  it("不到一天的行程，不歇恰好到：要走的钟点就是给的那几个小时，差着浮点零头也不报成整天", () => {
+    for (const days of [0.25, 0.1 + 0.2, 0.7]) assert.ok(Math.abs(forcedDayH({ days, rush: days + 5e-10 }, 24) - days * 24) < 1e-6, `${days} 日`);
+  });
   it("三档与「每天走几小时」是同一回事：正常＝不超过 8，强行军＝8 到整天，超速＝整天也不够", () => {
     const rnd = rng(7), seen = { ok: 0, forced: 0, over: 0 };
     for (let i = 0; i < 400; i++) {

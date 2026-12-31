@@ -11,7 +11,7 @@ import type { World } from "../core/types.ts";
 
 /* —— File System Access 句柄的最小结构面 —— */
 export interface FileLike { lastModified: number; text(): Promise<string> }
-export interface WritableLike { write(data: string): Promise<void>; close(): Promise<void> }
+export interface WritableLike { write(data: string): Promise<void>; close(): Promise<void>; abort(): Promise<void> }
 export interface FileHandleLike { getFile(): Promise<FileLike>; createWritable(): Promise<WritableLike> }
 export interface DirHandleLike {
   name: string;
@@ -103,29 +103,25 @@ export async function folderMtime(dir: DirHandleLike, fn: string): Promise<numbe
   try { return (await (await dir.getFileHandle(fn)).getFile()).lastModified; } catch { return null; }
 }
 
-/** 写入结果：ok=落盘成功；mtime=落盘后的新版本号（写成功但读不回时为 null＝下次不做守卫）。
-    ⚠ 两者分开报，别挤进一个数字——「写成功但版本未知」与「写失败」必须能区分，
-    前者要继续用图、后者要报错重试。 */
-export interface FolderWriteResult { ok: boolean; mtime: number | null }
-
 /** 写入世界；base 给定则先做陈旧写入守卫（拦下抛 staleError，一字不写）。
+    @returns 落盘后的新版本号；写成功但读不回＝null（下次不做守卫）
+    @throws staleError，或写不进去的原始错误（权限、磁盘）
     ⚠ 文件夹库没有事务：守卫是「读 mtime → 比 → 写」，两步间有 TOCTOU 窗口——挡不住毫秒级
     对写，挡的是现实里真会发生的那类（另一标签／另一台机器／网盘同步先于你写过同一文件）。
     浏览器库那半边走 IDB 同事务，是真原子；两者强度不同，见 guard.ts 头注。 */
-export async function folderWriteWorld(dir: DirHandleLike, fn: string, world: World, base?: number | null): Promise<FolderWriteResult> {
+export async function folderWriteWorld(dir: DirHandleLike, fn: string, world: World, base?: number | null): Promise<number | null> {
   if (base != null) {
     const cur = await folderMtime(dir, fn);
     if (staleWrite(base, cur)) throw staleError({ base, cur: cur as number });
   }
+  const ws = await (await dir.getFileHandle(fn, { create: true })).createWritable();
   try {
-    const h = await dir.getFileHandle(fn, { create: true });
-    const ws = await h.createWritable();
     await ws.write(JSON.stringify(world, null, 1));
     await ws.close();
-  } catch { return { ok: false, mtime: null }; }
+  } catch (e) { await ws.abort().catch(() => {}); throw e; }   // 写到一半的临时文件一并丢掉
   const mtime = await folderMtime(dir, fn);
   if (mtime == null) console.warn("已写入", fn, "但读不回 mtime——守卫对这张图暂停到下次开图");   // 静默失效比失效本身更难查
-  return { ok: true, mtime };
+  return mtime;
 }
 
 export async function folderUniqueFilename(dir: DirHandleLike, base: unknown): Promise<string> {
@@ -136,13 +132,13 @@ export async function folderUniqueFilename(dir: DirHandleLike, base: unknown): P
   return fn;
 }
 
-/** 新建：规范化 → 不重名落盘 → 回写缓存；失败返回 null（权限/磁盘） */
+/** 新建：规范化 → 不重名落盘 → 回写缓存。返回文件名 @throws 写不进去的原始错误（权限、磁盘） */
 export async function folderCreate(dir: DirHandleLike, world: unknown,
-  onCache?: (fn: string, patch: Partial<FolderCacheEntry>) => void): Promise<string | null> {
+  onCache?: (fn: string, patch: Partial<FolderCacheEntry>) => void): Promise<string> {
   const w = normalizeWorld(world);
   const fn = await folderUniqueFilename(dir, (w.meta && w.meta.名称) || "新地图");
-  if (!(await folderWriteWorld(dir, fn, w)).ok) return null;
-  onCache?.(fn, { name: (w.meta && w.meta.名称) || fn, counts: countsOf(w), mtime: Date.now() });
+  const mtime = await folderWriteWorld(dir, fn, w);
+  onCache?.(fn, { name: (w.meta && w.meta.名称) || fn.replace(/\.json$/i, ""), counts: countsOf(w), mtime: mtime ?? Date.now() });
   return fn;
 }
 

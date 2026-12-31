@@ -14,7 +14,7 @@ import type { Unit } from "../core/types.ts";
 /** 一趟活：one 算一支（false＝没算出来），shot 出当前的进度与结果 */
 interface Tour<S> { one(u: Unit): Promise<boolean>; shot(at: { run: boolean; done: number; total: number; failed: string[] }): S }
 
-/** req 置真即开一趟（begin），逐支算，进度与结果写 sig。sig 被别处清掉（换图、取消）＝这一趟作废 */
+/** req 置真即开一趟（begin），逐支算，进度与结果写 sig。sig 被别处清掉（换图、取消）＝这一趟作废，它收场之前又点的那一下记着、收场就补；没取消时再点不算 */
 function wireTour<S>(ctx: ShellCtx, req: Signal<boolean>, sig: Signal<S | null>, begin: () => Tour<S>): () => void {
   let drop = (): void => {};
   const flight = singleFlight(async () => {
@@ -33,13 +33,14 @@ function wireTour<S>(ctx: ShellCtx, req: Signal<boolean>, sig: Signal<S | null>,
       if (!ok) failed.push(u.id);
     }
     put(false, units.length);
-  }, () => {});
+  }, () => { if (!sig.peek()) go(); });
+  const go = (): void => { if (worldSig.peek() && ctx.grid && isTacSig.peek()) flight.fire(); };   // 战略图航点的时刻是年，行程账不成立
   const offReq = effect(() => {
     if (!req.value) return;
     req.value = false;
-    if (worldSig.peek() && ctx.grid && isTacSig.peek()) flight.fire();   // 战略图航点的时刻是年，行程账不成立
+    go();
   });
-  const offDrop = effect(() => { if (!sig.value) drop(); });
+  const offDrop = effect(() => { if (!sig.value) { flight.clearDirty(); drop(); } });
   return () => { offReq(); sig.value = null; offDrop(); };
 }
 

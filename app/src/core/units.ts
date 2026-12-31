@@ -453,5 +453,5 @@ export function marchLegs(meta: Meta | undefined, grid: Grid, roads: Set<string>
 /** 强行军的一段一天得走几小时：每天从动身起先走这么多再歇，最后不满一天的零头里能走多少算多少 */
 export function forcedDayH(L: Pick<MarchLeg, "rush" | "days">, hpd: number): number {
   const h = L.rush * hpd, n = Math.floor(L.days), rest = (L.days - n) * hpd;
-  return Math.min(hpd, h <= rest * (n + 1) ? h / (n + 1) : (h - rest) / n);
+  return Math.min(hpd, !n || h <= rest * (n + 1) ? h / (n + 1) : (h - rest) / n);
 }

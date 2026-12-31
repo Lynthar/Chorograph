@@ -21,12 +21,24 @@ export interface Grid { bb: BBox; step: number; cols: number; rows: number; cell
   meso?: Gen2MesoField;
   /** 母图快照在这张网格上的展开（core/snap.snapField）：有它，底稿地类取它、没改过地貌的陆格高程取它。同样只经 buildGridCells 挂上 */
   snap?: SnapField;
-  /** 经度铺满一圈的球面图才有：最东与最西两列相接，寻路与道路标格跨得过图廓。只由 buildGridCells 判 */
+  /** 经度铺满一圈的球面图才有：最东与最西两列相接，寻路与道路标格跨得过图廓。只由 wrapsRound 判 */
   wrap?: true }
 
 /** 经度折进这张网格的图幅（铺满一圈的图；别的图与本来就在图幅里的原样返回） */
 export const turnLon = (g: Pick<Grid, "bb" | "wrap">, lon: number): number =>
   !g.wrap || (lon >= g.bb.lonMin && lon <= g.bb.lonMax) ? lon : g.bb.lonMin + ((lon - g.bb.lonMin) % 360 + 360) % 360;
+
+/** 经度铺满一圈的球面图：最东与最西两列相接 */
+export const wrapsRound = (m: Meta, g: Pick<FieldGeom, "step" | "cols">): boolean => m.worldModel !== "flat" && Math.abs(g.cols * g.step - 360) < 1e-6;
+/** 列号折进网格（铺满一圈的图越过图廓的从另一边接着数；别的图原样） */
+export const turnCol = (g: Pick<Grid, "cols" | "wrap">, c: number): number => g.wrap ? (c % g.cols + g.cols) % g.cols : c;
+/** 折线的一段裁进图幅，回两端 [x0, y0, x1, y1]，整段在外＝null：点的坐标来自存档，伸到天边的线不裁就逐格走，停不下来。
+    铺满一圈的图走短边（画出来就是那一边），越过图廓的经度接着数，列号用 turnCol 折回 */
+export function segInGrid(g: Pick<Grid, "bb" | "wrap">, a: readonly [number, number], b: readonly [number, number]): [number, number, number, number] | null {
+  const { bb } = g, W = g.wrap ? 360 : 0, x0 = turnLon(g, a[0]), x1 = g.wrap ? x0 + shortLon(b[0] - a[0]) : b[0], y0 = a[1], y1 = b[1];
+  const t = segClipRect(x0, y0, x1, y1, bb.lonMin - W, bb.latMin, bb.lonMax + W, bb.latMax);
+  return t && [x0 + (x1 - x0) * t[0], y0 + (y1 - y0) * t[0], x0 + (x1 - x0) * t[1], y0 + (y1 - y0) * t[1]];
+}
 
 /* 地形网格的格边度数——**格边即最小笔刷**（笔刷只能整格地涂），也是涂改块与寻路格的粒度。
    缺 `meta.gridN` 走自动档（见下），写了就照写、只钳到各自域内。
@@ -163,7 +175,7 @@ export function buildGridCells(meta: Meta | undefined, overrides: TerrainOverrid
     for (let r = rc.r0; r <= rc.r1; r++) for (let c = rc.c0; c <= rc.c1; c++) cells[r][c] = ot;
   });
   const g: Grid = sn ? { bb, step, cols, rows, cells, snap: sn } : ms ? { bb, step, cols, rows, cells, meso: ms } : { bb, step, cols, rows, cells };
-  if (m.worldModel !== "flat" && Math.abs(cols * step - 360) < 1e-6) g.wrap = true;
+  if (wrapsRound(m, geom)) g.wrap = true;
   return g;
 }
 
@@ -217,7 +229,7 @@ export function roadCellSet(nodes: WorldNode[], edges: Edge[], yearNow: number, 
   const s = new Set<string>(), { bb, cols, rows } = grid, seen = new Uint8Array(cols * rows);
   /* 图幅外的格没有人查，不记；先认位图再进集合，同一段路重复多少条都便宜 */
   const put = (r: number, c0: number): void => {
-    const c = grid.wrap ? (c0 % cols + cols) % cols : c0;
+    const c = turnCol(grid, c0);
     if (!(r >= 0 && c >= 0 && r < rows && c < cols) || seen[r * cols + c]) return;
     seen[r * cols + c] = 1; s.add(r + "," + c);
   };
@@ -265,11 +277,9 @@ export function roadCellSet(nodes: WorldNode[], edges: Edge[], yearNow: number, 
   for (const e of edges) {
     if (e.type !== "road" || !activeAt(e, yearNow)) continue;
     if (Array.isArray(e.pts) && e.pts.length >= 2) {
-      /* 折线先裁进图幅再逐格走：点的坐标来自存档，一段伸到天边的线不裁＝逐格走到停不下来 */
       for (let i = 1; i < e.pts.length; i++) {
-        const [xa, y0] = e.pts[i - 1], [xb, y1] = e.pts[i], x0 = turnLon(grid, xa), x1 = grid.wrap ? x0 + shortLon(xb - xa) : xb, W = grid.wrap ? 360 : 0;
-        const t = segClipRect(x0, y0, x1, y1, bb.lonMin - W, bb.latMin, bb.lonMax + W, bb.latMax);
-        if (t) mark({ lon: x0 + (x1 - x0) * t[0], lat: y0 + (y1 - y0) * t[0] }, { lon: x0 + (x1 - x0) * t[1], lat: y0 + (y1 - y0) * t[1] });
+        const s = segInGrid(grid, e.pts[i - 1], e.pts[i]);
+        if (s) mark({ lon: s[0], lat: s[1] }, { lon: s[2], lat: s[3] });
       }
       continue;
     }

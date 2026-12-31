@@ -29,7 +29,7 @@ function memDir(name = "地图夹", init: Record<string, string> = {}) {
     async getFile() { return { lastModified: mt[fn], async text() { reads++; return files[fn]; } }; },
     async createWritable() {
       let buf = "";
-      return { async write(d: string) { buf = d; }, async close() { files[fn] = buf; mt[fn] = ++clock; } };
+      return { async write(d: string) { buf = d; }, async close() { files[fn] = buf; mt[fn] = ++clock; }, async abort() { buf = ""; } };
     }
   });
   const dir = {
@@ -290,7 +290,7 @@ describe("文件夹图库", () => {
   it("读写往返：写入 1 空格缩进 JSON；非世界形状读回 null", async () => {
     const dir = memDir();
     const w = { meta: { 名称: "写" }, factions: [], nodes: [], edges: [], decor: [], terrainOverrides: [], units: [] };
-    assert.strictEqual((await folderWriteWorld(dir, "写.json", w as never)).ok, true);
+    assert.strictEqual(await folderWriteWorld(dir, "写.json", w as never), await folderMtime(dir, "写.json"));
     assert.strictEqual(dir._files["写.json"], JSON.stringify(w, null, 1));
     assert.deepStrictEqual(await folderReadWorld(dir, "写.json"), w);
     assert.strictEqual(await folderReadWorld(dir, "没有.json"), null);
@@ -309,6 +309,20 @@ describe("文件夹图库", () => {
     assert.strictEqual(patches[0][1].name, "新图");
     const fn2 = await folderCreate(dir, { meta: { 名称: "新图" }, nodes: [] });
     assert.strictEqual(fn2, "新图-3.json");
+  });
+  it("folderCreate 记下的是文件真的修改时间：接着列目录不必再读一遍；没起名的图列表里不带 .json", async () => {
+    const dir = memDir(), all: FolderCache = {}, patch = (f: string, p: Partial<FolderCacheEntry>): void => { fcachePatch(all, "夹", f, p); };
+    await folderCreate(dir, { meta: {}, nodes: [] }, patch);
+    const was = dir._reads, ls = (await folderList(dir, all["夹"], patch)).maps;
+    assert.deepStrictEqual([ls.map(m => m.name), dir._reads - was], [["新地图"], 0]);
+  });
+  it("写到一半失败：抛的是原始错误，没写完的那份丢掉；新建也照抛", async () => {
+    let aborted = 0;
+    const dir = memDir(), full = Object.assign(new Error("磁盘满了"), { name: "QuotaExceededError" }), was = dir.getFileHandle;
+    (dir as DirHandleLike).getFileHandle = async (fn, opts) => ({ ...await was(fn, opts), createWritable: async () => ({ write: async () => { throw full; }, close: async () => {}, abort: async () => { aborted++; throw new Error("已经断了"); } }) });
+    await assert.rejects(() => folderWriteWorld(dir, "甲.json", { meta: { 名称: "甲" }, nodes: [] } as never), e => e === full);
+    await assert.rejects(() => folderCreate(dir, { meta: { 名称: "乙" }, nodes: [] }), e => e === full);
+    assert.strictEqual(aborted, 2);
   });
   it("folderRemove 幂等且报结果（真删/已不在=true，权限失败=false）；文件名净化防目录穿越", async () => {
     const dir = memDir("夹", { "删.json": "{}" });
@@ -598,22 +612,18 @@ describe("陈旧写入守卫（guard）", () => {
 
   it("文件夹库：mtime 变过即中止且不写盘；拿当前版本作基准即可写入", async () => {
     const dir = memDir();
-    const r1 = await folderWriteWorld(dir, "甲.json", mkWorld("甲"));
-    assert.strictEqual(r1.ok, true);
-    const base = r1.mtime!;
+    const base = await folderWriteWorld(dir, "甲.json", mkWorld("甲"));
     dir._touch("甲.json", JSON.stringify({ meta: { 名称: "别处写的" } }));       // 另一处写过
     await assert.rejects(() => folderWriteWorld(dir, "甲.json", mkWorld("丙"), base), isStaleError);
     assert.match(dir._files["甲.json"], /别处写的/, "一字不写");
     const cur = await folderMtime(dir, "甲.json");
     const r2 = await folderWriteWorld(dir, "甲.json", mkWorld("丙"), cur);
-    assert.strictEqual(r2.ok, true);
-    assert.notStrictEqual(r2.mtime, cur, "落盘后须返回新版本，否则下次守卫拿旧值比新文件＝自己拦自己");
+    assert.notStrictEqual(r2, cur, "落盘后须返回新版本，否则下次守卫拿旧值比新文件＝自己拦自己");
   });
 
   it("文件夹库：文件已不存在＝读不到版本→放行并写回（把内存里的图恢复回图库）", async () => {
     const dir = memDir();
-    const r = await folderWriteWorld(dir, "乙.json", mkWorld("乙"), 12345);
-    assert.strictEqual(r.ok, true);
+    await folderWriteWorld(dir, "乙.json", mkWorld("乙"), 12345);
     assert.match(dir._files["乙.json"], /乙/);
   });
 
@@ -626,7 +636,7 @@ describe("陈旧写入守卫（guard）", () => {
     assert.strictEqual(isStaleError(staleError({ base: 1, cur: 2 })), true);
   });
 
-  it("文件夹库：写成功但版本读不回＝{ok:true,mtime:null}（守卫自愿下岗，不能报成写失败）", async (t) => {
+  it("文件夹库：写成功但版本读不回＝null（守卫自愿下岗，不能报成写失败）", async (t) => {
     const dir = memDir();
     const orig = dir.getFileHandle.bind(dir);
     let wrote = false;
@@ -639,8 +649,7 @@ describe("陈旧写入守卫（guard）", () => {
     };
     const warn = t.mock.method(console, "warn", () => {});
     const r = await folderWriteWorld(dir, "丁.json", mkWorld("丁"));
-    assert.strictEqual(r.ok, true, "写成功就是写成功——不能因为读不回版本而报失败");
-    assert.strictEqual(r.mtime, null, "版本未知须如实为 null，下次即不做守卫");
+    assert.strictEqual(r, null, "版本未知须如实为 null，下次即不做守卫");
     assert.match(dir._files["丁.json"], /丁/);
     assert.strictEqual(warn.mock.callCount(), 1, "守卫下岗要响一声");
     assert.match(warn.mock.calls[0].arguments.join(""), /丁\.json.*读不回 mtime/);
@@ -740,7 +749,7 @@ describe("陈旧写入守卫（guard）", () => {
     const w1 = await folderWriteWorld(dir, "戊.json", mkWorld("戊"));
     const got = await folderReadWorldAt(dir, "戊.json");
     assert.strictEqual(got.world!.meta.名称, "戊");
-    assert.strictEqual(got.mtime, w1.mtime);
+    assert.strictEqual(got.mtime, w1);
     dir._touch("戊.json", JSON.stringify(mkWorld("别处写的")));
     const got2 = await folderReadWorldAt(dir, "戊.json");
     assert.strictEqual(got2.world!.meta.名称, "别处写的");

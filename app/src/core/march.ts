@@ -2,7 +2,7 @@
    部队在图上走两航点间的直线，账可能按寻路算里程——直线压过走不了的地形时两者对不上，这里量出压了多长。 */
 import { fmtBrushKm } from "./brush.ts";
 import { ARM_NAME, terrainProps } from "./constants.ts";
-import { distKm, kmPerDeg } from "./geo.ts";
+import { distKm, kmPerDeg, shortLon } from "./geo.ts";
 import { lonlatToCell, type ComputedRoute, type MarchRoute, type RouteVia } from "./route.ts";
 import { forcedDayH, marchDayH, marchNeed, unitArm, type Leg, type MarchLeg } from "./units.ts";
 import { tget } from "./util.ts";
@@ -64,12 +64,12 @@ export function paceText(L: MarchLeg, arm: Arm, hpd: number): string {
     按半格步长取样，结果准到约半格 */
 export function straightBlockedKm(meta: Meta | undefined, grid: Grid, a: Pick<TrackPt, "lon" | "lat">, b: Pick<TrackPt, "lon" | "lat">, arm: Arm): number {
   if (arm === "air") return 0;
-  const cells = Math.hypot(b.lon - a.lon, b.lat - a.lat) / grid.step;
+  const dx = grid.wrap ? shortLon(b.lon - a.lon) : b.lon - a.lon, cells = Math.hypot(dx, b.lat - a.lat) / grid.step;
   const n = Math.max(1, Math.min(Math.ceil(cells * 2), 2 * (grid.cols + grid.rows)));   // 图幅内的直线用不到这个上限；坏档的航点在天边时不许取上亿个样
   let hit = 0;
   for (let i = 0; i < n; i++) {
     const k = (i + 0.5) / n;
-    const [r, c] = lonlatToCell(grid, a.lon + (b.lon - a.lon) * k, a.lat + (b.lat - a.lat) * k);
+    const [r, c] = lonlatToCell(grid, a.lon + dx * k, a.lat + (b.lat - a.lat) * k);
     const p = terrainProps(grid.cells[r][c]);
     if (arm === "water" ? !p.water : p.lf === "water") hit++;
   }

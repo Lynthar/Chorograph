@@ -5,7 +5,7 @@ import path from "node:path";
 import { yearSpanT } from "../src/core/calendar.ts";
 import { TPL_ORDER, templateTerrain } from "../src/core/battlefield.ts";
 import { ARM_NAME, isValidTerrain, LANDFORM_ORDER, ECO_ORDER, SPEEDS, terrainProps } from "../src/core/constants.ts";
-import { DEM_CELLS, demBlankWorld, demGridN, extKm } from "../src/core/demimport.ts";
+import { DEM_CELLS, demBlankWorld, demExtIssue, demGridN, demTacSide, extKm } from "../src/core/demimport.ts";
 import { bedDepth, waterSurface } from "../src/core/elev.ts";
 import { mapFrame, inFrame } from "../src/core/frame.ts";
 import { distKm, geoLon, kmPerDeg, lonCos, mapLon, shortLon } from "../src/core/geo.ts";
@@ -14,7 +14,7 @@ import { fmtDur, RIVER_FREE, tierNeed } from "../src/core/march.ts";
 import { computeMarch, computeRoute, shoalCells, withShoals, type MarchRoute } from "../src/core/route.ts";
 import { scaleProfile } from "../src/core/scale.ts";
 import { eachPaintCenter } from "../src/core/territory.ts";
-import { blankTacticalWorld, TAC_DIA_KM } from "../src/core/tactical.ts";
+import { blankTacticalWorld } from "../src/core/tactical.ts";
 import { activeAt, ownerAt, paintLayersAt } from "../src/core/time.ts";
 import { tget } from "../src/core/util.ts";
 import { marchLegs, unitFactionAt, unitKind, unitLegs, unitPos, unitStateAt, unitStrengthAt } from "../src/core/units.ts";
@@ -187,9 +187,10 @@ const CMDS: Record<string, Cmd> = {
         const year = num(o, "year"), R = rad ?? (per == null ? 6371 : per * 180 / Math.PI), kpd = per ?? (rad == null ? undefined : +(rad * Math.PI / 180).toFixed(4));
         if (year == null) throw new Oops("战术图要 --year（公元前 216 年写 -215）");
         if (asc) {
-          w = demBlankWorld(ascBox(asc), "tactical", 名称, today(), R, asc.cell);
-          const side = Math.round(Math.max(...Object.values(extKm(ascBox(asc), R))));
-          if (side > TAC_DIA_KM[1]) console.error(`注意：高程文件最宽 ${side} km，战术图最多 ${TAC_DIA_KM[1]} km，只用了正中间那一块。要整块就建战略图`);
+          const box = ascBox(asc), bad = demExtIssue(box, "tactical", R), side = Math.round(demTacSide(box, R).side), long = Math.round(Math.max(...Object.values(extKm(box, R))));
+          if (bad) throw new Oops(bad);
+          w = demBlankWorld(box, "tactical", 名称, today(), R, asc.cell);
+          if (long > side) console.error(`注意：高程文件长 ${long} km，战术图是方的，只用了正中间 ${side} km 见方的一块。要整块就建战略图`);
           const b = blankTacticalWorld({ 名称, lon: 0, lat: 0, diaKm: side, battleYear: year, calendar, period: has(o, "modern") ? "modern" : undefined }, today());
           for (const k of ["battleYear", "tacSpan", "calendar", "period", "说明"] as const) if (b.meta[k] !== undefined) Object.assign(w.meta, { [k]: b.meta[k] });
           if (has(o, "center") || has(o, "size")) console.error("有 --heights 时图幅照高程文件来，--center 与 --size 不起作用");
@@ -208,9 +209,11 @@ const CMDS: Record<string, Cmd> = {
       } else {
         const bb = one(o, "bbox")?.split(/[,，]/).map(Number);
         if (!asc && !(bb && bb.length === 4 && bb.every(isFinite) && bb[0] < bb[2] && bb[1] < bb[3])) throw new Oops("战略图要 --bbox 西,南,东,北（或用 --heights 给高程文件）");
+        const bad = asc && !flat ? demExtIssue(ascBox(asc), "strategic", rad ?? 6371) : null;
+        if (bad) throw new Oops(bad);
         w = blankWorld({ 名称, worldModel: flat ? "flat" : "sphere", planetRadiusKm: rad ?? 6371, kmPerDeg: flat ? per ?? 111.19 : undefined, terrain: asc ? "snapshot" : terrain,
           bbox: asc ? ascBox(asc) : { lonMin: bb![0], latMin: bb![1], lonMax: bb![2], latMax: bb![3] }, genSeed: seed ?? (terrain === "auto" ? 1 : undefined), genVer: terrain === "auto" ? 2 : undefined,
-          genStyle: terrain === "auto" ? pick(o, "style", ["mono", "multi", "isles"] as const) as GenStyle ?? "mono" : undefined, genLand: num(o, "land"), genMtn: num(o, "mountains"), relief: relief ?? (asc ? undefined : 0.6), calendar }, today());
+          genStyle: terrain === "auto" ? pick(o, "style", ["mono", "multi", "isles"] as const) as GenStyle ?? "mono" : undefined, genLand: num(o, "land"), genMtn: num(o, "mountains"), relief: relief ?? 0.6, calendar }, today());
         w.meta.说明 = "";
         /* 空白图多半接着跑 shape：和照高程建的图一样密，几百公里的图上才摆得出海岸与山 */
         if (asc) w.meta.gridN = demGridN(w.meta, asc.cell); else if (terrain === "plain") w.meta.gridN = fitGridN(w.meta, scaleProfile(w.meta), DEM_CELLS);
@@ -219,6 +222,8 @@ const CMDS: Record<string, Cmd> = {
       if (cl) Object.assign(w.meta, { climate: cl });
       if (asc) {
         const st = fillHeights(w, asc, cover);
+        if (relief) w.meta.relief = relief;   // 换上高程底稿时起伏归零，写明了要的留着
+        if (seed) w.meta.reliefSeed = seed;
         console.error(`高程读进来了：${asc.W}×${asc.H} 个点，海 ${Math.round(st.sea / st.cells * 100)}%，湖 ${Math.round(st.lake / st.cells * 100)}%`);
       } else if (terrain === "plain" && !w.meta.tpl) w.meta.erode = "none";   // 从平原画起：侵蚀会在平地上刻斜沟
       const m = openWorld(w), sp = one(o, "span")?.split(/[,，]/);

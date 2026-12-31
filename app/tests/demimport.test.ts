@@ -1,7 +1,7 @@
 /* 导入高程栅格（core/demimport）：合成的栅格块直接喂累加器，建图、展开成快照、看屏上的场 */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { coverAcc, coverAdd, coverGroup, demAcc, demAdd, demAutoKind, demBlankWorld, demFinish, demGrid, demLonIssue, demTacSide, lakeMask, landformer, lakeMaskOk, type DemGrid, type LevelGeo } from "../src/core/demimport.ts";
+import { coverAcc, coverAdd, coverGroup, demAcc, demAdd, demAutoKind, demBlankWorld, demFinish, demExtIssue, demGrid, demTacSide, lakeMask, landformer, lakeMaskOk, type DemGrid, type LevelGeo } from "../src/core/demimport.ts";
 import { createTacticalWorld, TAC_DIA_KM, TAC_KM_PER_DEG } from "../src/core/tactical.ts";
 import { GEO_CAPS } from "../src/core/geojson.ts";
 import { buildGridCells, gridGeom } from "../src/core/grid.ts";
@@ -75,10 +75,22 @@ describe("core/demimport：导入高程栅格", () => {
   it("战略图不收跨 180° 经线的栅格（会被切掉一半）；两头各多半个像素的全球栅格照收；战术图不受限", () => {
     const at = (lonMin: number, lonMax: number): BBox => ({ lonMin, lonMax, latMin: -20, latMax: 20 });
     for (const b of [at(170, 200), at(-200, -170), at(0, 360)]) {
-      assert.match(demLonIssue(b, "strategic")!, /180° 经线.*不支持/);
-      assert.strictEqual(demLonIssue(b, "tactical"), null);
+      assert.match(demExtIssue(b, "strategic", 6371)!, /180° 经线.*不支持/);
+      assert.strictEqual(demExtIssue(b, "tactical", 6371), null);
     }
-    for (const b of [at(-180, 180), at(-180.25, 179.75), at(100, 180)]) assert.strictEqual(demLonIssue(b, "strategic"), null);
+    for (const b of [at(-180, 180), at(-180.25, 179.75), at(100, 180)]) assert.strictEqual(demExtIssue(b, "strategic", 6371), null);
+  });
+  it("战术图只到南北纬 85°：建出来的图幅会伸过去的不收，两极一样；够不到的、战略图照收", () => {
+    const at = (latMin: number, latMax: number, wide = 90): BBox => ({ lonMin: 0, lonMax: wide, latMin, latMax });
+    for (const b of [at(84, 86), at(-86, -84), at(86, 88), at(-90, -88)]) {
+      assert.match(demExtIssue(b, "tactical", 6371)!, /只到南北纬 85°/);
+      assert.strictEqual(demExtIssue(b, "strategic", 6371), null);
+    }
+    for (const b of [at(83, 85), at(-85, -83), at(80, 86, 10)]) {   // 末一份南北伸过 85°，但图幅取较短的东西向，够不到
+      assert.strictEqual(demExtIssue(b, "tactical", 6371), null);
+      const f = demBlankWorld(b, "tactical", "t", "2026-12-30", 6371, 0.01).meta, side = (f.bbox!.latMax - f.bbox!.latMin) * f.kmPerDeg!;
+      assert.ok(Math.abs(side - demTacSide(b, 6371).side) < 0.1 && Math.abs((f.bbox!.latMax + f.bbox!.latMin - b.latMin - b.latMax) / 2) < 1e-3, `图幅没有被挪开、截短（边长 ${side}）`);
+    }
   });
   it("战术图的边长：较短边不到下限时图幅放大到下限并报出来；够长就是较短边本身；与建出来的图同一个数", () => {
     const tiny: BBox = { lonMin: 8, lonMax: 8.1, latMin: 47, latMax: 47.2 }, a = demTacSide(tiny, 6371);   // 约 7.6 × 22 km
@@ -226,6 +238,12 @@ describe("导入高程的地貌：按当地起伏分，不看绝对高度", () =
     assert.strictEqual(at(200, wave(60, 0.8)), "hill"); assert.strictEqual(at(1800, wave(60, 0.8)), "hill", "海拔不改变结论");
     assert.strictEqual(at(200, wave(150, 1.4)), "mountain", "海拔两百米、高差三百米的陡坡也是山");
     assert.strictEqual(at(2600, wave(150, 1.4)), "mountain"); assert.strictEqual(at(3600, wave(150, 1.4)), "alpine"); assert.strictEqual(at(2600, wave(700, 2)), "alpine");
+  });
+  it("只有一行或一列的栅格：缺的那个方向没有坡，另一个方向的峭壁照样认得出", () => {
+    for (const [cols, rows] of [[41, 1], [1, 41]]) {
+      const of = (z: (x: number) => number) => landformer({ cols, rows, kmy: 0.1, kmx: () => 0.1, z: Float32Array.from({ length: 41 }, (_, i) => z(i)), skip: () => false })(20);
+      assert.deepStrictEqual([of(i => (i % 2 ? 400 : 0) + 200 * Math.abs(i - 20)), of(() => 300)], ["mountain", "plain"], `${cols}×${rows}`);
+    }
   });
   it("一公里宽的谷底是平原，谷坡是山；一条窄沟不把平原变成丘陵", () => {
     const valley = form(0.1, x => 900 + Math.max(0, Math.abs(x - 2) - 0.7) * 400);

@@ -364,7 +364,7 @@ export function wireInteractions(ctx: ShellCtx, host: Host, libio: LibraryIO, de
     const draft = drafting(), wipe = heightWiping();   // 改草稿不重建：重建在自动档下会白发一张侵蚀单
     mutateWorldLive(w => {
       changed = draft
-        ? paintUpliftPath(w, grid, yearSig.peek(), path, upliftModeOf(upliftModeSig.peek(), ctx.meta) === "floor" ? { floorM: basinFloorMSig.peek() } : { peakM: upliftPeakMSig.peek() }, R + 1, brushEraseSig.peek(), eraNewSig.peek())
+        ? paintUpliftPath(w, grid, yearSig.peek(), path, upliftModeOf(upliftModeSig.peek(), ctx.meta) === "floor" ? { floorM: basinFloorMSig.peek() } : { peakM: upliftPeakMSig.peek() }, R + 1, brushEraseSig.peek(), eraNewSig.peek(), sum)
         : wipe ? wipeHeightPath(w, grid, yearSig.peek(), path, R + 1, eraNewSig.peek(), sum)
         : axis === "height"
         ? paintHeightPath(w, grid, path, brushEraseSig.peek() ? -dhAbs : dhAbs, R + 1, eraNewSig.peek(), sum)

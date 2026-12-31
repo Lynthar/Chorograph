@@ -63,6 +63,13 @@ describe("增量合成只重算变了的那片（core/elev.deltaOf 带 aux）", 
     assert.ok(bits(fine.data).equals(bits(keep)), "细场本身不许被改");
   });
 
+  it("高处的湖：岸里一格的地面大降，岸格上的细格不被带到湖面以下显示成水", () => {
+    const L = 0.5, i = (c: number): number => 9 * COLS + c, cells = Array.from({ length: ROWS }, () => new Array<string>(COLS).fill("mountain")); cells[9][10] = "water";
+    const base = new Float32Array(N).fill(0.6), now = base.slice(), fine = fineOf(4), wsurf = new Float32Array(N); fine.data.fill(0.55);
+    now[i(12)] = 0.05; for (const c of [9, 10, 11]) wsurf[i(c)] = L;
+    const got = plusDelta(fine, base, now, GEOM, cells, null, null, { field: now, wsurf, low: null, bodies: NO_WATERS }).data, at = (c: number): number => Math.min(...Array.from({ length: 16 }, (_, q) => got[(9 * 4 + (q >> 2)) * fine.cols + c * 4 + q % 4]));
+    assert.ok(at(11) >= L - 0.02 && at(12) < 0.3, `岸格最低 ${at(11)}，降下去的那格 ${at(12)}`);
+  });
   it("工作档、精修与一块共用一份粗格输入：各自接着自己的上一回", () => {
     const base = Float32Array.from({ length: N }, () => rnd()), fields = [fineOf(1), fineOf(3), fineOf(2, [6, 4, 14, 12]), fineOf(2, [0, 0, 8, 8])];
     let s = start(base);

@@ -13,13 +13,12 @@ import { erodeMode, erodePending, type ErodeMode } from "../core/erode.ts";
 import { brushZones, encodeZones, paintedZones, zoneGeom } from "../core/climzone.ts";
 import { HEX6, newId, parseKV, tget } from "../core/util.ts";
 import { calOf, quantT } from "../core/calendar.ts";
-import { segClipRect } from "../core/geometry.ts";
 import { activeAt } from "../core/time.ts";
 import { genRiverEdges, riverCells } from "../core/world.ts";
 import { meanderSeed } from "../render/meander.ts";
 import { TRACK_OK, arrowMul, isModern, setUnitPoint, idxAt, type TrackKey, trackDeclAt, type TrackText } from "../core/units.ts";
 import { ALL_KINDS, ARR_L, ARR_W, armOptional, canonComposite, CERTAINTY, LANDFORM_ORDER, MZ_MAX, NOTE_MARKS, parseComposite } from "../core/constants.ts";
-import { baseCells, buildGridCells, gridGeom, stampRect, type Grid } from "../core/grid.ts";
+import { baseCells, buildGridCells, gridGeom, stampRect, turnCol, type Grid } from "../core/grid.ts";
 import type { Arm, Asset, BaseOverrides, BBox, Certainty, Decor, Edge, Faction, HeightOverride, Meta, NodeRange, NoteMark, Op, Owner, Phase, TerrainId, TerrainOverride, Timed, TrackPt, Unit, UpliftOverride, World, WorldNode, WaterMark } from "../core/types.ts";
 
 export const newNodeId = (): string => newId("n");
@@ -822,13 +821,10 @@ export function raiseInput(w: World, grid: Grid, yearNow: number): RaiseIn | nul
   for (let i = 0; i < water.length; i++) {
     if (!water[i]) continue;
     const r = (i / cols) | 0, c = i - r * cols;
-    for (let y = Math.max(0, r - 1); y <= Math.min(rows - 1, r + 1); y++) for (let x = Math.max(0, c - 1); x <= Math.min(cols - 1, c + 1); x++) fixed[y * cols + x] = 1;
+    for (let y = Math.max(0, r - 1); y <= Math.min(rows - 1, r + 1); y++) for (let q = c - 1; q <= c + 1; q++) { const x = turnCol(grid, q); if (x >= 0 && x < cols) fixed[y * cols + x] = 1; }
   }
   const river = new Uint8Array(cols * rows);
-  for (const e of w.edges) if (e.type === "river" && activeAt(e, yearNow)) for (let k = 1; k < (e.pts || []).length; k++) {
-    const [x0, y0] = e.pts![k - 1], [x1, y1] = e.pts![k], t = segClipRect(x0, y0, x1, y1, bb.lonMin, bb.latMin, bb.lonMax, bb.latMax);
-    if (t) for (const i of riverCells(w.meta, [[x0 + (x1 - x0) * t[0], y0 + (y1 - y0) * t[0]], [x0 + (x1 - x0) * t[1], y0 + (y1 - y0) * t[1]]])) river[i] = 1;
-  }
+  for (const e of w.edges) if (e.type === "river" && activeAt(e, yearNow)) for (const i of riverCells(w.meta, e.pts || [])) river[i] = 1;
   return { cols, rows, kmy, peak, fixed, river, wrap: !!grid.wrap, z: buildSurface(w.meta, w.heightOverrides, grid, yearNow).field.map(e => e * U),
     kmx: Float32Array.from({ length: rows }, (_, r) => kmy * lonCos(w.meta, bb.latMin + (r + 0.5) * step)) };
 }
@@ -911,47 +907,42 @@ export function discardUplift(w: World): boolean {
   return true;
 }
 
+/** 一格叠着几枚目标时谁压过谁，后面的压过前面的（同 upliftCells：盆压过峰，峰取高的、盆取低的）：橡皮先擦的是图上看得见的那一枚 */
+const aimOrder = (a: UpliftOverride, b: UpliftOverride): number =>
+  +(a.floorM != null) - +(b.floorM != null) || (a.floorM != null ? b.floorM! - a.floorM : a.peakM! - b.peakM!);
 /** 画抬升一笔的目标：山＝峰高（米，> 0），盆地＝盆底（米，可为负） */
 export type UpliftAim = { peakM: number } | { floorM: number };
 /* —— 造山 / 造盆地的目标（v2 战略图高程页，core/elev.upliftOn）：笔只改草稿 upliftDraft（没有就从已应用的那份起），地形等点「应用」——
    圆盘逐格记目标峰高或盆底：同格、同粒度、同时段再涂＝覆盖（不累加，量是「要多高 / 多低」不是「再加多少」；山盆互相覆盖）；
-   橡皮擦掉笔下当刻生效的目标（已应用的也擦，应用后那座山才消失）。改了就换新数组。 */
+   橡皮擦哪几枚同别的橡皮（eraseHits），勾着 ⏳ 只切掉时段里那一截；已应用的也擦，应用后那座山才消失。改了就换新数组。 */
 export function paintUpliftPath(w: World, grid: Grid, yearNow: number, path: readonly (readonly [number, number])[],
-  aim: UpliftAim, size: number, erase: boolean, era?: EraNew | null): boolean {
-  const { bb, step, cells } = grid;
+  aim: UpliftAim, size: number, erase: boolean, era?: EraNew | null, stroke?: TerrainStroke): boolean {
+  const { bb, step } = grid;
   const recStep = recordBlockStep(w, step);
-  const R = size - 1, prec = step >= 0.05 ? 2 : 4;
+  const prec = step >= 0.05 ? 2 : 4;
   const pk = "peakM" in aim ? Math.round(Math.min(DH_MAX_M, aim.peakM)) : NaN, fl = "floorM" in aim ? Math.round(Math.max(-DH_MAX_M, Math.min(DH_MAX_M, aim.floorM))) : NaN;
   if (!erase && !(pk > 0) && !isFinite(fl)) return false;
-  const ups = w.upliftDraft || w.upliftOverrides || [];
+  const ups = w.upliftDraft || w.upliftOverrides || [], span = eraSpan(era);
   const es = era && era.on && era.since != null && isFinite(era.since) ? era.since : null;
   const eu = era && era.on && era.until != null && isFinite(era.until) ? era.until : null;
   const ubkt = bucketByCell(ups, bb, step);
-  const deadU = new Set<UpliftOverride>(), added: UpliftOverride[] = [], seen = new Set<number>();
-  for (const [lon, lat] of path) {
-    const c0 = Math.floor((lon - bb.lonMin) / step), r0 = Math.floor((lat - bb.latMin) / step);
-    for (let dr = -R; dr <= R; dr++) for (let dc = -R; dc <= R; dc++) {
-      if (dr * dr + dc * dc > R * R + 0.5) continue;
-      const r = r0 + dr, c = c0 + dc;
-      if (!(cells[r] && cells[r][c] !== undefined)) continue;
-      const k = r * 4096 + c;
-      if (seen.has(k)) continue;
-      seen.add(k);
-      const clon = +(bb.lonMin + (c + 0.5) * step).toFixed(prec), clat = +(bb.latMin + (r + 0.5) * step).toFixed(prec);
-      if (erase) {
-        for (const o of ubkt.get(k) || []) if (!deadU.has(o) && sameCell(o, clon, clat, step) && activeAt(o, yearNow)) deadU.add(o);
-        continue;
-      }
-      const ex = (ubkt.get(k) || []).find(o => !deadU.has(o) && sameCell(o, clon, clat, step) && (o.since ?? null) === es && (o.until ?? null) === eu);
-      if (ex && (pk > 0 ? ex.peakM === pk : ex.floorM === fl) && (!recStep || ex.step === +step.toFixed(7))) continue;
-      if (ex) deadU.add(ex);
-      const ov: UpliftOverride = pk > 0 ? { lon: clon, lat: clat, peakM: pk } : { lon: clon, lat: clat, floorM: fl };
-      if (recStep) ov.step = +step.toFixed(7);   // 7 位防细格量化误判粗块（同 paintTerrainPath 之规）
-      added.push(applyEra(ov, era));
+  const swap = new Map<UpliftOverride, UpliftOverride[]>(), added: UpliftOverride[] = [];   // swap：旧目标各自剩下的几段（全去掉＝空）
+  for (const k of erase ? eraseCells(grid, path, size, span, stroke) : brushCells(grid, path, size)) {
+    const clon = +(bb.lonMin + (k % 4096 + 0.5) * step).toFixed(prec), clat = +(bb.latMin + (Math.floor(k / 4096) + 0.5) * step).toFixed(prec);
+    const here = (ubkt.get(k) || []).filter(o => sameCell(o, clon, clat, step));
+    if (erase) {
+      for (const o of eraseHits(here.sort(aimOrder), yearNow, span)) swap.set(o, span ? cutSpan(o, span) : []);
+      continue;
     }
+    const ex = here.find(o => (o.since ?? null) === es && (o.until ?? null) === eu);
+    if (ex && (pk > 0 ? ex.peakM === pk : ex.floorM === fl) && (!recStep || ex.step === +step.toFixed(7))) continue;
+    if (ex) swap.set(ex, []);
+    const ov: UpliftOverride = pk > 0 ? { lon: clon, lat: clat, peakM: pk } : { lon: clon, lat: clat, floorM: fl };
+    if (recStep) ov.step = +step.toFixed(7);   // 7 位防细格量化误判粗块（同 paintTerrainPath 之规）
+    added.push(applyEra(ov, era));
   }
-  if (deadU.size || added.length) setDraft(w, (deadU.size ? ups.filter(o => !deadU.has(o)) : ups).concat(added));
-  return deadU.size + added.length > 0;
+  if (swap.size || added.length) setDraft(w, (swap.size ? ups.flatMap(o => swap.get(o) ?? [o]) : ups).concat(added));
+  return swap.size + added.length > 0;
 }
 
 /** 气候分区一笔（路径版）：k＝CLIMATE_ORDER 序号 +1，0＝擦回未涂；R＝分区格半径。一格只属一档（涂 X 即抹掉它档）；

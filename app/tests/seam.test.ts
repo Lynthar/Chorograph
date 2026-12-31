@@ -1,4 +1,4 @@
-/* 铺满一圈的球面图：±180° 经线两边相接——寻路、行军账的直线、道路标格、沿途报告与部队走动都走短边。
+/* 铺满一圈的球面图：±180° 经线两边相接——寻路、行军账的直线、道路与河的标格、沿途报告与部队走动都走短边。
    不满一圈的图与平面图一个字不变（黄金基准另由 parity 锁着）。 */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -8,6 +8,9 @@ import { bearingDeg, unitPos } from "../src/core/units.ts";
 import { distKm, shortLon } from "../src/core/geo.ts";
 import { drawEdges } from "../src/render/edges.ts";
 import { pickEdge } from "../src/render/pick.ts";
+import { riverCells } from "../src/core/world.ts";
+import { straightBlockedKm } from "../src/core/march.ts";
+import { raiseInput } from "../src/app/editops.ts";
 import type { Edge, Meta, Unit, World, WorldNode } from "../src/core/types.ts";
 
 const ALL = { lonMin: -180, lonMax: 180, latMin: -60, latMax: 60 };
@@ -74,6 +77,23 @@ describe("±180° 经线两边相接", () => {
     assert.ok(Math.abs(r.eff / r.dist - 0.5) < 0.01, `${r.eff} / ${r.dist}`);
     const coarse = globe(() => "plain", { ...M, gridN: 360 });   // 1° 及更粗的网格走定数采样那一支
     assert.ok([...roadCellSet(nodes, [{ from: "a", to: "b", type: "road" }] as Edge[], 0, coarse)].every(k => { const c = +k.split(",")[1]; return c <= 2 || c >= 357; }));
+  });
+  it("跨线的河只记接缝两边那几格，点写在相邻那份拷贝上也一样；伸到天边的点照样很快算完", () => {
+    const at = (pts: LL[], meta: Meta = M): number[] => [...new Set(riverCells(meta, pts).map(i => i % 720))].sort((a, b) => a - b), near180 = [0, 1, 2, 3, 716, 717, 718, 719];
+    for (const pts of [[[178.25, 0.2], [-178.25, 0.2]], [[-178.25, 0.2], [178.25, 0.2]], [[178.25, 0.2], [181.75, 0.2]]] as LL[][]) assert.deepStrictEqual(at(pts), near180, JSON.stringify(pts));
+    const t0 = performance.now(), far = riverCells({ ...M, worldModel: "flat", kmPerDeg: 111 }, [[0.1, 0.1], [1e6, 0.1], [1e6, 1e6], [0.1, 1e6]]);
+    assert.ok(far.length === 360 && performance.now() - t0 < 200, `${far.length} 格`);
+  });
+  it("直线压过的水面也走短边：接缝上的海数得到，背面的海不数", () => {
+    const seam = globe(lon => (Math.abs(lon) > 178 ? "water" : "plain")), back = globe(lon => (Math.abs(lon) < 90 ? "water" : "plain")), of = (g: Grid): number => straightBlockedKm(M, g, P(170, 0.1), P(-170, 0.1), "land");
+    assert.ok(Math.abs(of(seam) - 4 * 111.19) < 60, `${of(seam)}`);
+    assert.strictEqual(of(back), 0);
+  });
+  it("造山：跨线的河与贴着接缝的水，都护着接缝两边的格，背面的不动", () => {
+    const g = globe((lon, lat) => (lon > 179.5 && lat > 20 && lat < 20.5 ? "water" : "plain")), w = { meta: { ...M, terrain: "snapshot" }, nodes: [], edges: [{ type: "river", pts: [[178.25, 0.2], [-178.25, 0.2]] }], heightOverrides: [], upliftDraft: [{ lon: 0.25, lat: 40.25, peakM: 3000 }] } as unknown as World;
+    const inp = raiseInput(w, g, 0)!, cols = (a: Uint8Array): number[] => [...new Set([...a.keys()].filter(i => a[i]).map(i => i % g.cols))].sort((x, y) => x - y);
+    assert.deepStrictEqual(cols(inp.river), [0, 1, 2, 3, 716, 717, 718, 719]);
+    assert.deepStrictEqual(cols(inp.fixed), [0, 718, 719]);
   });
   it("连两地的线画在短的那一边，点得中的就是画出来的", () => {
     const nodes = [{ id: "a", type: "city", lon: 178, lat: 0 }, { id: "b", type: "city", lon: -178, lat: 0 }] as WorldNode[];

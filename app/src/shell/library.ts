@@ -54,6 +54,9 @@ type SampleWorld = { meta?: Meta } & Record<string, unknown>;
 
 const today = (): string => new Date().toISOString().slice(0, 10);
 
+/** 往链接的文件夹里新建一张没写成时弹的话 */
+const folderFailed = (e: unknown): string => `写入文件夹失败：${errText(e)}\n（多半是文件夹的授权失效了，或者磁盘满了）`;
+
 /** 外来数据进图之前的那道闸，每条入口共用：致命项弹框（cant 起头）、返回 null＝不许进；
     提示进控制台（found 起头）并返回——要不要另出轻提示由调用方定 */
 function admit(w: unknown, cant: string, found: (n: number) => string): Issue[] | null {
@@ -129,10 +132,9 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
     const snapV = viewSnap();
     if (ctx.source === "folder" && ctx.folderDir) {
       // 写失败不再静默：抛给 autosave 的失败路径→底栏红字+保持●未保存（审计「假已保存」修复）
-      const r = await folderWriteWorld(ctx.folderDir, ctx.mapId, w, ctx.baseVer);
-      if (!r.ok) throw new Error("写入文件夹失败（权限失效或磁盘）");
-      ctx.baseVer = r.mtime;   // 不更新基准＝下次守卫拿旧 mtime 比新文件，会自己拦自己
-      fcachePatch(ctx.fcache, ctx.folderDir.name, ctx.mapId, { name: (w.meta || ({} as Meta)).名称 || ctx.mapId, counts: countsOf(w), mtime: r.mtime ?? Date.now(), ...snapV });
+      const mtime = await folderWriteWorld(ctx.folderDir, ctx.mapId, w, ctx.baseVer);
+      ctx.baseVer = mtime;   // 不更新基准＝下次守卫拿旧 mtime 比新文件，会自己拦自己
+      fcachePatch(ctx.fcache, ctx.folderDir.name, ctx.mapId, { name: (w.meta || ({} as Meta)).名称 || ctx.mapId, counts: countsOf(w), mtime: mtime ?? Date.now(), ...snapV });
       ctx.lib.kvSet("foldercache", ctx.fcache).catch(() => {});
       ctx.savedAt = new Date(); ctx.saveErr = null;
     } else {
@@ -198,7 +200,6 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
       if (ctx.source === "folder" && ctx.folderDir) {
         const fn = await folderCreate(ctx.folderDir, named, (f, p) => { fcachePatch(ctx.fcache, ctx.folderDir!.name, f, p); });
         ctx.lib.kvSet("foldercache", ctx.fcache).catch(() => {});
-        if (!fn) { showToast("另存副本失败（权限或磁盘问题）", { err: true }); return; }
         id = fn; ver = await folderMtime(ctx.folderDir, fn);
       } else {
         const en = await ctx.lib.create(named);
@@ -262,9 +263,11 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
     const ex = nm && es.find(e => e.name === nm);
     if (ex) return openMapById(ex.id);
     if (ctx.source === "folder" && ctx.folderDir) {
-      const fn = await folderCreate(ctx.folderDir, s, (f, p) => { fcachePatch(ctx.fcache, ctx.folderDir!.name, f, p); });
+      let fn: string;
+      try { fn = await folderCreate(ctx.folderDir, s, (f, p) => { fcachePatch(ctx.fcache, ctx.folderDir!.name, f, p); }); }
+      catch (err) { alert(folderFailed(err)); return false; }
       ctx.lib!.kvSet("foldercache", ctx.fcache).catch(() => {});
-      return fn ? openFolderMap(fn) : false;
+      return openFolderMap(fn);
     }
     /* ⚠ 同 importWorld / genTactical 之规，这是同族的第四个入口。原先这条 await 裸奔：配额满时
        它把 boot() 一起掀翻，由 main.ts 的兜底 try 接住——界面停在「启动中…」、红条只有一句
@@ -317,9 +320,9 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
     }), 0);
   }
   loadStageSig.subscribe(noteOutside);
-  /* 切图/离开前把视角与纪年快照回写（浏览器库→条目；文件夹库→foldercache） */
+  /* 切图/离开前把视角与纪年快照回写（浏览器库→条目；文件夹库→foldercache）。只读演示（#ro=1）不写图库 */
   function snapView(): void {
-    if (!ctx.lib || !ctx.mapId) return;
+    if (!ctx.lib || !ctx.mapId || readOnlySig.peek()) return;
     const snap = viewSnap();
     if (ctx.source === "folder" && ctx.folderDir) {
       fcachePatch(ctx.fcache, ctx.folderDir.name, ctx.mapId, snap);
@@ -466,9 +469,10 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
     const odd = admit(w, `「${srcName}」无法导入`, n => `导入「${srcName}」有 ${n} 条提示`);
     if (odd == null) return null;
     if (ctx.source === "folder") {
-      const fn = await folderCreate(ctx.folderDir!, w, (f, p) => { fcachePatch(ctx.fcache, ctx.folderDir!.name, f, p); });
+      let fn: string;
+      try { fn = await folderCreate(ctx.folderDir!, w, (f, p) => { fcachePatch(ctx.fcache, ctx.folderDir!.name, f, p); }); }
+      catch (e) { alert(folderFailed(e)); return null; }
       ctx.lib!.kvSet("foldercache", ctx.fcache).catch(() => {});
-      if (!fn) { alert("写入文件夹失败（权限或磁盘问题）。"); return null; }
       return { id: fn, odd };
     } else {
       /* ⚠ 入库失败必须说话：此前直接 await create()，配额满时这条 promise 无人接——点「创建此地图」
@@ -645,9 +649,10 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
       { parentMapId: ctx.mapId, yearNow: yearSig.peek(), today: today(), erode, meso: ctx.grid?.meso, snap });
     let newId: string | null = null, link: NonNullable<WorldNode["tacmap"]> | null = null;
     if (ctx.source === "folder" && ctx.folderDir) {
-      const fn = await folderCreate(ctx.folderDir, world, (f, p) => { fcachePatch(ctx.fcache, ctx.folderDir!.name, f, p); });
+      let fn: string;
+      try { fn = await folderCreate(ctx.folderDir, world, (f, p) => { fcachePatch(ctx.fcache, ctx.folderDir!.name, f, p); }); }
+      catch (err) { alert(folderFailed(err)); return false; }
       lib.kvSet("foldercache", ctx.fcache).catch(() => {});
-      if (!fn) { alert("写入文件夹失败（权限或磁盘问题）。"); return false; }
       newId = fn; link = { file: fn, name: world.meta.名称 };
     } else {
       /* ⚠ 入库失败必须说话（同 importWorld 之规）：此前这条 await 裸奔，配额满时 promise 无人接——
@@ -1066,7 +1071,7 @@ export function createLibraryIO(ctx: ShellCtx, dl: DeepLink, host: Host): Librar
   async function goHome(): Promise<void> {
     if (playingSig.peek()) togglePlay();
     await autosave.flush();
-    if (ctx.lib && ctx.mapId) {
+    if (ctx.lib && ctx.mapId && !readOnlySig.peek()) {
       snapView();
       const thumb = captureThumb();
       if (thumb) {

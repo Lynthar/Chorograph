@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { activeAt, dragTo, evCurrentAt, fineInCell, fineTimesOf, fmtPeriod, slotFloor, startsFine, stepTo, yearRangeOf, type TimeSlots } from "../src/core/time.ts";
 import { calOf, fmtYear, fmtYearForm, parseYearForm, tacT, yearMonthT, yearSpanT } from "../src/core/calendar.ts";
 import { normalizeWorld } from "../src/core/world.ts";
+import { validateWorld } from "../src/core/validate.ts";
 import { addPhaseHere, canUndoSig, dropPhase, namePhase, playingSig, rangeSig, readOnlySig, setGrain, setSpan, setWorldState, stepTime, stopPlay, subDaySig,
   toastSig, togglePlay, undoWorld, worldSig, yearSig } from "../src/app/state.ts";
 import type { World } from "../src/core/types.ts";
@@ -93,6 +94,14 @@ describe("时间轴的范围", () => {
     assert.deepStrictEqual(R(W()), [2980, 3107]);
     assert.deepStrictEqual(R(TAC({ units: track(12, 400) }, { tacSpan: [10, 13.75] })), [10, 400]);
     assert.deepStrictEqual(R(TAC({}, { tacSpan: undefined })), yearSpanT(C, 0));
+  });
+  it("存档里的缺省范围倒着写、只有一个数：按没写处理，时间轴不会两头颠倒；校验说一声，打开时去掉", () => {
+    for (const bad of [[500, 100], [99999], [7, 7], "x", [1, null]]) {
+      const w = TAC({}, { tacSpan: bad }), raw = { meta: { mapKind: "tactical", battleYear: 0, tacSpan: bad }, nodes: [] };
+      assert.deepStrictEqual(yearRangeOf({ ...w, meta: { ...w.meta, tacSpan: bad } } as unknown as World, NaN).min, yearSpanT(C, 0)[0], JSON.stringify(bad));
+      assert.deepStrictEqual(R(w), yearSpanT(C, 0));
+      assert.ok(!("tacSpan" in normalizeWorld(structuredClone(raw)).meta) && validateWorld(raw).warnings.some(q => q.path === "meta.tacSpan" && /起早于止/.test(q.msg)));
+    }
   });
   it("战术图出生时写的那一整年不是谁定的：有了前后两个时刻就收到内容上，前后各留一日；别的起止照旧", () => {
     assert.deepStrictEqual(R(TAC({ units: track(12.5) })), [0, 359], "只放了一处还要往后拨着摆，不收");
