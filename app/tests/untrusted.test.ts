@@ -47,6 +47,10 @@ describe("存档：很短的文件，展开了很大", () => {
     for (const o of [{ terrainOverrides: full }, { heightOverrides: full }, { upliftOverrides: full }, { upliftDraft: full }, { baseOverrides: { terrain: full } }])
       quick("校验", 3000, () => { const v = validateWorld({ meta: big, nodes: [], ...o }); assert.ok(!v.ok && /亿格/.test(v.fatal[0].msg), Object.keys(o)[0]); });
     assert.ok(validateWorld({ meta: big, nodes: [], terrainOverrides: one }).ok);
+    // 图幅、半径写坏的：打开时按改正后的算，拒不拒也得照那个数
+    const { bbox, ...rest } = big;
+    for (const bad of [{ bbox: {} }, { bbox: [] }, { bbox: "x" }, { bbox: { ...bbox, lonMax: "1" } }, { bbox: { lonMin: 1, lonMax: 0, latMin: 1, latMax: 0 } }, { bbox, gridN: undefined, kmPerDeg: -5 }])
+      assert.ok(!validateWorld({ meta: { ...rest, ...bad }, nodes: [], terrainOverrides: full }).ok, JSON.stringify(bad));
   });
   it("二十万条空的旧版事件、一个事件挂两万支箭头：打开不随条数平方变慢，迁出来的与原先一样", () => {
     quick("空事件", 4000, () => { assert.strictEqual(normalizeWorld({ meta: {}, nodes: [], events: Array.from({ length: 200_000 }, () => ({})) }).nodes.length, 200_000); });

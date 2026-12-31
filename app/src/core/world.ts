@@ -19,6 +19,21 @@ export const RIVER_W_MAX = 1e8;
 /** 过量级闸的键：对象的位置，与地点、部队、航点上的公里量（core/validate 同读，报的与钳的是同一批；圈的 km 另点名） */
 export const POS_KEYS = ["lon", "lat"] as const, KM_KEYS = ["radiusKm", "range", "vision", "radar", "frontKm", "depthKm"] as const;
 
+/** 定网格几何的几个键就地改正（打开与校验同用：校验按原样的值估工作量，图幅写坏的档就绕得过闸）。
+    图幅形状或次序无效＝删键（消费方一律 `bbox || 默认`，键在而值坏会 NaN 网格）；标定非有限或 ≤ 0＝删键回默认；
+    半径与每度里程再钳进新建面板的值域：每度里程极小时按公里定的模糊半径有几亿格，极大时公里网有几亿条线 */
+export function saneGeom(m: any): void {
+  const bb = m.bbox, num = (x: any) => typeof x === "number" && isFinite(x);
+  if (bb != null && !(num(bb.lonMin) && num(bb.lonMax) && num(bb.latMin) && num(bb.latMax)
+    && bb.lonMin < bb.lonMax && bb.latMin < bb.latMax)) delete m.bbox;
+  for (const [k, lo, hi] of [["planetRadiusKm", ...WORLD_RADIUS_KM], ["kmPerDeg", ...WORLD_KM_PER_DEG], ["elevUnitM", 0, Infinity]] as const) {
+    const v = m[k];
+    if (v == null) continue;
+    if (!(isFinite(+v) && +v > 0)) delete m[k];
+    else if (!(+v >= lo && +v <= hi)) m[k] = cl(+v, lo, hi);
+  }
+}
+
 /** 数据规范化：缺字段补齐 + 旧格式就地迁移（与旧实现一致：原地修改并返回同一对象）。
     另附防御性过滤（净新，合法世界零影响）：剔除各数组里非对象/畸形的成员——
     validate 会放行这些为 warning，但 normalize/渲染前提是「成员皆对象」，
@@ -60,25 +75,10 @@ export function normalizeWorld(w: unknown): World {
   const dropIfNotArray = (m: any, keys: readonly string[]): void => {
     for (const k of keys) if (m[k] != null && !Array.isArray(m[k])) delete m[k];
   };
-  // meta.bbox 防御：形状/序无效（非对象、含非有限数、min≥max）则剔键——消费方一律 `bbox || 默认`，
-  // 键在而值坏会 NaN 网格；剔键才真正「按默认范围处理」（validate 的 warning 文案以此为实）。
-  const bb = o.meta.bbox, num = (x: any) => typeof x === "number" && isFinite(x);
-  if (bb != null && !(isRec(bb) && num(bb.lonMin) && num(bb.lonMax) && num(bb.latMin) && num(bb.latMax)
-    && bb.lonMin < bb.lonMax && bb.latMin < bb.latMax)) delete o.meta.bbox;
-  // 物理标定同规（2026-08 审查）：半径/每度里程/高程标定非有限或 ≤0 剔键回默认——负值会产出负距离与倒置的高程，
-  // 消费端 `+(x) || 10000` 的兜底只挡 0/NaN、挡不住负数与 Infinity。合法档零影响。
-  for (const k of ["planetRadiusKm", "kmPerDeg", "elevUnitM"]) {
-    const v = o.meta[k];
-    if (v != null && !(isFinite(+v) && +v > 0)) delete o.meta[k];
-  }
+  saneGeom(o.meta);
   // 侵蚀的版本章只收认得的值：别的删键＝按没盖章的旧图处理
   if (o.meta.erodeVer != null && o.meta.erodeVer !== ERODE_STAMP) delete o.meta.erodeVer;
   if (o.meta.marchVer != null && !marchKnown(o.meta.marchVer)) delete o.meta.marchVer;   // 行程账的版本章同理
-  // 半径与每度里程再钳进新建面板的值域：每度里程极小时按公里定的模糊半径有几亿格，极大时公里网有几亿条线
-  for (const [k, [lo, hi]] of [["planetRadiusKm", WORLD_RADIUS_KM], ["kmPerDeg", WORLD_KM_PER_DEG]] as const) {
-    const v = o.meta[k];
-    if (v != null && !(+v >= lo && +v <= hi)) o.meta[k] = cl(+v, lo, hi);
-  }
   const capAbs = (v: unknown, cap: number): number => Math.max(-cap, Math.min(cap, +(v as number)));
   const capKeys = (m: any, keys: readonly string[], cap: number): void => { for (const k of keys) if (overMag(m[k], cap)) m[k] = capAbs(m[k], cap); };
   /* 时段钳到边上：意思不变（自古就有、一直都在） */

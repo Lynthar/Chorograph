@@ -14,7 +14,7 @@ import { DEFAULT_BBOX, type BBox, type Meta, type PaintRuns, type TerrainMode, t
 import { gridGeom, stampRect } from "./grid.ts";
 import { snapOk, snapRivOk } from "./snap.ts";
 import { lonRefOf } from "./geo.ts";
-import { COORD_ABS, KM_ABS, KM_KEYS, POS_KEYS, RIVER_W_MAX, WORLD_KM_PER_DEG, WORLD_RADIUS_KM } from "./world.ts";
+import { COORD_ABS, KM_ABS, KM_KEYS, POS_KEYS, RIVER_W_MAX, saneGeom, WORLD_KM_PER_DEG, WORLD_RADIUS_KM } from "./world.ts";
 
 export interface Issue { path: string; msg: string }
 export interface ValidateResult { ok: boolean; fatal: Issue[]; warnings: Issue[] }
@@ -344,10 +344,9 @@ export function validateWorld(w: unknown): ValidateResult {
       || [b.lonMin, b.lonMax, b.latMin, b.latMax].some(v => overMag(v, COORD_ABS)))
       F("meta.bbox", "范围跨度或坐标量级过大，无法生成地形网格（疑损坏或恶意档）");
   }
-  const bb = meta.bbox as Record<string, unknown> | null;   // 涂域行程编码的解码网格按它算；无效＝按默认范围（同消费端）
-  const bbox: BBox = bb && isObj(bb) && isNum(bb.lonMin) && isNum(bb.lonMax) && isNum(bb.latMin) && isNum(bb.latMax)
-    && (bb.lonMin as number) < (bb.lonMax as number) && (bb.latMin as number) < (bb.latMax as number)
-    ? { lonMin: bb.lonMin as number, lonMax: bb.lonMax as number, latMin: bb.latMin as number, latMax: bb.latMax as number } : DEFAULT_BBOX;
+  const geo = { ...meta } as unknown as Meta;   // 打开之后定网格几何的那几个键：涂域的解码网格与涂改的工作量按它算
+  saneGeom(geo);
+  const bbox: BBox = geo.bbox || DEFAULT_BBOX;
   // 物理标定须为正数（normalizeWorld 对无效值剔键回默认，此处仅提示写手——负半径=负距离）
   for (const k of ["planetRadiusKm", "kmPerDeg", "elevUnitM"] as const) {
     const v = meta[k];
@@ -468,7 +467,7 @@ export function validateWorld(w: unknown): ValidateResult {
   }
 
   /* —— 涂改一共要往网格上盖多少格：条数过得了闸、每条却都盖满整幅的，几百条就能把页面卡死 —— */
-  const G = gridGeom(meta as Meta), one = G.step * 1.001;
+  const G = gridGeom(geo), one = G.step * 1.001;
   let laid = 0;
   for (const list of [o.terrainOverrides, o.heightOverrides, o.upliftOverrides, o.upliftDraft, ...(isObj(bo) ? [bo.terrain, bo.height, bo.uplift] : [])]) for (const m of Array.isArray(list) ? list : []) {
     if (!isObj(m) || !(+(m.step as number) > one)) { laid++; continue; }
